@@ -1,0 +1,7 @@
+{
+  "crypto": ["BTC", "ETH", "SOL"],
+  "stocks": ["SPY", "QQQ", "AAPL", "MSFT", "NVDA", "TSLA"],
+  "crypto_refresh_seconds": 5,
+  "stock_refresh_seconds": 30,
+  "scroll_pixels_per_second": 70
+}

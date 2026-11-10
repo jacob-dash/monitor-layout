@@ -1,0 +1,28 @@
+LEFT MONITOR MARKET TAPE
+
+Start market ticker.cmd runs the small scrolling strip in the left monitor's
+taskbar area. Other monitors' taskbars stay visible. Stop market ticker.cmd
+closes it and restores the normal taskbar. A watchdog also restores the taskbar
+if the ticker process exits unexpectedly. It does not start automatically at login.
+
+Hover pauses scrolling. Move away to resume. Right-click for pause, refresh,
+or Close ticker and restore taskbar. Escape closes it when it has keyboard focus.
+
+Symbols and speed: edit market-ticker.json, then stop and restart the ticker.
+The standard layout scripts preserve the three application panels separately.
+
+Data: public Coinbase Exchange USD prices, refreshed every 5 seconds; public
+Yahoo Finance regular-session stock quotes, refreshed every 30 seconds. Crypto
+percentage changes compare against the 24-hour open; stocks compare against the
+previous session's close. Stocks are marked close outside regular trading hours.
+Quotes may be delayed. Failed feeds retain their last value, show a retry status,
+and become STALE if no refresh succeeds for 30 seconds (crypto) or 120 seconds
+(stocks). No account, API key, portfolio access, or trading connection is used.
+
+Sources:
+https://docs.cdp.coinbase.com/api-reference/exchange-api/rest-api/products/get-product-stats
+https://help.yahoo.com/kb/SLN2310.html
+
+Appearance: full-width tape without a fixed heading or symbol badges. Text symbols,
+change arrows, and mini charts show recent received prices since launch;
+these mini charts are not historical intraday charts. Hover pauses scrolling.

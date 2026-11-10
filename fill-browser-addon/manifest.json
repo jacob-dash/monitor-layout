@@ -1,0 +1,75 @@
+{
+  "manifest_version": 3,
+  "name": "Fill Browser Video",
+  "version": "1.4.2",
+  "description": "Window-filling video with native controls, remapped fullscreen buttons for 0neko, YouTube and Twitch.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "fill-browser-video@local.pepsi",
+      "strict_min_version": "109.0"
+    }
+  },
+  "permissions": [
+    "activeTab",
+    "scripting"
+  ],
+  "background": {
+    "scripts": [
+      "background.js"
+    ]
+  },
+  "action": {
+    "default_title": "Fill browser video (Alt+Shift+V)",
+    "default_icon": "icon.svg"
+  },
+  "icons": {
+    "48": "icon.svg",
+    "96": "icon.svg"
+  },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Alt+Shift+V"
+      },
+      "description": "Toggle fill browser video"
+    }
+  },
+  "host_permissions": [
+    "https://0neko.cc/*",
+    "https://*.0neko.cc/*",
+    "https://anixo.buzz/*",
+    "https://*.anixo.buzz/*",
+    "https://youtube.com/*",
+    "https://*.youtube.com/*",
+    "https://twitch.tv/*",
+    "https://*.twitch.tv/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://0neko.cc/*",
+        "https://*.0neko.cc/*",
+        "https://anixo.buzz/*",
+        "https://*.anixo.buzz/*",
+        "https://youtube.com/*",
+        "https://*.youtube.com/*",
+        "https://twitch.tv/*",
+        "https://*.twitch.tv/*"
+      ],
+      "js": [
+        "player.js",
+        "auto.js"
+      ],
+      "css": [
+        "player.css"
+      ],
+      "all_frames": true,
+      "match_about_blank": true,
+      "run_at": "document_idle"
+    }
+  ],
+  "options_ui": {
+    "page": "diagnostics.html",
+    "open_in_tab": true
+  }
+}

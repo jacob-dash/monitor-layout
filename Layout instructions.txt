@@ -1,0 +1,44 @@
+LEFT MONITOR LAYOUT
+
+Your current portrait monitor layout is saved in left-monitor.json:
+  LibreWolf: top, y=0 to 1068
+  T3 Code: middle, y=1068 to 2418
+  NewsMap: bottom, y=2418 to 3768
+
+Double-click Restore layout.cmd to put open windows back once.
+Double-click Keep layout.cmd to maintain this arrangement every two seconds.
+Close the Keep layout window or press Ctrl+C inside it to stop.
+Double-click Save current layout.cmd after arranging the left monitor to save
+an updated layout. Stop Keep layout before arranging a new layout.
+Recapture saves the previous profile as left-monitor.json.bak.
+
+Keep mode leaves minimized windows alone and pauses while a mouse button is
+held. Restore mode also restores minimized windows. Open the three apps first;
+this utility does not launch apps or change their internal panes or browser tabs.
+Only saved apps are managed. The other two displays are not captured.
+A managed app moved to another screen will be returned to its saved position.
+If several windows of one app are open after restarting it, the utility uses
+an exact title match or skips an ambiguous match. Recapture if needed.
+App updates that change an executable's path may require recapturing.
+
+Physical pixel coordinates and visible frame bounds are used to account for
+Windows display scaling and invisible resize borders. An application can still
+refuse sizes below its minimum. If the saved monitor's resolution, work area,
+or position changes, the tool stops instead of applying outdated coordinates.
+Cloning these files does not configure startup. This PC may already have local startup helpers.
+
+Advanced usage (from this folder):
+  python screen_layout.py restore --dry-run
+  python screen_layout.py inspect
+  python screen_layout.py watch --interval 3
+  python screen_layout.py capture --profile alternate-layout.json
+  python screen_layout.py restore --profile alternate-layout.json
+
+The launchers use your installed Anaconda Python; no extra packages are needed.
+Keep these files together. The JSON stores local app paths and window titles.
+
+T3 Code, NewsMap and LibreWolf taskbar buttons are hidden while their panels are on the
+left monitor. A background taskbar helper reapplies this if Windows re-adds
+a button. Their window styles and Alt+Tab behavior are unchanged. Run
+Show app taskbar buttons.cmd to restore buttons and stop the helper.
+The Restore layout and Keep layout commands also preserve this preference.

@@ -1,0 +1,32 @@
+# Publish source and intentional configuration only.
+/*
+!/.gitignore
+!/README.md
+!/requirements.txt
+!/screen_layout.py
+!/market_ticker.py
+!/market-ticker.json
+!/left-monitor.json
+!/newsmap-theme.json
+!/*.cmd
+!/*instructions.txt
+!/fill-browser.js
+!/fill-browser-bookmark.txt
+!/Install Fill browser.html
+!/test-fill-browser.cjs
+!/window-video-userChrome.css
+!/fill-browser-addon/
+!/MessengerDock/
+/MessengerDock/*
+!/MessengerDock/*.cs
+!/MessengerDock/*.ps1
+!/MessengerDock/README.txt
+!/MessengerDock/*LICENSE.txt
+!/MessengerDock/*NOTICE.txt
+**/node_modules/
+**/__pycache__/
+**/.env*
+**/*.log
+**/*.kdbx
+**/*.key
+**/*.pfx

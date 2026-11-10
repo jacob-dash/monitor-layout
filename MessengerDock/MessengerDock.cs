@@ -1,0 +1,1384 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Automation;
+using System.Windows.Forms;
+using System.Xml.Serialization;
+
+namespace MessengerDock {
+    public static class Native {
+        public delegate bool EnumProc(IntPtr hwnd, IntPtr data);
+        [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
+        [StructLayout(LayoutKind.Sequential)] public struct Point { public int X, Y; }
+        [StructLayout(LayoutKind.Sequential)] public struct Placement {
+            public int Length, Flags, ShowCmd; public Point Min, Max; public Rect Normal;
+        }
+        [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc callback, IntPtr data);
+        [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hwnd);
+        [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
+        [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hwnd);
+        [DllImport("user32.dll")] public static extern IntPtr GetParent(IntPtr hwnd);
+        [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+        [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out int pid);
+        [DllImport("user32.dll", EntryPoint="GetWindowLongPtrW")] public static extern IntPtr GetStyle(IntPtr hwnd, int index);
+        [DllImport("user32.dll", EntryPoint="SetWindowLongPtrW", SetLastError=true)] public static extern IntPtr SetStyle(IntPtr hwnd, int index, IntPtr value);
+        [DllImport("user32.dll", SetLastError=true)] public static extern IntPtr SetParent(IntPtr child, IntPtr parent);
+        [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hwnd, int cmd);
+        [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int width, int height, uint flags);
+        [DllImport("user32.dll")] public static extern bool GetWindowPlacement(IntPtr hwnd, ref Placement placement);
+        [DllImport("user32.dll")] public static extern bool SetWindowPlacement(IntPtr hwnd, ref Placement placement);
+        [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
+        [DllImport("user32.dll")] public static extern IntPtr SetFocus(IntPtr hwnd);
+        [DllImport("user32.dll")] public static extern IntPtr GetFocus();
+        [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint from,uint to,bool attach);
+        [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+        public delegate IntPtr KeyboardProc(int code,IntPtr message,IntPtr data);
+        [DllImport("user32.dll",SetLastError=true)] public static extern IntPtr SetWindowsHookEx(int type,KeyboardProc callback,IntPtr module,uint thread);
+        [DllImport("user32.dll")] public static extern bool UnhookWindowsHookEx(IntPtr hook);
+        [DllImport("user32.dll")] public static extern IntPtr CallNextHookEx(IntPtr hook,int code,IntPtr message,IntPtr data);
+        [DllImport("kernel32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr GetModuleHandle(string module);
+        [DllImport("user32.dll")] public static extern bool ReleaseCapture();
+        [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd,uint msg,IntPtr wp,IntPtr lp);
+        [DllImport("user32.dll")] public static extern IntPtr BeginDeferWindowPos(int count);
+        [DllImport("user32.dll")] public static extern IntPtr DeferWindowPos(IntPtr batch,IntPtr hwnd,IntPtr after,int x,int y,int width,int height,uint flags);
+        [DllImport("user32.dll")] public static extern bool EndDeferWindowPos(IntPtr batch);
+        [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hwnd, uint message, IntPtr wp, IntPtr lp);
+        [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
+        [DllImport("user32.dll")] public static extern uint GetDpiForSystem();
+        [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd,out Rect rect);
+        [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hwnd,out Rect rect);
+        [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hwnd,ref Point point);
+        [DllImport("gdi32.dll")] public static extern IntPtr CreateRectRgn(int left,int top,int right,int bottom);
+        [DllImport("gdi32.dll")] public static extern bool DeleteObject(IntPtr handle);
+        [DllImport("user32.dll")] public static extern int GetWindowRgn(IntPtr hwnd,IntPtr region);
+        [DllImport("gdi32.dll")] public static extern uint GetRegionData(IntPtr region,uint size,byte[] data);
+        [DllImport("gdi32.dll")] public static extern IntPtr ExtCreateRegion(IntPtr transform,uint size,byte[] data);
+        [DllImport("user32.dll")] public static extern int SetWindowRgn(IntPtr hwnd,IntPtr region,bool redraw);
+        [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+        [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
+        [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int attribute, out int value, int size);
+        [DllImport("shell32.dll", CharSet=CharSet.Unicode)] public static extern int SetCurrentProcessExplicitAppUserModelID(string id);
+        public static string Exe(IntPtr hwnd) {
+            int pid; GetWindowThreadProcessId(hwnd, out pid);
+            try { using (var p = Process.GetProcessById(pid)) return p.MainModule.FileName; } catch { return ""; }
+        }
+    }
+
+    public class SavedClient {
+        public string Name, Executable;
+        public long Handle, Style, ExStyle, Owner;
+        public int ProcessId;
+        public bool WasHidden;
+        public bool WasCloaked;
+        public int OriginalNcPolicy,OriginalCornerPreference,OriginalBorderColor=-1;
+        static int FrameValue(IntPtr h,int attribute,int fallback) {
+            int value; return Native.DwmGetWindowAttribute(h,attribute,out value,4)==0?value:fallback;
+        }
+        public void CaptureFrame() {
+            var h=new IntPtr(Handle);
+            OriginalNcPolicy=FrameValue(h,2,0); OriginalCornerPreference=FrameValue(h,33,0); OriginalBorderColor=FrameValue(h,34,-1);
+        }
+        public void HideFrame() {
+            var h=new IntPtr(Handle); int composited=2,noBorder=-2,square=1;
+            Native.DwmSetWindowAttribute(h,2,ref composited,4);
+            Native.DwmSetWindowAttribute(h,34,ref noBorder,4);
+            Native.DwmSetWindowAttribute(h,33,ref square,4);
+        }
+        public void RestoreFrame() {
+            var h=new IntPtr(Handle);
+            Native.DwmSetWindowAttribute(h,2,ref OriginalNcPolicy,4);
+            Native.DwmSetWindowAttribute(h,34,ref OriginalBorderColor,4);
+            Native.DwmSetWindowAttribute(h,33,ref OriginalCornerPreference,4);
+        }
+        [XmlIgnore] public int DockLeft,DockTop,DockRight,DockBottom;
+        [XmlIgnore] public int NativeTitleDip=48,TitleAttempts;
+        [XmlIgnore] public bool MeasuringTitle;
+        public byte[] Region;
+        public Native.Placement Placement;
+        public bool Matches() {
+            var h = new IntPtr(Handle); int pid;
+            Native.GetWindowThreadProcessId(h, out pid);
+            return Native.IsWindow(h) && pid == ProcessId && String.Equals(Native.Exe(h), Executable, StringComparison.OrdinalIgnoreCase);
+        }
+        public void Restore(bool show=true) {
+            if (!Matches()) return;
+            var h = new IntPtr(Handle);
+            Native.ShowWindow(h, 0);
+            if((Native.GetStyle(h,-16).ToInt64()&0x40000000L)!=0) Native.SetParent(h,IntPtr.Zero);
+            Native.SetStyle(h, -8, new IntPtr(Owner));
+            Native.SetStyle(h, -16, new IntPtr(Style));
+            Native.SetStyle(h, -20, new IntPtr(ExStyle));
+            RestoreFrame();
+            IntPtr region=Region!=null && Region.Length>0 ? Native.ExtCreateRegion(IntPtr.Zero,(uint)Region.Length,Region) : IntPtr.Zero;
+            if(Native.SetWindowRgn(h,region,true)==0 && region!=IntPtr.Zero) Native.DeleteObject(region);
+            Native.SetWindowPos(h, IntPtr.Zero, 0, 0, 0, 0, 0x0037);
+            var placement = Placement; placement.Length = Marshal.SizeOf(typeof(Native.Placement));
+            if(!show) placement.ShowCmd=0;
+            Native.SetWindowPlacement(h, ref placement);
+            int cloak=WasCloaked?1:0; Native.DwmSetWindowAttribute(h,13,ref cloak,4);
+            // Original minimized clients stay minimized after the container closes.
+            Native.ShowWindow(h, !show || WasHidden ? 0 : Placement.ShowCmd == 2 ? 2 : Placement.ShowCmd == 3 ? 3 : 1);
+        }
+    }
+    public class DiscordProfile {
+        public string Name="", Executable="Discord.exe", Folder="", Updater="";
+        public bool Closed,PasswordManager;
+        public int TitleBarHeightDip, ContentTitleBarHeightDip;
+        public string InstanceId;
+        public int InstanceProcessId;
+        public long InstanceProcessStartUtcTicks;
+    }
+    public class Preferences {
+        public int X=180, Y=140, Width=1800, Height=1300, Selected, ActiveDiscord;
+        public bool Maximized,TelegramClosed; public bool DiscordTitleBar, TelegramTitleBar;
+        public List<DiscordProfile> DiscordProfiles=new List<DiscordProfile>();
+        public List<int> TabOrder=new List<int>();
+        public bool PasswordsEnabled=true;
+    }
+    public static class Storage {
+        public static readonly string Folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MessengerDock");
+        public static string FilePath(string name) { Directory.CreateDirectory(Folder); return Path.Combine(Folder, name); }
+        public static void Save<T>(string name, T value) {
+            var path=FilePath(name); var temp=path+".tmp";
+            using(var s=File.Create(temp)) new XmlSerializer(typeof(T)).Serialize(s,value);
+            if(File.Exists(path)) File.Delete(path); File.Move(temp,path);
+        }
+        public static T Read<T>(string name) where T:new() {
+            try { using(var s=File.OpenRead(FilePath(name))) return (T)new XmlSerializer(typeof(T)).Deserialize(s); }
+            catch { return new T(); }
+        }
+        public static void Log(Exception e) { try { File.AppendAllText(FilePath("error.log"), DateTime.Now+" "+e+Environment.NewLine); } catch {} }
+    }
+    public static class Chrome {
+        public static Color Color(string value) { return ColorTranslator.FromHtml(value); }
+        public static GraphicsPath Round(RectangleF r,float radius) {
+            var path=new GraphicsPath(); float d=radius*2;
+            path.AddArc(r.X,r.Y,d,d,180,90); path.AddArc(r.Right-d,r.Y,d,d,270,90);
+            path.AddArc(r.Right-d,r.Bottom-d,d,d,0,90); path.AddArc(r.X,r.Bottom-d,d,d,90,90); path.CloseFigure(); return path;
+        }
+        public static void AppIcon(Graphics g,RectangleF bounds,bool telegram,Color color) {
+            var state=g.Save(); g.TranslateTransform(bounds.X,bounds.Y); g.ScaleTransform(bounds.Width/24,bounds.Height/24);
+            using(var brush=new SolidBrush(color)) {
+                if(telegram) {
+                    g.FillPolygon(brush,new[]{new PointF(2,10),new PointF(22,2),new PointF(18,22),new PointF(11,16),new PointF(7,20),new PointF(7,13)});
+                    using(var pen=new Pen(ColorTranslator.FromHtml("#202226"),1.2f)) g.DrawLine(pen,7,13,18,6);
+                } else {
+                    using(var path=new GraphicsPath()) {
+                        path.AddBezier(5,5,8,3,16,3,19,5); path.AddBezier(19,5,22,9,23,15,21,18);
+                        path.AddLine(21,18,16,20); path.AddLine(16,20,14,17); path.AddLine(14,17,10,17);
+                        path.AddLine(10,17,8,20); path.AddLine(8,20,3,18); path.AddBezier(3,18,1,15,2,9,5,5); path.CloseFigure(); g.FillPath(brush,path);
+                    }
+                    using(var eyes=new SolidBrush(ColorTranslator.FromHtml("#202226"))) { g.FillEllipse(eyes,6.4f,10,3.2f,4); g.FillEllipse(eyes,14.4f,10,3.2f,4); }
+                }
+            }
+            g.Restore(state);
+        }
+    }
+    public class MenuRenderer : ToolStripProfessionalRenderer {
+        public MenuRenderer() { RoundedEdges=false; }
+        protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e) {
+            e.Graphics.Clear(e.ToolStrip.BackColor);
+        }
+        protected override void OnRenderImageMargin(ToolStripRenderEventArgs e) {}
+        protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e) {
+            e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
+            float scale=e.ToolStrip.DeviceDpi/96f;
+            using(var path=Chrome.Round(new RectangleF(.5f,.5f,e.ToolStrip.Width-1,e.ToolStrip.Height-1),7*scale))
+            using(var pen=new Pen(Chrome.Color("#3a3c45"))) e.Graphics.DrawPath(pen,path);
+        }
+        protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e) {
+            if(!e.Item.Selected || !e.Item.Enabled) return;
+            float scale=e.ToolStrip.DeviceDpi/96f;
+            e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
+            using(var path=Chrome.Round(new RectangleF(2,1,e.Item.Width-4,e.Item.Height-2),5*scale))
+            using(var brush=new SolidBrush(Chrome.Color(e.Item.Name=="closeTab"?"#4a292f":"#363943"))) e.Graphics.FillPath(brush,path);
+        }
+        protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e) {
+            e.TextColor=Chrome.Color(!e.Item.Enabled?"#777b88":e.Item.Name=="closeTab"?"#f2969e":"#e5e7ee");
+            base.OnRenderItemText(e);
+        }
+        protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e) {
+            using(var pen=new Pen(Chrome.Color("#34363f"))) e.Graphics.DrawLine(pen,8,e.Item.Height/2,e.Item.Width-8,e.Item.Height/2);
+        }
+        protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e) {
+            var r=e.ArrowRectangle; float x=r.Left+r.Width/2f,y=r.Top+r.Height/2f,s=e.Item.Owner.DeviceDpi/96f;
+            e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
+            using(var pen=new Pen(Chrome.Color(e.Item.Enabled?"#a6aab8":"#686b76"),1.3f*s))
+                e.Graphics.DrawLines(pen,new[]{new PointF(x-2*s,y-3*s),new PointF(x+1*s,y),new PointF(x-2*s,y+3*s)});
+        }
+    }
+    public class ModernMenu : ContextMenuStrip {
+        public ModernMenu() {
+            Renderer=new MenuRenderer(); BackColor=Chrome.Color("#202127"); ForeColor=Chrome.Color("#e5e7ee");
+            Font=new Font("Segoe UI Variable Text",9.5f); ShowImageMargin=false; ShowCheckMargin=false;
+            Padding=new Padding(8); DropShadowEnabled=true;
+        }
+        void StylePopup(ToolStripDropDown popup) {
+            float scale=DeviceDpi/96f;
+            popup.Renderer=Renderer; popup.BackColor=BackColor; popup.ForeColor=ForeColor; popup.Font=Font;
+            popup.Padding=new Padding((int)Math.Round(7*scale));
+            var dropdown=popup as ToolStripDropDownMenu;
+            if(dropdown!=null) { dropdown.ShowImageMargin=false; dropdown.ShowCheckMargin=false; }
+            foreach(ToolStripItem item in popup.Items) {
+                item.Padding=item is ToolStripSeparator?new Padding(0,3,0,3):new Padding((int)Math.Round(10*scale),(int)Math.Round(6*scale),(int)Math.Round(10*scale),(int)Math.Round(6*scale));
+                var parent=item as ToolStripMenuItem;
+                if(parent!=null && parent.HasDropDownItems) StylePopup(parent.DropDown);
+            }
+        }
+        protected override void OnOpening(System.ComponentModel.CancelEventArgs e) { StylePopup(this); base.OnOpening(e); }
+        protected override void OnSizeChanged(EventArgs e) {
+            base.OnSizeChanged(e);
+            if(Width<16 || Height<16) return;
+            using(var path=Chrome.Round(new RectangleF(0,0,Width,Height),7*DeviceDpi/96f)) {
+                var old=Region; Region=new Region(path); if(old!=null) old.Dispose();
+            }
+        }
+    }
+    public class TabButton : Button {
+        public bool Selected, Reordering;
+        public int DragAnchorX { get; private set; }
+        public Color ActiveSurface=Chrome.Color("#2c2e36"), HoverSurface=Chrome.Color("#24262c"), ActiveText=Chrome.Color("#f2f3f5"), InactiveText=Chrome.Color("#a6a8b1");
+        bool hover,down,closePressed,dragging,suppressClick;
+        Point dragOrigin;
+        public event MouseEventHandler ReorderMoved;
+        public event EventHandler ReorderFinished;
+        void FinishReorder() {
+            if(!dragging) return;
+            dragging=false; down=false; Cursor=Cursors.Hand; Invalidate();
+            var handler=ReorderFinished; if(handler!=null) handler(this,EventArgs.Empty);
+        }
+        public event EventHandler CloseRequested;
+        readonly bool telegram,vault;
+        public TabButton(string name,bool isTelegram,bool isVault=false) {
+            Text=name; telegram=isTelegram; vault=isVault; FlatStyle=FlatStyle.Flat; FlatAppearance.BorderSize=0;
+            BackColor=Chrome.Color("#1b1c20"); ForeColor=Chrome.Color("#a6a8b1");
+            Font=new Font("Segoe UI Variable Text",9.5f,FontStyle.Regular); Cursor=Cursors.Hand; TabStop=true;
+            AccessibleName=name; AccessibleRole=AccessibleRole.PageTab;
+            // Treat tabs like a browser's nonactivating title-bar controls.
+            // A mouse gesture must not move focus out of a native editor.
+            SetStyle(ControlStyles.Selectable,false); TabStop=false;
+            SetStyle(ControlStyles.OptimizedDoubleBuffer|ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint,true);
+        }
+        protected override void WndProc(ref Message m) {
+            // MA_NOACTIVATE delivers the mouse gesture while leaving keyboard
+            // activation with the native client, including its renderer child.
+            if(m.Msg==0x0021) { m.Result=new IntPtr(3); return; }
+            base.WndProc(ref m);
+        }
+        protected override void OnMouseEnter(EventArgs e) { hover=true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hover=false; down=false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseDown(MouseEventArgs e) { suppressClick=false; DragAnchorX=e.X; dragOrigin=PointToScreen(e.Location); closePressed=e.Button==MouseButtons.Left && e.X>=Width-(int)(24*Height/26f); down=true; Invalidate(); base.OnMouseDown(e); }
+        protected override void OnMouseMove(MouseEventArgs e) {
+            base.OnMouseMove(e);
+            if(e.Button!=MouseButtons.Left || closePressed || !Capture) return;
+            var point=PointToScreen(e.Location); var size=SystemInformation.DragSize;
+            if(!dragging && new Rectangle(dragOrigin.X-size.Width/2,dragOrigin.Y-size.Height/2,size.Width,size.Height).Contains(point)) return;
+            dragging=true; suppressClick=true; Cursor=Cursors.SizeWE;
+            var handler=ReorderMoved; if(handler!=null) handler(this,e);
+        }
+        protected override void OnMouseCaptureChanged(EventArgs e) { base.OnMouseCaptureChanged(e); if(!Capture) FinishReorder(); }
+        protected override void OnMouseUp(MouseEventArgs e) { down=false; Invalidate(); base.OnMouseUp(e); FinishReorder(); }
+        protected override void OnClick(EventArgs e) {
+            if(suppressClick) return;
+            if(closePressed) { closePressed=false; var handler=CloseRequested; if(handler!=null) handler(this,EventArgs.Empty); }
+            else base.OnClick(e);
+        }
+        protected override void OnPaint(PaintEventArgs e) {
+            var g=e.Graphics; g.SmoothingMode=SmoothingMode.AntiAlias;
+            g.Clear(BackColor); float s=Height/26f;
+            if(Selected||hover||Reordering) using(var p=Chrome.Round(new RectangleF(1,1,Width-2,Height-2),7*s)) {
+                using(var b=new SolidBrush(Reordering?ControlPaint.Light(ActiveSurface,.12f):down?HoverSurface:Selected?ActiveSurface:HoverSurface)) g.FillPath(b,p);
+            }
+            if(Reordering) using(var outline=Chrome.Round(new RectangleF(1,1,Width-2,Height-2),7*s))
+                using(var pen=new Pen(Color.FromArgb(100,InactiveText),s)) g.DrawPath(pen,outline);
+            if(vault) {
+                using(var pen=new Pen(Chrome.Color("#91c7ad"),1.7f*s)) g.DrawArc(pen,14*s,5*s,8*s,9*s,180,180);
+                using(var brush=new SolidBrush(Chrome.Color("#91c7ad"))) g.FillRectangle(brush,11*s,11*s,14*s,10*s);
+                using(var pen=new Pen(BackColor,1.4f*s)) g.DrawLine(pen,18*s,14*s,18*s,18*s);
+            } else Chrome.AppIcon(g,new RectangleF(10*s,5*s,16*s,16*s),telegram,Chrome.Color(telegram?"#56b6e8":"#929bff"));
+            TextRenderer.DrawText(g,Text,Font,new Rectangle((int)(33*s),0,Width-(int)(61*s),Height),Selected?ActiveText:InactiveText,TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding|TextFormatFlags.EndEllipsis|TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix);
+            float closeX=Width-13*s,closeY=Height/2f;
+            using(var pen=new Pen(hover?ActiveText:InactiveText,1.1f*s)) { g.DrawLine(pen,closeX-3*s,closeY-3*s,closeX+3*s,closeY+3*s); g.DrawLine(pen,closeX+3*s,closeY-3*s,closeX-3*s,closeY+3*s); }
+            if(Focused && ShowFocusCues) using(var p=Chrome.Round(new RectangleF(3,3,Width-6,Height-6),6*s)) using(var pen=new Pen(Chrome.Color("#777d93"))) { pen.DashStyle=DashStyle.Dot; g.DrawPath(pen,p); }
+        }
+    }
+    public class ChromeButton : Button {
+        readonly string symbol; bool hover;
+        public Color HoverSurface=Chrome.Color("#303239");
+        public bool Maximized;
+        public ChromeButton(string name,string kind) {
+            AccessibleName=name; symbol=kind; FlatStyle=FlatStyle.Flat; FlatAppearance.BorderSize=0;
+            BackColor=Chrome.Color("#1b1c20"); ForeColor=Chrome.Color("#b3b5bf"); TabStop=false;
+            SetStyle(ControlStyles.OptimizedDoubleBuffer|ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint,true);
+        }
+        protected override void OnMouseEnter(EventArgs e) { hover=true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hover=false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnPaint(PaintEventArgs e) {
+            var g=e.Graphics; g.SmoothingMode=SmoothingMode.AntiAlias; g.Clear(hover?(symbol=="close"?Chrome.Color("#c74549"):HoverSurface):BackColor);
+            float s=Height/32f,cx=Width/2f,cy=Height/2f,r=5*s;
+            using(var pen=new Pen(hover?Color.White:ForeColor,1.1f*s)) {
+                if(symbol=="plus") { g.DrawLine(pen,cx-r,cy,cx+r,cy); g.DrawLine(pen,cx,cy-r,cx,cy+r); }
+                else if(symbol=="down") g.DrawLines(pen,new[]{new PointF(cx-r,cy-2*s),new PointF(cx,cy+2*s),new PointF(cx+r,cy-2*s)});
+                else if(symbol=="back" || symbol=="forward") { float sign=symbol=="back"?1:-1; g.DrawLines(pen,new[]{new PointF(cx+sign*3*s,cy-r),new PointF(cx-sign*2*s,cy),new PointF(cx+sign*3*s,cy+r)}); }
+                else if(symbol=="close") { g.DrawLine(pen,cx-r,cy-r,cx+r,cy+r); g.DrawLine(pen,cx+r,cy-r,cx-r,cy+r); }
+                else if(symbol=="min") g.DrawLine(pen,cx-r,cy,cx+r,cy);
+                else if(symbol=="max") {
+                    if(Maximized) { g.DrawLines(pen,new[]{new PointF(cx-r+3*s,cy-r),new PointF(cx+r,cy-r),new PointF(cx+r,cy+r-3*s)}); g.DrawRectangle(pen,cx-r,cy-r+3*s,7*s,7*s); }
+                    else g.DrawRectangle(pen,cx-r,cy-r,2*r,2*r);
+                } else using(var b=new SolidBrush(pen.Color)) for(int i=-1;i<=1;i++) g.FillEllipse(b,cx+i*5*s-1.25f*s,cy-1.25f*s,2.5f*s,2.5f*s);
+            }
+        }
+    }
+    public class DialogButton : Button {
+        bool hovered;
+        public bool Primary;
+        public DialogButton() { FlatStyle=FlatStyle.Flat; FlatAppearance.BorderSize=0; Cursor=Cursors.Hand; SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer,true); }
+        protected override void OnMouseEnter(EventArgs e) { hovered=true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hovered=false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnPaint(PaintEventArgs e) {
+            e.Graphics.SmoothingMode=SmoothingMode.AntiAlias; e.Graphics.Clear(BackColor);
+            using(var path=Chrome.Round(new RectangleF(0,0,Width-1,Height-1),7*Height/34f))
+            using(var brush=new SolidBrush(Chrome.Color(Primary?(hovered?"#6c77ed":"#5865f2"):(hovered?"#383a43":"#292b33")))) e.Graphics.FillPath(brush,path);
+            TextRenderer.DrawText(e.Graphics,Text,Font,ClientRectangle,Color.White,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix);
+        }
+    }
+    public class RenameDialog : Form {
+        readonly TextBox input=new TextBox();
+        public string AccountName { get { return input.Text.Trim(); } }
+        public RenameDialog(string name,float scale) {
+            Func<int,int> D=value=>(int)Math.Round(value*scale);
+            Text="Rename Discord tab"; Font=new Font("Segoe UI Variable Text",10); BackColor=Chrome.Color("#1b1c22"); ForeColor=Chrome.Color("#f2f3f5");
+            FormBorderStyle=FormBorderStyle.None; StartPosition=FormStartPosition.CenterParent; ShowInTaskbar=false;
+            AutoScaleMode=AutoScaleMode.None; ClientSize=new Size(D(410),D(240)); Padding=new Padding(D(24)); DoubleBuffered=true;
+            var title=new Label {Text="Rename tab",Font=new Font("Segoe UI Variable Display Semib",16),AutoSize=true,Location=new Point(D(24),D(22))};
+            var description=new Label {Text="Give this Discord account a name you recognize.",AutoSize=true,ForeColor=Chrome.Color("#a6a8b4"),Location=new Point(D(24),D(58))};
+            var field=new Panel {BackColor=Chrome.Color("#111217"),Bounds=new Rectangle(D(24),D(95),D(362),D(42))};
+            field.Paint+=(s,e)=>{ e.Graphics.SmoothingMode=SmoothingMode.AntiAlias; using(var path=Chrome.Round(new RectangleF(0,0,field.Width-1,field.Height-1),D(6))) using(var pen=new Pen(Chrome.Color(input.Focused?"#7983f5":"#3c3f4c"),D(1))) e.Graphics.DrawPath(pen,path); };
+            input.Text=name; input.MaxLength=60; input.BorderStyle=BorderStyle.None; input.BackColor=field.BackColor; input.ForeColor=ForeColor;
+            input.Bounds=new Rectangle(D(12),D(11),D(338),D(24)); field.Controls.Add(input);
+            input.GotFocus+=(s,e)=>field.Invalidate(); input.LostFocus+=(s,e)=>field.Invalidate();
+            var preview=new Label {Text="",AutoSize=false,ForeColor=Chrome.Color("#8e92a3"),Bounds=new Rectangle(D(24),D(145),D(362),D(24)),AutoEllipsis=true};
+            Action updatePreview=()=>preview.Text=String.IsNullOrWhiteSpace(input.Text)?"Discord":"Discord - "+input.Text.Trim();
+            input.TextChanged+=(s,e)=>updatePreview(); updatePreview();
+            var cancel=new DialogButton {Text="Cancel",DialogResult=DialogResult.Cancel,BackColor=BackColor,Bounds=new Rectangle(D(196),D(188),D(88),D(34))};
+            var save=new DialogButton {Text="Save name",Primary=true,DialogResult=DialogResult.OK,BackColor=BackColor,Bounds=new Rectangle(D(294),D(188),D(92),D(34))};
+            var close=new ChromeButton("Cancel rename","close") {BackColor=BackColor,Bounds=new Rectangle(D(374),D(6),D(30),D(30))};
+            close.Click+=(s,e)=>{DialogResult=DialogResult.Cancel; Close();};
+            Controls.AddRange(new Control[]{title,description,field,preview,cancel,save,close}); AcceptButton=save; CancelButton=cancel;
+            Shown+=(s,e)=>{ int dark=1,corner=2; Native.DwmSetWindowAttribute(Handle,20,ref dark,4); Native.DwmSetWindowAttribute(Handle,33,ref corner,4); input.Focus(); input.SelectAll(); };
+        }
+        protected override void OnPaint(PaintEventArgs e) { base.OnPaint(e); using(var pen=new Pen(Chrome.Color("#3c3f4c"))) e.Graphics.DrawRectangle(pen,0,0,Width-1,Height-1); }
+    }
+    public class BufferedPanel : Panel {
+        public BufferedPanel() { DoubleBuffered=true; ResizeRedraw=true; }
+    }
+    public class HeaderWindow : Form {
+        public HeaderWindow() {
+            DoubleBuffered=true; Text="Messenger Dock Header"; FormBorderStyle=FormBorderStyle.None;
+            ShowInTaskbar=false; StartPosition=FormStartPosition.Manual; AutoScaleMode=AutoScaleMode.None;
+        }
+        protected override bool ShowWithoutActivation { get { return true; } }
+        protected override CreateParams CreateParams {
+            get { var p=base.CreateParams; p.ExStyle|=0x08000080; return p; }
+        }
+    }
+    public class NativeHeaderLayout {
+        public int Height, NavigationWidth, SystemWidth, UtilityWidth;
+    }
+    // Tracks modifiers and handled shortcut releases only; no text is retained.
+    public class TabShortcutState {
+        readonly HashSet<uint> modifiers=new HashSet<uint>(), handled=new HashSet<uint>();
+        public bool Handle(uint key,bool down,bool active,out int command) {
+            command=Int32.MinValue;
+            if(key==0x11 || key==0xa2 || key==0xa3 || key==0x10 || key==0xa0 || key==0xa1 || key==0x12 || key==0xa4 || key==0xa5 || key==0x5b || key==0x5c) {
+                if(down) modifiers.Add(key); else modifiers.Remove(key); return false;
+            }
+            if(!down) return handled.Remove(key);
+            bool control=modifiers.Contains(0x11)||modifiers.Contains(0xa2)||modifiers.Contains(0xa3);
+            bool shift=modifiers.Contains(0x10)||modifiers.Contains(0xa0)||modifiers.Contains(0xa1);
+            bool other=modifiers.Any(k=>k==0x12||k==0xa4||k==0xa5||k==0x5b||k==0x5c);
+            if(!active || !control || other) return false;
+            if(key==9) command=shift?-2:-1;
+            else if(!shift && key>=0x31 && key<=0x39) command=(int)key-0x31;
+            else return false;
+            handled.Add(key); return true;
+        }
+    }
+    public class DockForm : Form {
+        readonly List<string> names=new List<string>{"Discord","Telegram"};
+        readonly List<DiscordProfile> profiles=new List<DiscordProfile>();
+        int activeDiscord; bool editingLabel,telegramClosed;
+        readonly ContextMenuStrip addMenu=new ModernMenu(), overflowMenu=new ModernMenu();
+        readonly ToolStripMenuItem closeTabItem=new ToolStripMenuItem("Close tab") {Name="closeTab"};
+        readonly ToolStripMenuItem renameItem=new ToolStripMenuItem("Rename tab");
+        readonly Panel tabStrip=new BufferedPanel();
+        int tabOffset,draggingTab=-1,draggedTabLeft;
+        bool settlingTabs;
+        readonly Dictionary<int,Rectangle> tabTargets=new Dictionary<int,Rectangle>();
+        readonly System.Windows.Forms.Timer tabAnimation=new System.Windows.Forms.Timer {Interval=15};
+        readonly List<int> tabOrder=new List<int>();
+        readonly List<SavedClient> clients=new List<SavedClient>{null,null};
+        readonly List<DateTime> deadlines=new List<DateTime>{DateTime.MinValue,DateTime.MinValue};
+        readonly List<TabButton> tabs=new List<TabButton>();
+        readonly Panel viewport=new Panel();
+        readonly VaultControl vault;
+        readonly Label status=new Label();
+        readonly Label empty=new Label();
+        readonly Panel bar=new BufferedPanel();
+        readonly Panel headerSlot=new Panel();
+        readonly HeaderWindow header=new HeaderWindow();
+        readonly ChromeButton minimize=new ChromeButton("Minimize","min"), maximize=new ChromeButton("Maximize","max"), close=new ChromeButton("Close Messenger Dock","close");
+        readonly ChromeButton addClient=new ChromeButton("Add client","plus"), tabOverflow=new ChromeButton("All tabs","down"),
+            navigationBack=new ChromeButton("Go back","back"), navigationForward=new ChromeButton("Go forward","forward");
+        readonly ContextMenuStrip menu=new ModernMenu();
+        readonly ToolTip tips=new ToolTip();
+        readonly ToolStripMenuItem connectItem=new ToolStripMenuItem();
+        float uiScale=1;
+        readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer();
+        readonly Preferences preferences;
+        int selected;
+        bool closing;
+        bool movingWindow,inputResetQueued,activationInputPending;
+        protected override CreateParams CreateParams {
+            get {
+                var p=base.CreateParams;
+                // Retain the real Windows move/resize/maximize contract for Aero
+                // Snap. Omit WS_CAPTION so Windows cannot add a colored frame
+                // around the custom title bar and managed vault surface.
+                p.Style=(p.Style&~0x00c00000)|0x000f0000;
+                p.ExStyle&=~(0x00000100|0x00000200|0x00020000); // No raised/client/static edge.
+                return p;
+            }
+        }
+        public DockForm(Preferences settings=null,string passwordVaultPath=null) {
+            Text="Messenger Dock"; Name="MessengerDock";
+            BackColor=Chrome.Color("#1b1c20"); ForeColor=Chrome.Color("#f2f3f5");
+            Font=new Font("Segoe UI Variable Text",10); AutoScaleMode=AutoScaleMode.None; FormBorderStyle=FormBorderStyle.None;
+            uiScale=Native.GetDpiForSystem()/96f; Padding=Padding.Empty;
+            DoubleBuffered=true; ResizeRedraw=true;
+            BackColor=Chrome.Color("#222126");
+            MinimumSize=new Size(S(640),S(420)); StartPosition=FormStartPosition.Manual;
+            preferences=settings ?? Storage.Read<Preferences>("preferences.xml");
+            telegramClosed=preferences.TelegramClosed;
+            Bounds=new Rectangle(preferences.X,preferences.Y,Math.Max(MinimumSize.Width,preferences.Width),Math.Max(MinimumSize.Height,preferences.Height));
+            if(!Screen.AllScreens.Any(s=>Rectangle.Intersect(s.WorkingArea,Bounds).Width>150 && Rectangle.Intersect(s.WorkingArea,Bounds).Height>100)) CenterToScreen();
+            var savedProfiles=preferences.DiscordProfiles ?? new List<DiscordProfile>();
+            var primary=savedProfiles.FirstOrDefault() ?? InstalledDiscord("Discord", "Discord.exe", "");
+            profiles.Add(primary); profiles.Add(null);
+            foreach(var profile in savedProfiles.Skip(1)) {
+                if(profile==null || String.IsNullOrWhiteSpace(profile.Executable) || profiles.Where(p=>p!=null).Any(p=>SameClient(p,profile))) continue;
+                profiles.Add(profile); names.Add(profile.PasswordManager?"Passwords":"Discord"); clients.Add(null); deadlines.Add(DateTime.MinValue);
+            }
+            if(preferences.PasswordsEnabled && !profiles.Any(p=>p!=null && p.PasswordManager)) {
+                profiles.Add(new DiscordProfile {Name="Passwords",Executable="@passwords",PasswordManager=true});
+                names.Add("Passwords"); clients.Add(null); deadlines.Add(DateTime.MinValue);
+            }
+            tabOrder.AddRange(NormalizeTabOrder(preferences.TabOrder,clients.Count));
+            activeDiscord=preferences.ActiveDiscord>=0 && preferences.ActiveDiscord<clients.Count && IsDiscordClient(preferences.ActiveDiscord)?preferences.ActiveDiscord:0;
+            selected=preferences.Selected>=0 && preferences.Selected<clients.Count?preferences.Selected:0;
+            if(IsClientClosed(selected)) selected=Enumerable.Range(0,clients.Count).FirstOrDefault(i=>!IsClientClosed(i));
+            using(var bitmap=new Bitmap(64,64)) {
+                using(var g=Graphics.FromImage(bitmap)) {
+                    g.Clear(BackColor); using(var brush=new SolidBrush(ColorTranslator.FromHtml("#d97757"))) g.FillEllipse(brush,7,7,50,45);
+                    using(var pen=new Pen(BackColor,4)) { g.DrawLine(pen,20,25,44,25); g.DrawLine(pen,20,35,36,35); }
+                }
+                var h=bitmap.GetHicon(); Icon=(Icon)Icon.FromHandle(h).Clone(); DestroyIcon(h);
+            }
+            headerSlot.Dock=DockStyle.Top; headerSlot.Height=S(32);
+            bar.Dock=DockStyle.Fill; bar.BackColor=BackColor;
+            bar.MouseDown+=DragHeader;
+            bar.MouseUp+=(s,e)=>{ if(e.Button==MouseButtons.Right) { UpdateChrome(); menu.Show(bar,e.Location); } };
+            bar.MouseDoubleClick+=(s,e)=>{ if(e.Button==MouseButtons.Left) ToggleMaximize(); };
+            tabStrip.BackColor=BackColor; bar.Controls.Add(tabStrip);
+            for(int i=0;i<clients.Count;i++) CreateClientTab(i);
+            addClient.Click+=(s,e)=>{ BuildAddMenu(); addMenu.Show(addClient,new Point(0,addClient.Height)); };
+            tabOverflow.Click+=(s,e)=>{
+                overflowMenu.Items.Clear();
+                foreach(int i in tabOrder) {
+                    if(IsClientClosed(i)) continue;
+                    int index=i;
+                    overflowMenu.Items.Add(new ToolStripMenuItem(tabs[i].Text.Replace("&","&&"),null,(a,b)=>{ SelectClient(index); BeginConnect(index,true); SavePreferences(); }){Checked=i==selected});
+                }
+                overflowMenu.Show(tabOverflow,new Point(0,tabOverflow.Height));
+            };
+            navigationBack.Click+=(s,e)=>InvokeDiscordControl("Go back"); navigationForward.Click+=(s,e)=>InvokeDiscordControl("Go forward");
+            bar.Controls.AddRange(new Control[]{addClient,tabOverflow,navigationBack,navigationForward});
+            foreach(var button in new[]{addClient,tabOverflow,navigationBack,navigationForward}) tips.SetToolTip(button,button.AccessibleName);
+            minimize.Click+=(s,e)=>WindowState=FormWindowState.Minimized;
+            maximize.Click+=(s,e)=>ToggleMaximize(); close.Click+=(s,e)=>Close();
+            tips.SetToolTip(minimize,"Minimize"); tips.SetToolTip(maximize,"Maximize / Restore"); tips.SetToolTip(close,"Close Messenger Dock");
+            bar.Controls.AddRange(new Control[]{minimize,maximize,close});
+            tabAnimation.Tick+=(s,e)=>AdvanceTabAnimation();
+            bar.Resize+=(s,e)=>LayoutChrome();
+            menu.BackColor=Chrome.Color("#24262c"); menu.ForeColor=ForeColor; menu.Font=new Font("Segoe UI Variable Text",9.5f); menu.ShowImageMargin=false; menu.Padding=new Padding(S(6));
+            connectItem.Click+=(s,e)=>BeginConnect(selected,true);
+            menu.Items.Add(connectItem);
+            renameItem.Click+=(s,e)=>RenameDiscord(); menu.Items.Add(renameItem);
+            closeTabItem.Click+=(s,e)=>CloseClient(selected); menu.Items.Add(closeTabItem);
+            foreach(var popup in new[]{addMenu,overflowMenu}) {
+                popup.BackColor=menu.BackColor; popup.ForeColor=ForeColor; popup.Font=menu.Font; popup.ShowImageMargin=false;
+            }
+            var snapMenu=new ToolStripMenuItem("Snap to corner");
+            string[] corners={"Top left","Top right","Bottom left","Bottom right"};
+            for(int i=0;i<4;i++) { int corner=i; snapMenu.DropDownItems.Add(corners[i],null,(s,e)=>SnapToCorner(corner)); }
+            menu.Items.Add(new ToolStripSeparator()); menu.Items.Add(snapMenu);
+            viewport.Dock=DockStyle.Fill; viewport.BackColor=BackColor;
+            empty.Dock=DockStyle.Fill; empty.TextAlign=ContentAlignment.MiddleCenter; empty.ForeColor=ForeColor;
+            header.Controls.Add(bar);
+            viewport.Controls.Add(empty);
+            if(profiles.Any(p=>p!=null && p.PasswordManager)) {vault=new VaultControl(passwordVaultPath);vault.Visible=false;viewport.Controls.Add(vault);}
+            Controls.Add(viewport); Controls.Add(headerSlot);
+            LayoutChrome();
+            Resize+=(s,e)=>{ if(WindowState==FormWindowState.Minimized && vault!=null) vault.LockVault(); maximize.Maximized=WindowState==FormWindowState.Maximized; maximize.Invalidate(); Fit(); };
+            viewport.Resize+=(s,e)=>Fit();
+            LocationChanged+=(s,e)=>Fit();
+            // Ordinary owner notifications and menu dismissal do not reset
+            // input. WndProc handles an actual return from another application
+            // synchronously, before a mouse selection can start.
+            Shown+=(s,e)=>{
+                int dark=1; Native.DwmSetWindowAttribute(Handle,20,ref dark,4);
+                // Keep Windows' resize/Snap styles without rendering another
+                // non-client frame or shadow outside the tightly fitted apps.
+                int corner=1,noBorder=-2,compositedFrame=2;
+                // Keep composition enabled so DWMWA_BORDER_COLOR can suppress
+                // the accent outline instead of falling back to a classic edge.
+                Native.DwmSetWindowAttribute(Handle,2,ref compositedFrame,4);
+                Native.DwmSetWindowAttribute(Handle,33,ref corner,4);
+                Native.DwmSetWindowAttribute(Handle,34,ref noBorder,4);
+                InstallTabShortcuts();
+                Process.Start(new ProcessStartInfo(Application.ExecutablePath,"--watch "+Process.GetCurrentProcess().Id) {UseShellExecute=false,CreateNoWindow=true});
+                for(int i=0;i<clients.Count;i++) if(!IsClientClosed(i)) BeginConnect(i,true);
+                if(!IsClientClosed(selected)) SelectClient(selected); else UpdateChrome();
+                if(preferences.Maximized) WindowState=FormWindowState.Maximized;
+                SyncHeader();
+                // The saved selection is already selected, so SelectClient
+                // does not perform its usual focus handoff on first launch.
+                // Run after all synchronous attachments and startup sizing.
+                QueueClientInputReset();
+                timer.Interval=750; timer.Tick+=(a,b)=>Poll(); timer.Start();
+            };
+            FormClosing+=(s,e)=>Shutdown();
+        }
+        [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr handle);
+        int S(float value) { return (int)Math.Round(value*uiScale); }
+        bool AnyMenuVisible() { return menu.Visible || addMenu.Visible || overflowMenu.Visible; }
+        void CreateClientTab(int index) {
+            var tab=new TabButton(ClientLabel(index),index==1,IsVaultClient(index));
+            tab.Font=new Font("Segoe UI Variable Text",9f); tabs.Add(tab); if(!tabOrder.Contains(index)) tabOrder.Add(index); tabStrip.Controls.Add(tab);
+            tab.ReorderMoved+=(s,e)=>DragTab(index,tab.PointToScreen(e.Location));
+            tab.ReorderFinished+=(s,e)=>{ EndTabDrag(); SavePreferences(); };
+            tab.CloseRequested+=(s,e)=>CloseClient(index);
+            tab.Click+=(s,e)=>{ SelectClient(index); BeginConnect(index,true); };
+            tab.MouseUp+=(s,e)=>{ if(e.Button==MouseButtons.Middle) { CloseClient(index); return; } if(e.Button==MouseButtons.Right) { SelectClient(index); UpdateChrome(); menu.Show(tab,e.Location); } };
+        }
+        public static List<int> NormalizeTabOrder(IEnumerable<int> saved,int count) {
+            return (saved ?? Enumerable.Empty<int>()).Where(i=>i>=0 && i<count).Concat(Enumerable.Range(0,count)).Distinct().ToList();
+        }
+        void DragTab(int index,Point screenPoint) {
+            draggingTab=index; settlingTabs=false;
+            var point=tabStrip.PointToClient(screenPoint);
+            draggedTabLeft=point.X-tabs[index].DragAnchorX;
+            tabs[index].Reordering=true; tabs[index].BringToFront(); tabs[index].Invalidate();
+            // Scroll clipped tabs into reach without changing the active client.
+            if(point.X<S(24)) tabOffset=Math.Max(0,tabOffset-S(24));
+            else if(point.X>tabStrip.Width-S(24)) tabOffset+=S(24);
+            LayoutChrome();
+            var visible=tabOrder.Where(i=>!IsClientClosed(i)).ToList();
+            int source=visible.IndexOf(index),target=source;
+            // Cross a neighbor's midpoint before swapping, avoiding oscillation
+            // when account names give adjacent tabs different widths.
+            while(target+1<visible.Count && point.X>tabTargets[visible[target+1]].Left+tabTargets[visible[target+1]].Width/2) target++;
+            while(target>0 && point.X<tabTargets[visible[target-1]].Left+tabTargets[visible[target-1]].Width/2) target--;
+            if(target==source) return;
+            int neighbor=visible[target];
+            tabOrder.Remove(index);
+            tabOrder.Insert(tabOrder.IndexOf(neighbor)+(target>source?1:0),index);
+            LayoutChrome();
+        }
+        void EndTabDrag() {
+            bool completedDrag=draggingTab>=0;
+            if(completedDrag) { tabs[draggingTab].Reordering=false; tabs[draggingTab].Invalidate(); }
+            draggingTab=-1; settlingTabs=true; LayoutChrome();
+            // Chromium can retain its HWND focus while its renderer loses input
+            // during cross-process mouse capture. Finish the native mouse-up
+            // first, then deliver a fresh focus transition for this user action.
+            if(completedDrag) QueueClientInputReset();
+        }
+        public static int EaseTabPosition(int current,int target) {
+            int delta=target-current;
+            return Math.Abs((long)delta)<=1?target:current+(int)Math.Ceiling(Math.Abs(delta)*.32)*Math.Sign(delta);
+        }
+        void AdvanceTabAnimation() {
+            bool moving=false;
+            foreach(var pair in tabTargets) {
+                int index=pair.Key; if(index==draggingTab || IsClientClosed(index)) continue;
+                var target=pair.Value; int next=EaseTabPosition(tabs[index].Left,target.X);
+                tabs[index].Bounds=new Rectangle(next,target.Y,target.Width,target.Height);
+                if(next!=target.X) moving=true;
+            }
+            if(!moving && draggingTab<0) { settlingTabs=false; tabAnimation.Stop(); }
+        }
+        void LayoutChrome() {
+            int height=S(32), width=S(36), right=bar.ClientSize.Width;
+            close.Bounds=new Rectangle(right-width,0,width,height); maximize.Bounds=new Rectangle(right-width*2,0,width,height);
+            minimize.Bounds=new Rectangle(right-width*3,0,width,height);
+            navigationBack.Bounds=new Rectangle(S(6),0,S(30),height); navigationForward.Bounds=new Rectangle(S(36),0,S(30),height);
+            navigationBack.Visible=navigationForward.Visible=IsDiscordClient(selected);
+            int start=S(76), total=0;
+            var widths=tabs.Select((t,i)=>IsClientClosed(i)?0:Math.Max(S(94),Math.Min(S(360),TextRenderer.MeasureText(t.Text,t.Font,Size.Empty,TextFormatFlags.NoPadding|TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix).Width+S(66)))).ToArray();
+            foreach(int tabWidth in widths) if(tabWidth>0) total+=tabWidth+S(4);
+            right=minimize.Left-S(8);
+            bool overflow=total+S(32)>right-start;
+            int plusX=Math.Min(start+total+S(2),right-S(28));
+            addClient.Bounds=new Rectangle(plusX,S(2),S(28),S(28));
+            tabOverflow.Bounds=new Rectangle(plusX-S(28),S(2),S(26),S(28)); tabOverflow.Visible=overflow;
+            tabStrip.Bounds=new Rectangle(start,0,Math.Max(1,(overflow?tabOverflow.Left:plusX)-start-S(4)),height);
+            int activeLeft=tabOrder.TakeWhile(i=>i!=selected).Select(i=>widths[i]).Where(w=>w>0).Sum(w=>w+S(4)), activeRight=activeLeft+widths[selected];
+            tabOffset=Math.Max(0,Math.Min(tabOffset,Math.Max(0,total-tabStrip.Width)));
+            if(draggingTab<0 && widths[selected]>0 && activeLeft<tabOffset) tabOffset=activeLeft;
+            if(draggingTab<0 && widths[selected]>0 && activeRight>tabOffset+tabStrip.Width) tabOffset=Math.Max(0,activeRight-tabStrip.Width);
+            int x=-tabOffset;
+            tabTargets.Clear();
+            foreach(int i in tabOrder) {
+                tabs[i].Visible=widths[i]>0; if(widths[i]==0) continue;
+                var target=new Rectangle(x,S(3),widths[i],S(26)); tabTargets[i]=target;
+                if(i==draggingTab) tabs[i].Bounds=new Rectangle(Math.Max(0,Math.Min(draggedTabLeft,Math.Max(0,tabStrip.Width-widths[i]))),S(2),widths[i],S(26));
+                else if(draggingTab>=0 || settlingTabs) tabs[i].Bounds=new Rectangle(tabs[i].Left,target.Y,target.Width,target.Height);
+                else tabs[i].Bounds=target;
+                x+=widths[i]+S(4);
+            }
+            if(draggingTab>=0 || settlingTabs) tabAnimation.Start();
+        }
+        NativeHeaderLayout DiscordLayout() {
+            return new NativeHeaderLayout {Height=S(32),NavigationWidth=S(76),SystemWidth=S(108),UtilityWidth=0};
+        }
+        bool IsEmbeddedClient(IntPtr hwnd) {
+            return (Native.GetStyle(hwnd,-16).ToInt64()&0x40000000L)!=0 && Native.GetParent(hwnd)==Handle;
+        }
+        void ReownHeader() {
+            if(closing || header.IsDisposed) return;
+            // Embedded Discord shares the host's clipping boundary. Telegram
+            // remains a native owned window and must own the header itself.
+            var client=clients[selected]!=null?new IntPtr(clients[selected].Handle):IntPtr.Zero;
+            var owner=client!=IntPtr.Zero && !IsEmbeddedClient(client)?client:Handle;
+            if(Native.GetStyle(header.Handle,-8)!=owner) Native.SetStyle(header.Handle,-8,owner);
+        }
+        static bool IsPresented(IntPtr hwnd) {
+            int cloaked;
+            return Native.IsWindowVisible(hwnd) && (Native.DwmGetWindowAttribute(hwnd,14,out cloaked,4)!=0 || cloaked==0);
+        }
+        void SyncHeader() {
+            if(closing || !Visible || header.IsDisposed) return;
+            if(WindowState==FormWindowState.Minimized) { header.Hide(); return; }
+            int desired=DiscordLayout().Height;
+            if(headerSlot.Height!=desired) headerSlot.Height=desired;
+            // Keep the switcher outside Chromium's child-window composition
+            // hierarchy. A managed child Form can occlude/freeze the native
+            // compositor or interfere with its activation and editor focus.
+            var location=headerSlot.PointToScreen(Point.Empty);
+            var bounds=new Rectangle(location,headerSlot.ClientSize);
+            bool resized=header.Size!=bounds.Size;
+            if(header.Bounds!=bounds) header.Bounds=bounds;
+            ReownHeader(); LayoutChrome();
+            if(resized || !header.Visible) {
+                var region=Native.CreateRectRgn(0,0,header.Width,header.Height);
+                if(Native.SetWindowRgn(header.Handle,region,true)==0) Native.DeleteObject(region);
+            }
+            if(!header.Visible)header.Show(this);
+            ReownHeader();
+            Native.SetWindowPos(header.Handle,IntPtr.Zero,location.X,location.Y,header.Width,header.Height,0x0010);
+        }
+        public static int HeaderHeightFromButtons(Rectangle window,IEnumerable<Rectangle> buttons,int dpi) {
+            int slack=(int)Math.Round(4*dpi/96f), limit=(int)Math.Round(80*dpi/96f);
+            var topButtons=buttons.Where(r=>r.Width>0 && r.Height>0 && Math.Abs(r.Top-window.Top)<=slack && r.Bottom<=window.Top+limit).ToArray();
+            if(topButtons.Length<2) return 0;
+            int height=(int)Math.Round((topButtons.Max(r=>r.Bottom)-window.Top)*96f/dpi);
+            return height>=24 && height<=64?height:0;
+        }
+        void MeasureClientTitle(int index) {
+            var saved=clients[index];
+            if(saved==null || saved.MeasuringTitle || saved.TitleAttempts>=3) return;
+            saved.MeasuringTitle=true; saved.TitleAttempts++;
+            var hwnd=new IntPtr(saved.Handle);
+            Task.Factory.StartNew(()=>{
+                int height=0;
+                try {
+                    Native.Rect before,after;
+                    if(Native.GetWindowRect(hwnd,out before)) {
+                        var names=new[]{"Minimise","Minimize","Maximise","Maximize","Close"};
+                        var conditions=names.Select(n=>(Condition)new PropertyCondition(AutomationElement.NameProperty,n)).ToArray();
+                        var buttons=AutomationElement.FromHandle(hwnd).FindAll(TreeScope.Descendants,new AndCondition(new PropertyCondition(AutomationElement.ProcessIdProperty,saved.ProcessId),new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Button),new OrCondition(conditions)));
+                        var rectangles=new List<Rectangle>();
+                        foreach(AutomationElement button in buttons) {
+                            var rect=button.Current.BoundingRectangle;
+                            if(!rect.IsEmpty) rectangles.Add(Rectangle.FromLTRB((int)Math.Round(rect.Left),(int)Math.Round(rect.Top),(int)Math.Round(rect.Right),(int)Math.Round(rect.Bottom)));
+                        }
+                        if(Native.GetWindowRect(hwnd,out after) && before.Left==after.Left && before.Top==after.Top && before.Right==after.Right && before.Bottom==after.Bottom)
+                            height=HeaderHeightFromButtons(Rectangle.FromLTRB(before.Left,before.Top,before.Right,before.Bottom),rectangles,(int)Native.GetDpiForWindow(hwnd));
+                    }
+                } catch(Exception ex) { Storage.Log(ex); }
+                if(!closing && IsHandleCreated) try { BeginInvoke((Action)(()=>{
+                    saved.MeasuringTitle=false;
+                    if(clients[index]!=saved || height==0) return;
+                    saved.TitleAttempts=3;
+                    if(saved.NativeTitleDip!=height) { saved.NativeTitleDip=height; FitClient(index,false); if(index==selected) SyncHeader(); }
+                    if(profiles[index].TitleBarHeightDip!=height) { profiles[index].TitleBarHeightDip=height; SavePreferences(); }
+                })); } catch(InvalidOperationException) {}
+            });
+        }
+        public static Condition DiscordControlCondition(int processId,string name) {
+            return new AndCondition(new PropertyCondition(AutomationElement.ProcessIdProperty,processId),
+                new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Button),
+                new PropertyCondition(AutomationElement.NameProperty,name));
+        }
+        int invokingDiscordControl;
+        void InvokeDiscordControl(string name) {
+            if(closing || selected==1 || clients[selected]==null) return;
+            var saved=clients[selected];
+            // Owned native windows expose the dock header in their UIA tree.
+            // Never invoke our own equally named button (which calls us again).
+            if(saved.ProcessId==Process.GetCurrentProcess().Id || Interlocked.CompareExchange(ref invokingDiscordControl,1,0)!=0) return;
+            int index=selected;
+            var hwnd=new IntPtr(saved.Handle);
+            var hostHandle=Handle; var headerHandle=header.Handle;
+            Task.Factory.StartNew(()=>{
+                try {
+                    var element=AutomationElement.FromHandle(hwnd).FindFirst(TreeScope.Descendants,DiscordControlCondition(saved.ProcessId,name));
+                    object pattern;
+                    var foreground=Native.GetForegroundWindow();
+                    if(!closing && selected==index && clients[index]==saved && saved.Matches()
+                        && (foreground==hwnd || foreground==hostHandle || foreground==headerHandle)
+                        && element!=null && element.Current.ProcessId==saved.ProcessId
+                        && element.TryGetCurrentPattern(InvokePattern.Pattern,out pattern)) ((InvokePattern)pattern).Invoke();
+                } catch(Exception ex) { Storage.Log(ex); }
+                finally { Interlocked.Exchange(ref invokingDiscordControl,0); }
+            });
+        }
+        void ToggleMaximize() {
+            MaximizedBounds=Screen.FromHandle(Handle).WorkingArea;
+            WindowState=WindowState==FormWindowState.Maximized?FormWindowState.Normal:FormWindowState.Maximized;
+            QueueClientInputReset();
+        }
+        void DragHeader(object sender,MouseEventArgs e) {
+            if(e.Button!=MouseButtons.Left) return;
+            movingWindow=true;
+            try {
+                Native.SetForegroundWindow(Handle); Native.ReleaseCapture();
+                Native.SendMessage(Handle,0x00A1,new IntPtr(2),IntPtr.Zero);
+            } finally { movingWindow=false; Fit(); }
+        }
+        public static Rectangle CornerBounds(Rectangle work,int corner) {
+            int middleX=work.Left+work.Width/2,middleY=work.Top+work.Height/2;
+            bool right=(corner&1)!=0,bottom=(corner&2)!=0;
+            return Rectangle.FromLTRB(right?middleX:work.Left,bottom?middleY:work.Top,right?work.Right:middleX,bottom?work.Bottom:middleY);
+        }
+        void SnapToCorner(int corner) {
+            var target=CornerBounds(Screen.FromHandle(Handle).WorkingArea,corner);
+            movingWindow=true;
+            try { WindowState=FormWindowState.Normal; Bounds=target; } finally { movingWindow=false; Fit(); QueueClientInputReset(); }
+        }
+        static byte[] CaptureRegion(IntPtr hwnd) {
+            var region=Native.CreateRectRgn(0,0,0,0);
+            try {
+                if(Native.GetWindowRgn(hwnd,region)==0) return null;
+                uint size=Native.GetRegionData(region,0,null); if(size==0) return null;
+                var bytes=new byte[size]; Native.GetRegionData(region,size,bytes); return bytes;
+            } finally { Native.DeleteObject(region); }
+        }
+        public static DiscordProfile InstalledDiscord(string folder,string exe,string name) {
+            string root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),folder);
+            return new DiscordProfile {Name=name,Folder=root,Executable=exe,Updater=Path.Combine(root,"Update.exe")};
+        }
+        public static string DiscordLabel(DiscordProfile profile) {
+            return String.IsNullOrWhiteSpace(profile.Name)?"Discord":"Discord - "+profile.Name.Trim();
+        }
+        public static bool SameClient(DiscordProfile a,DiscordProfile b) {
+            if(!String.IsNullOrEmpty(a.InstanceId)||!String.IsNullOrEmpty(b.InstanceId)) return !String.IsNullOrEmpty(a.InstanceId)&&String.Equals(a.InstanceId,b.InstanceId,StringComparison.Ordinal);
+            return String.Equals(a.Folder,b.Folder,StringComparison.OrdinalIgnoreCase) && String.Equals(Path.GetFileName(a.Executable),Path.GetFileName(b.Executable),StringComparison.OrdinalIgnoreCase);
+        }
+        public static bool MatchesProfile(DiscordProfile profile,string executable) {
+            if(String.IsNullOrEmpty(executable) || !String.Equals(Path.GetFileName(profile.Executable),Path.GetFileName(executable),StringComparison.OrdinalIgnoreCase)) return false;
+            return !String.IsNullOrEmpty(profile.Folder) && executable.StartsWith(profile.Folder.TrimEnd(Path.DirectorySeparatorChar)+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase);
+        }
+        public static string IsolatedDataRoot(DiscordProfile profile) {
+            Guid id;
+            if(!Guid.TryParseExact(profile.InstanceId,"N",out id)) throw new ArgumentException("Invalid Discord account profile.");
+            return Path.Combine(Storage.Folder,"DiscordAccounts",id.ToString("N"));
+        }
+        public static string ResolveDiscordExecutable(DiscordProfile profile) {
+            if(!String.IsNullOrEmpty(profile.Folder) && Directory.Exists(profile.Folder)) {
+                var versions=new List<KeyValuePair<Version,string>>();
+                foreach(string folder in Directory.GetDirectories(profile.Folder,"app-*")) {
+                    Version version;
+                    string file=Path.Combine(folder,Path.GetFileName(profile.Executable));
+                    if(Version.TryParse(Path.GetFileName(folder).Substring(4),out version)&&File.Exists(file)) versions.Add(new KeyValuePair<Version,string>(version,file));
+                }
+                if(versions.Count>0)return versions.OrderByDescending(v=>v.Key).First().Value;
+            }
+            if(File.Exists(profile.Executable))return profile.Executable;
+            throw new FileNotFoundException("Install regular Discord before adding an isolated account.");
+        }
+        public static bool IsIsolatedProcess(DiscordProfile profile,int processId) {
+            if(String.IsNullOrEmpty(profile.InstanceId)||profile.InstanceProcessId!=processId||profile.InstanceProcessStartUtcTicks==0)return false;
+            try {using(var process=Process.GetProcessById(processId))return !process.HasExited && process.StartTime.ToUniversalTime().Ticks==profile.InstanceProcessStartUtcTicks && MatchesProfile(profile,process.MainModule.FileName);}catch{return false;}
+        }
+        public static ProcessStartInfo IsolatedStartInfo(DiscordProfile profile) {
+            return CreateIsolatedStartInfo(profile,ResolveDiscordExecutable(profile));
+        }
+        static ProcessStartInfo CreateIsolatedStartInfo(DiscordProfile profile,string executable) {
+            var start=new ProcessStartInfo(executable,"--multi-instance --user-data-dir=\""+Path.Combine(IsolatedDataRoot(profile),"discord")+"\"") {UseShellExecute=false,WorkingDirectory=Path.GetDirectoryName(executable),WindowStyle=ProcessWindowStyle.Normal};
+            start.EnvironmentVariables["DISCORD_USER_DATA_DIR"]=IsolatedDataRoot(profile);
+            start.EnvironmentVariables["VENCORD_USER_DATA_DIR"]=Path.Combine(IsolatedDataRoot(profile),"VencordData");
+            return start;
+        }
+        void AddIsolatedDiscord() {
+            var installed=InstalledDiscord("Discord","Discord.exe","");
+            try {ResolveDiscordExecutable(installed);}catch(Exception error){MessageBox.Show(this,error.Message,"Discord",MessageBoxButtons.OK,MessageBoxIcon.Information);return;}
+            editingLabel=true;
+            try {using(var dialog=new RenameDialog("Account "+(profiles.Count(p=>p!=null&&!String.IsNullOrEmpty(p.InstanceId))+1),uiScale)) {
+                if(dialog.ShowDialog(this)!=DialogResult.OK)return;
+                installed.Name=dialog.AccountName;installed.InstanceId=Guid.NewGuid().ToString("N");AddDiscord(installed);
+            }}finally{editingLabel=false;}
+        }
+        void SavePreferences(Rectangle r) {
+            Storage.Save("preferences.xml",new Preferences {X=r.X,Y=r.Y,Width=r.Width,Height=r.Height,Selected=selected,ActiveDiscord=activeDiscord,Maximized=WindowState==FormWindowState.Maximized,TelegramClosed=telegramClosed,TabOrder=tabOrder.ToList(),PasswordsEnabled=preferences.PasswordsEnabled,DiscordProfiles=profiles.Where(p=>p!=null).ToList()});
+        }
+        void SavePreferences() { SavePreferences(WindowState==FormWindowState.Normal?Bounds:RestoreBounds); }
+        void RenameDiscord() {
+            int index=activeDiscord;
+            editingLabel=true;
+            try {
+                using(var dialog=new RenameDialog(profiles[index].Name,uiScale)) {
+                    if(dialog.ShowDialog(this)==DialogResult.OK) { profiles[index].Name=dialog.AccountName; SavePreferences(); UpdateChrome(); }
+                }
+            } finally { editingLabel=false; }
+        }
+        void BuildAddMenu() {
+            addMenu.Items.Clear();
+            foreach(int i in tabOrder) if(IsClientClosed(i)) {
+                int index=i;
+                addMenu.Items.Add(new ToolStripMenuItem("Reopen "+ClientLabel(i).Replace("&","&&"),null,(s,e)=>OpenClientTab(index)));
+            }
+            if(addMenu.Items.Count>0) addMenu.Items.Add(new ToolStripSeparator());
+            addMenu.Items.Add(new ToolStripMenuItem("Add isolated Discord account...",null,(s,e)=>AddIsolatedDiscord()));
+            foreach(var profile in new[]{InstalledDiscord("DiscordPTB","DiscordPTB.exe","PTB"),InstalledDiscord("DiscordCanary","DiscordCanary.exe","Canary")}) {
+                if(File.Exists(profile.Updater) && !profiles.Where(p=>p!=null).Any(p=>SameClient(p,profile))) {
+                    var installed=profile;
+                    addMenu.Items.Add(new ToolStripMenuItem("Add installed Discord "+profile.Name,null,(s,e)=>AddDiscord(installed)));
+                }
+            }
+            addMenu.Items.Add(new ToolStripMenuItem("Add another installed client...",null,(s,e)=>{
+                editingLabel=true;
+                try {
+                    using(var picker=new OpenFileDialog {Title="Choose another Discord desktop client",Filter="Discord executable (*.exe)|*.exe",CheckFileExists=true}) {
+                        if(picker.ShowDialog(this)!=DialogResult.OK) return;
+                        string exe=picker.FileName, folder=Path.GetDirectoryName(exe);
+                        if(Path.GetFileName(folder).StartsWith("app-",StringComparison.OrdinalIgnoreCase)) folder=Path.GetDirectoryName(folder);
+                        AddDiscord(new DiscordProfile {Name=Path.GetFileNameWithoutExtension(exe),Executable=exe,Folder=folder,Updater=Path.Combine(folder,"Update.exe")});
+                    }
+                } finally { editingLabel=false; }
+            }));
+        }
+        void AddDiscord(DiscordProfile profile) {
+            int existing=profiles.FindIndex(p=>p!=null && SameClient(p,profile));
+            if(existing>=0) { OpenClientTab(existing); return; }
+            profiles.Add(profile); names.Add("Discord"); clients.Add(null); deadlines.Add(DateTime.MinValue); CreateClientTab(clients.Count-1);
+            themedClient=-1; ApplyTheme(); SelectClient(clients.Count-1); BeginConnect(selected,true); SavePreferences();
+        }
+        void PersistClients() { Storage.Save("recovery.xml",clients.Where(c=>c!=null).ToList()); }
+        IntPtr Find(int index) {
+            var matches=new List<IntPtr>();
+            Native.EnumWindows((h,d)=>{
+                string executable=Native.Exe(h);
+                bool match=index==1?String.Equals(Path.GetFileNameWithoutExtension(executable),"Telegram",StringComparison.OrdinalIgnoreCase):MatchesProfile(profiles[index],executable);
+                int processId;Native.GetWindowThreadProcessId(h,out processId);
+                if(index!=1 && match) {
+                    if(!String.IsNullOrEmpty(profiles[index].InstanceId))match=IsIsolatedProcess(profiles[index],processId);
+                    else if(profiles.Where(p=>p!=null).Any(p=>IsIsolatedProcess(p,processId)))match=false;
+                }
+                if(match && !clients.Any(c=>c!=null && c.Handle==h.ToInt64())) matches.Add(h);
+                return true;
+            },IntPtr.Zero);
+            // Prefer the main window rather than an updater or a popup.
+            foreach(var h in matches) {
+                long style=Native.GetStyle(h,-16).ToInt64();
+                Native.Rect rect;
+                // Telegram keeps a hidden, DWM-cloaked Qt window while in the
+                // tray. Attaching it bypasses Telegram's own show/activation
+                // path and leaves an empty client. Launch/activate the app first.
+                bool isolated=index!=1 && !String.IsNullOrEmpty(profiles[index].InstanceId);
+                if(IsPresented(h) && (style & 0x40000000)==0 && (isolated || ((style & 0x00C00000)!=0 && (style & 0x000a0000)!=0)) && Native.GetWindowRect(h,out rect) && rect.Right-rect.Left>400 && rect.Bottom-rect.Top>300) return h;
+            }
+            return IntPtr.Zero;
+        }
+        void BeginConnect(int index,bool launch) {
+            if(IsVaultClient(index)) return;
+            if(IsClientClosed(index) || clients[index]!=null) return;
+            deadlines[index]=DateTime.Now.AddSeconds(index!=1 && !String.IsNullOrEmpty(profiles[index].InstanceId)?180:35);
+            if(TryAttach(index)) return;
+            if(launch) {
+                try {
+                    string path;
+                    if(index!=1) {
+                        var profile=profiles[index];
+                        if(!String.IsNullOrEmpty(profile.InstanceId)) {
+                            // Never attach an arbitrary regular Discord process to
+                            // an isolated account, or launch the same profile twice.
+                            if(!IsIsolatedProcess(profile,profile.InstanceProcessId)) {
+                                Directory.CreateDirectory(IsolatedDataRoot(profile));
+                                using(var process=Process.Start(IsolatedStartInfo(profile))) {
+                                    profile.InstanceProcessId=process.Id;
+                                    profile.InstanceProcessStartUtcTicks=process.StartTime.ToUniversalTime().Ticks;
+                                }
+                                SavePreferences();
+                            }
+                        }
+                        else if(!String.IsNullOrEmpty(profile.Updater) && File.Exists(profile.Updater))
+                            Process.Start(new ProcessStartInfo(profile.Updater,"--processStart "+Path.GetFileName(profile.Executable)) {UseShellExecute=true});
+                        else if(File.Exists(profile.Executable)) Process.Start(new ProcessStartInfo(profile.Executable){UseShellExecute=true});
+                        else throw new FileNotFoundException("This Discord client was not found. Add its installed executable from Discord clients.");
+                    } else {
+                        path=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),"Telegram Desktop","Telegram.exe");
+                        if(!File.Exists(path)) throw new FileNotFoundException("Telegram was not found. Open its desktop client, then click Connect.");
+                        Process.Start(new ProcessStartInfo(path){UseShellExecute=true});
+                    }
+                } catch(Exception ex) { deadlines[index]=DateTime.MinValue; Storage.Log(ex); status.Text=ex.Message; }
+            }
+            UpdateChrome();
+        }
+        bool TryAttach(int index) {
+            if(IsVaultClient(index)) return false;
+            var h=Find(index); if(h==IntPtr.Zero) return false;
+            var p=new Native.Placement {Length=Marshal.SizeOf(typeof(Native.Placement))};
+            if(!Native.GetWindowPlacement(h,ref p)) return false;
+            int pid; Native.GetWindowThreadProcessId(h,out pid);
+            int cloaked; Native.DwmGetWindowAttribute(h,14,out cloaked,4);
+            var saved=new SavedClient {Name=names[index],Handle=h.ToInt64(),ProcessId=pid,Executable=Native.Exe(h),Style=Native.GetStyle(h,-16).ToInt64(),ExStyle=Native.GetStyle(h,-20).ToInt64(),Owner=Native.GetStyle(h,-8).ToInt64(),Placement=p,Region=CaptureRegion(h),WasHidden=!Native.IsWindowVisible(h),WasCloaked=(cloaked&1)!=0};
+            saved.NativeTitleDip=index==1?24:profiles[index].TitleBarHeightDip>0?profiles[index].TitleBarHeightDip:48;
+            saved.CaptureFrame();
+            clients[index]=saved; PersistClients();
+            try {
+                // Normalize a maximized/minimized native window without taking
+                // foreground focus before fitting it into the dock.
+                if((saved.Style & (0x01000000L|0x20000000L))!=0) Native.ShowWindow(h,4);
+                Native.ShowWindow(h,0);
+                long style=saved.Style & ~(0x00C00000L|0x00040000L|0x00080000L|0x00020000L|0x00010000L|0x01000000L|0x20000000L);
+                Native.SetStyle(h,-16,new IntPtr(style));
+                // Strip the native outer/client-edge effects as well as its
+                // taskbar entry; the embedded content owns the whole viewport.
+                Native.SetStyle(h,-20,new IntPtr(saved.ExStyle & ~(0x00040000L|0x00000100L|0x00000200L|0x00000001L|0x00020000L)));
+                Native.SetStyle(h,-8,Handle);
+                // Suppress the native side/bottom frame for every client. The
+                // shared header is owned by the selected client, keeping it
+                // above Electron without relying on the client's outer frame.
+                saved.HideFrame();
+                if(Native.GetStyle(h,-8)!=Handle) throw new InvalidOperationException("Windows could not dock "+names[index]+". Run both apps with the same permissions as Messenger Dock.");
+                FitClient(index,true);
+                deadlines[index]=DateTime.MinValue;
+                if(index==selected) { SyncHeader(); Native.SetWindowPos(h,IsEmbeddedClient(h)?IntPtr.Zero:header.Handle,0,0,0,0,0x0053); }
+                if(index!=selected) Native.ShowWindow(h,0);
+                FinishClientAttachment(index); return true;
+            } catch(Exception ex) { saved.Restore(); clients[index]=null; PersistClients(); deadlines[index]=DateTime.MinValue; Storage.Log(ex); status.Text=ex.Message; return false; }
+        }
+        void FinishClientAttachment(int index) {
+            UpdateChrome(); if(index!=1) MeasureClientTitle(index);
+            // Also cover a selected client that becomes available after Shown,
+            // such as an app that was launched rather than already running.
+            if(index==selected) QueueClientInputReset();
+        }
+        void Poll() {
+            if(closing) return;
+            for(int i=0;i<clients.Count;i++) {
+                if(clients[i]!=null && !clients[i].Matches()) { clients[i]=null; PersistClients(); }
+                if(clients[i]==null && !IsClientClosed(i) && (deadlines[i]>DateTime.Now || (i!=1 && IsIsolatedProcess(profiles[i],profiles[i].InstanceProcessId)))) TryAttach(i);
+                // Native toolkits may reshow their surface after a frame/parent change.
+                if(i!=selected && clients[i]!=null && Native.IsWindowVisible(new IntPtr(clients[i].Handle))) Native.ShowWindow(new IntPtr(clients[i].Handle),0);
+                if(i!=1 && clients[i]!=null && clients[i].TitleAttempts<3 && !clients[i].MeasuringTitle) MeasureClientTitle(i);
+            }
+            if(clients[selected]!=null) {
+                int cloaked;
+                var handle=new IntPtr(clients[selected].Handle);
+                if(Native.DwmGetWindowAttribute(handle,14,out cloaked,4)==0 && cloaked!=0) {
+                    Native.SetStyle(header.Handle,-8,Handle);
+                    clients[selected].Restore(); clients[selected]=null; PersistClients();
+                    BeginConnect(selected,true); SyncHeader();
+                }
+            }
+            if(clients[selected]!=null && Visible && WindowState!=FormWindowState.Minimized && !Native.IsWindowVisible(new IntPtr(clients[selected].Handle))) Native.ShowWindow(new IntPtr(clients[selected].Handle),4);
+            // Restore layout without activation. SW_RESTORE (9) can interrupt
+            // an editor in another app, especially during minimize/restore.
+            if(WindowState!=FormWindowState.Minimized && clients[selected]!=null && Native.IsIconic(new IntPtr(clients[selected].Handle))) {
+                Native.ShowWindow(new IntPtr(clients[selected].Handle),4); Fit();
+            }
+            // Discord may apply its saved size asynchronously after startup.
+            // Recheck bounds without activation; FitClient does no work when
+            // geometry already matches, preserving editor focus and selection.
+            if(clients[selected]!=null && selected!=1 && Visible && WindowState!=FormWindowState.Minimized && !movingWindow && draggingTab<0)FitClient(selected,false);
+            UpdateChrome();
+        }
+        bool IsVaultClient(int index) { return index>=0 && index<profiles.Count && profiles[index]!=null && profiles[index].PasswordManager; }
+        bool IsDiscordClient(int index) { return index>=0 && index<profiles.Count && index!=1 && !IsVaultClient(index); }
+        string ClientLabel(int index) { return IsVaultClient(index)?"Passwords":index==1?"Telegram":DiscordLabel(profiles[index]); }
+        bool IsClientClosed(int index) { return index==1?telegramClosed:profiles[index].Closed; }
+        void OpenClientTab(int index) {
+            if(index==1) telegramClosed=false; else profiles[index].Closed=false;
+            SelectClient(index); BeginConnect(index,true); SavePreferences();
+        }
+        void CloseClient(int index,bool persist=true) {
+            if(index<0 || index>=clients.Count || IsClientClosed(index)) return;
+            if(IsVaultClient(index) && vault!=null) vault.LockVault();
+            if(index==1) telegramClosed=true; else profiles[index].Closed=true;
+            var saved=clients[index]; clients[index]=null; deadlines[index]=DateTime.MinValue;
+            if(saved!=null) {
+                if(saved.Matches()) {
+                    saved.Restore(false);
+                    Native.PostMessage(new IntPtr(saved.Handle),0x0010,IntPtr.Zero,IntPtr.Zero);
+                }
+                PersistClients();
+            }
+            if(selected==index) {
+                int next=tabOrder.Where(i=>!IsClientClosed(i)).OrderBy(i=>Math.Abs(tabOrder.IndexOf(i)-tabOrder.IndexOf(index))).DefaultIfEmpty(-1).First();
+                if(next>=0) SelectClient(next);
+            }
+            if(IsClientClosed(activeDiscord)) activeDiscord=Enumerable.Range(0,clients.Count).FirstOrDefault(i=>IsDiscordClient(i) && !IsClientClosed(i));
+            UpdateChrome(); LayoutChrome(); SyncHeader();
+            if(persist) SavePreferences();
+        }
+        readonly TabShortcutState tabShortcutState=new TabShortcutState();
+        Native.KeyboardProc keyboardCallback;
+        IntPtr keyboardHook;
+        bool IsDockForeground() {
+            var foreground=Native.GetForegroundWindow();
+            return foreground!=IntPtr.Zero && (foreground==Handle || foreground==header.Handle || Native.GetAncestor(foreground,3)==Handle);
+        }
+        void InstallTabShortcuts() {
+            keyboardCallback=(code,message,data)=>{
+                if(code>=0) {
+                    uint msg=(uint)message.ToInt64();
+                    if(msg==0x100 || msg==0x104 || msg==0x101 || msg==0x105) {
+                        uint key=(uint)Marshal.ReadInt32(data); int command;
+                        bool down=msg==0x100 || msg==0x104;
+                        if(tabShortcutState.Handle(key,down,!closing && !editingLabel && !AnyMenuVisible() && IsDockForeground(),out command)) {
+                            if(command!=Int32.MinValue) Native.PostMessage(Handle,0x8004,new IntPtr(command),IntPtr.Zero);
+                            return new IntPtr(1);
+                        }
+                    }
+                }
+                return Native.CallNextHookEx(keyboardHook,code,message,data);
+            };
+            keyboardHook=Native.SetWindowsHookEx(13,keyboardCallback,Native.GetModuleHandle(null),0);
+            if(keyboardHook==IntPtr.Zero) Storage.Log(new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(),"Could not enable tab shortcuts"));
+        }
+        public static int TabForShortcut(int selected,IEnumerable<int> visibleTabs,int command) {
+            var order=visibleTabs.ToList();
+            if(order.Count==0) return -1;
+            if(command>=0) return command<order.Count?order[command]:-1;
+            int current=order.IndexOf(selected);
+            if(command==-1) return order[(current+1)%order.Count];
+            if(command==-2) return order[(current<0?order.Count:current+order.Count-1)%order.Count];
+            return -1;
+        }
+        void SelectTabShortcut(int command) {
+            if(closing || editingLabel || AnyMenuVisible() || !IsDockForeground()) return;
+            int target=TabForShortcut(selected,tabOrder.Where(i=>!IsClientClosed(i)),command);
+            if(target<0) return;
+            SelectClient(target); BeginConnect(target,true); SavePreferences();
+        }
+        void SelectClient(int index) {
+            if(index<0 || index>=clients.Count || IsClientClosed(index)) return;
+            bool changed=selected!=index;
+            if(changed && IsVaultClient(selected) && vault!=null) vault.LockVault();
+            selected=index;
+            if(IsDiscordClient(index)) activeDiscord=index;
+            if(IsVaultClient(index)) {
+                for(int i=0;i<clients.Count;i++) if(clients[i]!=null) Native.ShowWindow(new IntPtr(clients[i].Handle),0);
+                ApplyTheme();UpdateChrome();
+                if(Visible && WindowState!=FormWindowState.Minimized) {SyncHeader();Native.SetForegroundWindow(Handle);vault.FocusVault();}
+                return;
+            }
+            ApplyTheme();
+            if(!Visible || WindowState==FormWindowState.Minimized) { UpdateChrome(); LayoutChrome(); return; }
+            // Prepare the incoming window while it is hidden. Commit visibility
+            // and stacking together so no intermediate empty/incorrect size appears.
+            if(clients[index]!=null) FitClient(index,false);
+            UpdateChrome(); SyncHeader();
+            bool committed=false;
+            var batch=Native.BeginDeferWindowPos(clients.Count+1);
+            if(batch!=IntPtr.Zero) {
+                for(int i=0;i<clients.Count && batch!=IntPtr.Zero;i++) if(clients[i]!=null)
+                    batch=Native.DeferWindowPos(batch,new IntPtr(clients[i].Handle),i==index && !IsEmbeddedClient(new IntPtr(clients[i].Handle))?header.Handle:IntPtr.Zero,0,0,0,0,i==index?0x0053u:0x0097u);
+                if(batch!=IntPtr.Zero) batch=Native.DeferWindowPos(batch,header.Handle,IntPtr.Zero,0,0,0,0,0x0053);
+                if(batch!=IntPtr.Zero) committed=Native.EndDeferWindowPos(batch);
+            }
+            if(!committed) {
+                if(clients[index]!=null) Native.SetWindowPos(new IntPtr(clients[index].Handle),IsEmbeddedClient(new IntPtr(clients[index].Handle))?IntPtr.Zero:header.Handle,0,0,0,0,0x0053);
+                for(int i=0;i<clients.Count;i++) if(i!=index && clients[i]!=null) Native.ShowWindow(new IntPtr(clients[i].Handle),0);
+            }
+            // Commit visibility separately for children and owned top-level
+            // windows: Windows cannot batch different parent hierarchies.
+            for(int i=0;i<clients.Count;i++) if(i!=index && clients[i]!=null && Native.IsWindowVisible(new IntPtr(clients[i].Handle))) Native.ShowWindow(new IntPtr(clients[i].Handle),0);
+            if(clients[index]!=null && !Native.IsWindowVisible(new IntPtr(clients[index].Handle))) Native.ShowWindow(new IntPtr(clients[index].Handle),4);
+            if(changed) FocusClient(true);
+        }
+        public static bool ShouldTransferFocus(IntPtr foreground,IntPtr host,IntPtr headerHandle,IntPtr selectedClient,IEnumerable<IntPtr> clientWindows,bool explicitSwitch) {
+            if(!explicitSwitch || foreground==IntPtr.Zero || foreground==selectedClient) return false;
+            if(foreground==host || foreground==headerHandle) return true;
+            return clientWindows.Contains(foreground);
+        }
+        void FocusClient(bool explicitSwitch) {
+            if(closing || editingLabel || movingWindow || clients[selected]==null || WindowState==FormWindowState.Minimized || AnyMenuVisible()) return;
+            var target=new IntPtr(clients[selected].Handle);
+            // Never refocus an already-active native client: doing so can send
+            // keyboard focus back to its top-level window and blur its editor.
+            // Owned popups and unrelated apps must retain their own focus too.
+            var foreground=Native.GetForegroundWindow();
+            if(!ShouldTransferFocus(foreground,Handle,header.Handle,target,clients.Where(c=>c!=null).Select(c=>new IntPtr(c.Handle)),explicitSwitch)) return;
+            if(!IsEmbeddedClient(target)) { Native.SetForegroundWindow(target); return; }
+            if(foreground!=Handle) Native.SetForegroundWindow(Handle);
+            int pid; uint thread=Native.GetWindowThreadProcessId(target,out pid), current=Native.GetCurrentThreadId();
+            bool attached=thread!=current && Native.AttachThreadInput(current,thread,true);
+            try { Native.SetFocus(target); }
+            finally { if(attached) Native.AttachThreadInput(current,thread,false); }
+        }
+        void QueueClientInputReset() {
+            if(closing || !IsHandleCreated || inputResetQueued) return;
+            inputResetQueued=true;
+            Native.PostMessage(Handle,0x8005,new IntPtr(selected),IntPtr.Zero);
+        }
+        protected virtual IntPtr GestureForegroundWindow() { return Native.GetForegroundWindow(); }
+        void RestoreInputAfterWindowGesture(int index) {
+            if(closing || editingLabel || movingWindow || draggingTab>=0 || index!=selected || WindowState==FormWindowState.Minimized || AnyMenuVisible()) return;
+            if(IsVaultClient(index)) {
+                var active=GestureForegroundWindow();
+                if(vault!=null && (active==Handle || active==header.Handle)) vault.FocusVault();
+                return;
+            }
+            if(clients[index]==null) return;
+            var target=new IntPtr(clients[index].Handle);
+            if(!Native.IsWindow(target)) return;
+            var foreground=GestureForegroundWindow();
+            if(foreground!=target && !ShouldTransferFocus(foreground,Handle,header.Handle,target,clients.Where(c=>c!=null).Select(c=>new IntPtr(c.Handle)),true)) return;
+            if(!IsEmbeddedClient(target)) { FocusClient(true); return; }
+            int pid; uint thread=Native.GetWindowThreadProcessId(target,out pid), current=Native.GetCurrentThreadId();
+            bool attached=thread!=current && Native.AttachThreadInput(current,thread,true);
+            try {
+                // SetFocus(target) alone is a no-op when USER32 already lists
+                // that HWND as focused. A real blur/focus pair also updates the
+                // Chromium renderer, as switching clients away and back does.
+                var previous=Native.GetFocus();
+                Native.SetFocus(Handle);
+                Native.SetFocus(previous==target || Native.GetAncestor(previous,1)==target?previous:target);
+            } finally { if(attached) Native.AttachThreadInput(current,thread,false); }
+        }
+        void Fit() {
+            if(!IsClientClosed(selected) && clients[selected]!=null && WindowState!=FormWindowState.Minimized) FitClient(selected,false);
+            SyncHeader();
+        }
+        void FitClient(int index,bool frameChanged) {
+            var saved=clients[index];
+            if(saved==null || viewport.ClientSize.Width<1 || viewport.ClientSize.Height<1) return;
+            var origin=viewport.PointToScreen(Point.Empty);
+            var h=new IntPtr(saved.Handle);
+            bool parentClipped=index!=1;
+            long currentStyle=Native.GetStyle(h,-16).ToInt64();
+            if(parentClipped && (currentStyle&0x01000000L)!=0) {
+                // Electron can restore its saved maximized state after docking.
+                // A maximized child fills the monitor instead of the viewport.
+                Native.ShowWindow(h,4);
+                Native.SetStyle(h,-16,new IntPtr(Native.GetStyle(h,-16).ToInt64()&~0x01000000L));
+                frameChanged=true;
+            }
+            if(parentClipped && !IsEmbeddedClient(h)) {
+                // Clip the DirectComposition surface at the host boundary.
+                // Offset HWND regions alone leave Chromium's backing visible.
+                Native.SetStyle(h,-16,new IntPtr((Native.GetStyle(h,-16).ToInt64()&~0x80000000L)|0x40000000L));
+                Native.SetWindowRgn(h,IntPtr.Zero,true);
+                Native.SetParent(h,Handle);
+                if(Native.GetParent(h)!=Handle) throw new InvalidOperationException("Windows could not contain the Discord surface.");
+                // Reparenting changes non-client rendering. Apply the border
+                // policy before measuring the final child-window insets.
+                saved.HideFrame();
+                frameChanged=true;
+            }
+            // A legacy calibration must never expose Discord's native caption
+            // beneath the shared tabs (including its second close button).
+            int titleDip=parentClipped?Math.Max(saved.NativeTitleDip,profiles[index].ContentTitleBarHeightDip):saved.NativeTitleDip;
+            int nativeTitle=(int)Math.Round(titleDip*Native.GetDpiForWindow(h)/96f);
+            // The title height is inside the native client area. Include the
+            // remaining top frame inset, just as we include the side insets.
+            int contentHeight=viewport.ClientSize.Height+nativeTitle;
+            Native.Rect outer,client;
+            if(frameChanged) {
+                Native.SetWindowPos(h,IntPtr.Zero,parentClipped?0:origin.X,parentClipped?0:origin.Y,viewport.ClientSize.Width,contentHeight,0x0034);
+                var clientOrigin=new Native.Point();
+                if(Native.GetWindowRect(h,out outer) && Native.GetClientRect(h,out client) && Native.ClientToScreen(h,ref clientOrigin)) {
+                    int limit=S(20);
+                    saved.DockLeft=Math.Max(0,Math.Min(limit,clientOrigin.X-outer.Left));
+                    saved.DockTop=Math.Max(0,Math.Min(limit,clientOrigin.Y-outer.Top));
+                    saved.DockRight=Math.Max(0,Math.Min(limit,outer.Right-clientOrigin.X-client.Right));
+                    saved.DockBottom=Math.Max(0,Math.Min(limit,outer.Bottom-clientOrigin.Y-client.Bottom));
+                }
+            }
+            // Compensate only for measured native frame insets. Extra overscan
+            // crops real Discord content and enlarges its compositor surface.
+            nativeTitle+=saved.DockTop;
+            origin.Y-=nativeTitle;
+            contentHeight=viewport.ClientSize.Height+nativeTitle;
+            var target=new Rectangle(origin.X-saved.DockLeft,origin.Y,
+                viewport.Width+saved.DockLeft+saved.DockRight,
+                // Chromium also composites its bottom resize strip inside the
+                // reported client bounds. Move that measured strip below the
+                // host clip without adding padding to the visible viewport.
+                contentHeight+saved.DockBottom+(parentClipped?saved.DockBottom:0));
+            bool moved=!Native.GetWindowRect(h,out outer) || outer.Left!=target.X || outer.Top!=target.Y || outer.Right-outer.Left!=target.Width || outer.Bottom-outer.Top!=target.Height;
+            if(moved) Native.SetWindowPos(h,IntPtr.Zero,parentClipped?target.X-PointToScreen(Point.Empty).X:target.X,parentClipped?target.Y-PointToScreen(Point.Empty).Y:target.Y,target.Width,target.Height,0x0014);
+            // An offset region can displace Chromium's compositor image. The
+            // host clips its edges and the shared header covers its native title.
+            if(parentClipped && (moved || frameChanged)) Native.SetWindowRgn(h,IntPtr.Zero,true);
+            if(!parentClipped && (moved || frameChanged)) {
+                int clipLeft=saved.DockLeft;
+                var region=Native.CreateRectRgn(clipLeft,nativeTitle,clipLeft+viewport.Width,contentHeight);
+                if(Native.SetWindowRgn(h,region,true)==0) Native.DeleteObject(region);
+            }
+
+        }
+        void UpdateChrome() {
+            bool labelsChanged=false;
+            for(int i=0;i<tabs.Count;i++) {
+                string label=ClientLabel(i);
+                if(tabs[i].Text!=label) { tabs[i].Text=label; labelsChanged=true; }
+                if(tabs[i].AccessibleName!=label) tabs[i].AccessibleName=label;
+                bool wasSelected=tabs[i].Selected; tabs[i].Selected=i==selected;
+                string tip=label+(!IsDiscordClient(i)?"  |  Middle-click to close":"  |  Right-click to rename or close");
+                if(tips.GetToolTip(tabs[i])!=tip) tips.SetToolTip(tabs[i],tip);
+                if(wasSelected!=tabs[i].Selected || labelsChanged) tabs[i].Invalidate();
+            }
+            renameItem.Visible=IsDiscordClient(selected) && !IsClientClosed(selected); closeTabItem.Visible=!IsClientClosed(selected);
+            if(labelsChanged) LayoutChrome();
+            string title=ClientLabel(selected)+" - Messenger Dock";
+            if(Text!=title) Text=title;
+            bool attached=clients[selected]!=null, pending=deadlines[selected]>DateTime.Now || (!IsClientClosed(selected) && selected!=1 && IsIsolatedProcess(profiles[selected],profiles[selected].InstanceProcessId));
+            bool showVault=IsVaultClient(selected) && !IsClientClosed(selected);
+            if(vault!=null) {vault.Visible=showVault;if(showVault)vault.BringToFront();}
+            empty.Visible=!attached && !showVault;
+            empty.Text=pending?"Connecting to "+names[selected]+"...":"Open "+names[selected]+" inside Messenger Dock\n\nRight-click the title bar and choose Connect to use your desktop client.";
+            connectItem.Text="Connect "+names[selected]; connectItem.Enabled=!attached&&!pending; connectItem.Visible=!showVault && !attached && !IsClientClosed(selected);
+            if(IsClientClosed(selected)) empty.Text="No clients open\n\nClick + to open a client.";
+            status.Text=attached?names[selected]+" desktop client   /   Ctrl+Tab next   /   Ctrl+1-9 select tab":pending?"Waiting for "+names[selected]+" to open...":names[selected]+" is disconnected. Click Connect to try again.";
+        }
+        int themedClient=-1;
+        void ApplyTheme() {
+            int theme=selected==1?1:0;
+            if(themedClient==theme) return;
+            themedClient=theme;
+            // Match the native title/navigation strip without moving or cropping
+            // its controls. The switcher and client remain one continuous surface.
+            Color surface=Chrome.Color(selected!=1?"#121116":"#191c23");
+            Color active=Chrome.Color(selected!=1?"#29292e":"#343b49");
+            Color hover=Chrome.Color(selected!=1?"#202024":"#242a34");
+            BackColor=surface; bar.BackColor=surface; viewport.BackColor=surface;
+            header.BackColor=surface; headerSlot.BackColor=BackColor;
+            tabStrip.BackColor=surface;
+            foreach(var tab in tabs) {
+                tab.BackColor=surface; tab.ActiveSurface=active; tab.HoverSurface=hover;
+                tab.InactiveText=Chrome.Color(selected!=1?"#a6a6af":"#a6adba"); tab.Invalidate();
+            }
+            foreach(var button in new[]{minimize,maximize,close,addClient,tabOverflow,navigationBack,navigationForward}) { button.BackColor=surface; button.HoverSurface=hover; button.Invalidate(); }
+            menu.BackColor=active; addMenu.BackColor=active; overflowMenu.BackColor=active; bar.Invalidate(); Invalidate();
+        }
+        void Shutdown() {
+            if(closing) return; if(vault!=null)vault.LockVault(); closing=true; timer.Stop(); tabAnimation.Stop(); tabAnimation.Dispose();
+            header.Close(); header.Dispose();
+            var r=WindowState==FormWindowState.Normal?Bounds:RestoreBounds;
+            try { SavePreferences(r); } catch(Exception ex) { Storage.Log(ex); }
+            foreach(var c in clients) if(c!=null) { try { c.Restore(); } catch(Exception ex) { Storage.Log(ex); } }
+            try { Storage.Save("recovery.xml",new List<SavedClient>()); } catch(Exception ex) { Storage.Log(ex); }
+            if(keyboardHook!=IntPtr.Zero) { Native.UnhookWindowsHookEx(keyboardHook); keyboardHook=IntPtr.Zero; }
+        }
+        protected override void Dispose(bool disposing) {
+            if(disposing) tabAnimation.Dispose();
+            base.Dispose(disposing);
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        struct MinMaxBounds {public Native.Point Reserved,MaxSize,MaxPosition,MinTrack,MaxTrack;}
+        protected override void WndProc(ref Message m) {
+            if(m.Msg==0x0024 && m.LParam!=IntPtr.Zero) { // WM_GETMINMAXINFO
+                base.WndProc(ref m);
+                var limits=(MinMaxBounds)Marshal.PtrToStructure(m.LParam,typeof(MinMaxBounds));
+                var monitor=Screen.FromHandle(Handle);var work=monitor.WorkingArea;
+                limits.MaxPosition.X=work.Left-monitor.Bounds.Left;limits.MaxPosition.Y=work.Top-monitor.Bounds.Top;
+                limits.MaxSize.X=work.Width;limits.MaxSize.Y=work.Height;
+                limits.MaxTrack.X=work.Width;limits.MaxTrack.Y=work.Height;
+                Marshal.StructureToPtr(limits,m.LParam,false);return;
+            }
+            // WM_ACTIVATEAPP distinguishes a return from another application
+            // from routine owner/header notifications within the dock. Consume
+            // it after native activation finishes, before click input begins.
+            if(m.Msg==0x001C) activationInputPending=m.WParam!=IntPtr.Zero;
+            if(m.Msg==0x0006 && (m.WParam.ToInt64()&0xffff)!=0 && activationInputPending) {
+                activationInputPending=false;
+                base.WndProc(ref m);
+                RestoreInputAfterWindowGesture(selected);
+                return;
+            }
+            // Resize/Snap styles are retained, but their classic non-client
+            // painting can leave bright side edges after activation or resize.
+            if(m.Msg==0x0085) { m.Result=IntPtr.Zero; return; } // WM_NCPAINT
+            if(m.Msg==0x0086) { // WM_NCACTIVATE: update activation without painting a frame.
+                m.LParam=new IntPtr(-1); base.WndProc(ref m); return;
+            }
+            if(m.Msg==0x0083) { m.Result=IntPtr.Zero; return; }
+            if(m.Msg==0x0231) { movingWindow=true; }
+            if(m.Msg==0x0232) { movingWindow=false; Fit(); QueueClientInputReset(); }
+            if(m.Msg==0x8001) { SelectClient(m.WParam.ToInt32()==0?activeDiscord:1); m.Result=new IntPtr(1); return; }
+            if(m.Msg==0x8003) { CloseClient(m.WParam.ToInt32()); m.Result=new IntPtr(1); return; }
+            if(m.Msg==0x8004) { SelectTabShortcut(m.WParam.ToInt32()); m.Result=new IntPtr(1); return; }
+            if(m.Msg==0x8005) { inputResetQueued=false; RestoreInputAfterWindowGesture(m.WParam.ToInt32()); m.Result=new IntPtr(1); return; }
+            if(m.Msg==0x8002) { Close(); m.Result=new IntPtr(1); return; }
+            if(m.Msg==0x0084 && WindowState!=FormWindowState.Maximized) {
+                long xy=m.LParam.ToInt64(); var p=PointToClient(new System.Drawing.Point((short)(xy&0xffff),(short)((xy>>16)&0xffff)));
+                int edge=S(6); bool left=p.X<edge,right=p.X>=ClientSize.Width-edge,top=p.Y<edge,bottom=p.Y>=ClientSize.Height-edge;
+                int hit=top?(left?13:right?14:12):bottom?(left?16:right?17:15):left?10:right?11:0;
+                if(hit!=0) { m.Result=new IntPtr(hit); return; }
+            }
+            base.WndProc(ref m);
+        }
+    }
+    static class Program {
+        static void Recover() { foreach(var c in Storage.Read<List<SavedClient>>("recovery.xml")) try { c.Restore(); } catch(Exception ex) { Storage.Log(ex); } Storage.Save("recovery.xml",new List<SavedClient>()); }
+        [STAThread] static void Main(string[] args) {
+            Native.SetProcessDpiAwarenessContext(new IntPtr(-4));
+            if(args.Length>0 && (args[0]=="--close" || args[0]=="--select" || args[0]=="--close-tab")) {
+                Native.EnumWindows((h,d)=>{
+                    int pid; Native.GetWindowThreadProcessId(h,out pid);
+                    if(pid!=Process.GetCurrentProcess().Id && Native.GetStyle(h,-8)==IntPtr.Zero && Native.IsWindowVisible(h) && (Native.GetStyle(h,-16).ToInt64()&0x000f0000)==0x000f0000 && String.Equals(Native.Exe(h),Application.ExecutablePath,StringComparison.OrdinalIgnoreCase)) {
+                        int tabIndex;
+                        if(args[0]=="--close-tab") { if(args.Length<2 || !Int32.TryParse(args[1],out tabIndex)) return false; Native.SendMessage(h,0x8003,new IntPtr(tabIndex),IntPtr.Zero); }
+                        else Native.SendMessage(h,args[0]=="--close"?0x8002u:0x8001u,new IntPtr(args.Length>1 && args[1].Equals("telegram",StringComparison.OrdinalIgnoreCase)?1:0),IntPtr.Zero); return false;
+                    } return true;
+                },IntPtr.Zero); return;
+            }
+            if(args.Length==2 && args[0]=="--watch") {
+                try { using(var parent=Process.GetProcessById(Int32.Parse(args[1]))) parent.WaitForExit(); } catch {}
+                try { Recover(); } catch(Exception ex) { Storage.Log(ex); } return;
+            }
+            bool first;
+            using(var mutex=new Mutex(true,"Local\\Pepsi.MessengerDock",out first)) {
+                if(!first) { foreach(var p in Process.GetProcessesByName("MessengerDock")) { if(p.Id!=Process.GetCurrentProcess().Id && p.MainWindowHandle!=IntPtr.Zero) { Native.ShowWindow(p.MainWindowHandle,9); Native.SetForegroundWindow(p.MainWindowHandle); break; } p.Dispose(); } return; }
+                if(args.Length==1 && args[0]=="--recover") { Recover(); return; }
+                Recover(); Native.SetCurrentProcessExplicitAppUserModelID("Pepsi.MessengerDock");
+                Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
+                Application.ThreadException+=(s,e)=> { Storage.Log(e.Exception); MessageBox.Show(e.Exception.Message,"Messenger Dock"); };
+                using(var form=new DockForm()) Application.Run(form);
+            }
+        }
+    }
+}

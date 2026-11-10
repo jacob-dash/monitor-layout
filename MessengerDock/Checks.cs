@@ -1,0 +1,254 @@
+﻿using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Xml.Serialization;
+using System.Drawing;
+using System.Linq;
+using System.Reflection;
+using System.Windows.Forms;
+using MessengerDock;
+using System.Windows.Automation;
+
+// Runs against private, never-shown test windows. Does not attach to clients.
+static class Checks {
+    static object Field(object instance,string name) { return instance.GetType().GetField(name,BindingFlags.Instance|BindingFlags.NonPublic).GetValue(instance); }
+    static void Call(object instance,string name,params object[] args) { instance.GetType().GetMethod(name,BindingFlags.Instance|BindingFlags.NonPublic).Invoke(instance,args); }
+    static void Assert(bool value,string message) { if(!value) throw new Exception(message); }
+    static bool ContainsSeparate(ToolStripItemCollection items) {
+        foreach(ToolStripItem item in items) {
+            if(item.Text.IndexOf("separat",StringComparison.OrdinalIgnoreCase)>=0) return true;
+            var menu=item as ToolStripMenuItem;
+            if(menu!=null && ContainsSeparate(menu.DropDownItems)) return true;
+        }
+        return false;
+    }
+    static void Materialize(Control control) { var handle=control.Handle; foreach(Control child in control.Controls) Materialize(child); }
+    [STAThread] static void Main() {
+        Native.SetProcessDpiAwarenessContext(new IntPtr(-4));
+        Application.EnableVisualStyles();
+        using(var form=new DockForm(new Preferences {PasswordsEnabled=false,DiscordProfiles=new List<DiscordProfile>{DockForm.InstalledDiscord("Discord","Discord.exe","Personal"),DockForm.InstalledDiscord("DiscordPTB","DiscordPTB.exe","Work")}})) {
+            var header=(HeaderWindow)Field(form,"header");
+            try {
+                var bar=(Panel)Field(form,"bar");
+                var tabs=(List<TabButton>)Field(form,"tabs");
+                var buttons=new[]{"minimize","maximize","close"}.Select(n=>(Control)Field(form,n)).ToArray();
+                var profiles=(List<DiscordProfile>)Field(form,"profiles");
+                Assert(tabs.Count==3,"Each client must have its own tab");
+                Size[] expectedTabs=null; Size[] expectedButtons=null;
+                var strip=(Panel)Field(form,"tabStrip"); var plus=(Control)Field(form,"addClient");
+                float scale=(float)Field(form,"uiScale");
+                foreach(int width in new[]{960,1080,1400,1920,3840}) {
+                    foreach(int client in new[]{0,1,2,1}) {
+                        form.GetType().GetField("selected",BindingFlags.Instance|BindingFlags.NonPublic).SetValue(form,client);
+                        if(client!=1) form.GetType().GetField("activeDiscord",BindingFlags.Instance|BindingFlags.NonPublic).SetValue(form,client);
+                        Call(form,"ApplyTheme"); Call(form,"UpdateChrome");
+                        header.ClientSize=new Size(width,(int)Math.Round(32*scale)); Call(form,"LayoutChrome");
+                        Assert(tabs[0].Text=="Discord - Personal","Personal account label was replaced by selected account");
+                        Assert(tabs[2].Text=="Discord - Work","Second Discord account has no named tab");
+                        if(expectedTabs==null) { expectedTabs=tabs.Select(t=>t.Size).ToArray(); expectedButtons=buttons.Select(b=>b.Size).ToArray(); }
+                        Assert(tabs.Select(t=>t.Size).SequenceEqual(expectedTabs),"Tab sizes changed between apps or window widths");
+                        Assert(buttons.Select(b=>b.Size).SequenceEqual(expectedButtons),"Window control sizes changed");
+                        Assert(buttons.Last().Right==bar.Width,"Close control lost its right anchor");
+                        Assert(plus.Right<buttons[0].Left,"Plus overlaps window controls");
+                        Assert(strip.Right<=plus.Left,"Tabs overlap plus button");
+                        Assert(tabs[client].Left>=0 && tabs[client].Right<=strip.Width,"Selected account tab is clipped");
+                        Assert(bar.Height==(int)Math.Round(32*scale),"Title bar did not shrink to 32 DIP");
+                        int textWidth=TextRenderer.MeasureText(tabs[0].Text,tabs[0].Font,Size.Empty,TextFormatFlags.NoPadding|TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix).Width;
+                        Assert(tabs[0].Width-(int)Math.Round(61*scale)>=textWidth,"Discord - Personal is truncated");
+                    }
+                }
+                // Reordering changes visual positions without changing client identities,
+                // the active account, or widths. Hidden tabs retain their saved place.
+                header.ClientSize=new Size(1920,(int)Math.Round(32*scale));
+                Call(form,"LayoutChrome");
+                var order=(List<int>)Field(form,"tabOrder");
+                int originalSelected=(int)Field(form,"selected");
+                var originalSizes=tabs.Select(t=>t.Size).ToArray();
+                Call(form,"DragTab",0,strip.PointToScreen(new Point(tabs[2].Right-2,tabs[2].Top+5)));
+                Assert(order.SequenceEqual(new[]{1,2,0}),"Dragging first tab to the end failed");
+                Assert(tabs[1].Left>0,"Neighbor snapped into place before animation");
+                int beforeSlide=tabs[1].Left; Call(form,"AdvanceTabAnimation");
+                Assert(tabs[1].Left<beforeSlide && tabs[1].Left>0,"Neighbor did not ease toward its new position");
+                for(int frame=0;frame<40;frame++) Call(form,"AdvanceTabAnimation");
+                Assert(tabs[1].Left<tabs[2].Left && tabs[2].Left<tabs[0].Left,"Tab positions ignore reordered list");
+                Assert((int)Field(form,"selected")==originalSelected,"Reordering switched the active client");
+                Assert(tabs.Select(t=>t.Size).SequenceEqual(originalSizes),"Reordering changed tab widths");
+                Call(form,"DragTab",0,strip.PointToScreen(new Point(0,5)));
+                Assert(order.SequenceEqual(new[]{0,1,2}),"Dragging last tab to the start failed");
+                for(int frame=0;frame<40;frame++) Call(form,"AdvanceTabAnimation");
+                profiles[2].Closed=true;
+                Call(form,"LayoutChrome");
+                Call(form,"DragTab",0,strip.PointToScreen(new Point(tabs[1].Right-2,5)));
+                Assert(order.SequenceEqual(new[]{1,0,2}),"Reordering lost or displaced the closed tab");
+                profiles[2].Closed=false;
+                order.Clear(); order.AddRange(new[]{0,1,2});
+                Call(form,"EndTabDrag");
+                Assert((bool)Field(form,"settlingTabs"),"Drop did not start settling animation");
+                for(int frame=0;frame<40;frame++) Call(form,"AdvanceTabAnimation");
+                Assert(!(bool)Field(form,"settlingTabs"),"Drop animation never completed");
+                Call(form,"LayoutChrome");
+                for(int i=0;i<8;i++) {
+                    profiles.Add(DockForm.InstalledDiscord("DiscordTest"+i,"DiscordTest"+i+".exe","Account "+i));
+                    ((List<string>)Field(form,"names")).Add("Discord");
+                    ((List<SavedClient>)Field(form,"clients")).Add(null);
+                    ((List<DateTime>)Field(form,"deadlines")).Add(DateTime.MinValue);
+                    Call(form,"CreateClientTab",tabs.Count);
+                }
+                header.ClientSize=new Size(960,(int)Math.Round(32*scale));
+                form.GetType().GetField("selected",BindingFlags.Instance|BindingFlags.NonPublic).SetValue(form,tabs.Count-1);
+                Call(form,"LayoutChrome");
+                Assert(((Control)Field(form,"tabOverflow")).Bounds.Left>=strip.Right,"Overflow control overlaps tabs");
+                Assert(tabs.Last().Left>=0 && tabs.Last().Right<=strip.Width,"Overflow failed to reveal selected tab");
+                Assert(!bar.Controls.Cast<Control>().Any(c=>c is Label && c.Text!=""),"Drag glyph returned");
+                Call(form,"BuildAddMenu");
+                Assert(((ContextMenuStrip)Field(form,"addMenu")).Items.Count>0,"Plus has no add-client actions");
+                Assert(!ContainsSeparate(((ContextMenuStrip)Field(form,"menu")).Items),"Open separately is still present");
+                // Closing an inactive or selected tab keeps identities stable and
+                // selects a surviving client; no user processes are attached here.
+                form.GetType().GetField("selected",BindingFlags.Instance|BindingFlags.NonPublic).SetValue(form,2);
+                Call(form,"CloseClient",2,false);
+                Assert((int)Field(form,"selected")!=2,"Closing the active tab did not choose a surviving client");
+                Assert(profiles[2].Closed,"Closed PTB tab was not remembered");
+                Call(form,"BuildAddMenu");
+                Assert(((ContextMenuStrip)Field(form,"addMenu")).Items.Cast<ToolStripItem>().Any(i=>i.Text.Contains("Reopen Discord - Work")),"Closed account cannot be reopened from plus");
+                for(int i=0;i<tabs.Count;i++) Call(form,"CloseClient",i,false);
+                Assert((bool)form.GetType().GetMethod("IsClientClosed",BindingFlags.Instance|BindingFlags.NonPublic).Invoke(form,new object[]{1}),"Telegram cannot be closed");
+                profiles[0].Closed=false;
+                form.GetType().GetField("selected",BindingFlags.Instance|BindingFlags.NonPublic).SetValue(form,0);
+                Call(form,"LayoutChrome");
+                Assert(tabs[0].Left>=0,"Reopened first tab stayed scrolled out of view");
+                using(var fakeClient=new Form()) {
+                    var saved=new SavedClient {Handle=fakeClient.Handle.ToInt64()};
+                    var attached=(List<SavedClient>)Field(form,"clients"); attached[0]=saved;
+                    int geometryChanges=0;
+                    fakeClient.LocationChanged+=(s,e)=>geometryChanges++; fakeClient.SizeChanged+=(s,e)=>geometryChanges++;
+                    Call(form,"FitClient",0,true); geometryChanges=0;
+                    Call(form,"FitClient",0,false); Call(form,"FitClient",0,false);
+                    Assert(geometryChanges==0,"An already-fitted native client moves/resizes again during tab switches");
+                    attached[0]=null;
+                }
+                long style=Native.GetStyle(form.Handle,-16).ToInt64();
+                Assert((style&0x000f0000)==0x000f0000,"Windows resize or maximize styles missing for Snap");
+                Assert((style&0x00c00000)==0,"Stock caption frame can return around the vault");
+                Native.SetWindowPos(form.Handle,IntPtr.Zero,0,0,0,0,0x0037);
+                Native.Rect outer,clientRect; Native.GetWindowRect(form.Handle,out outer); Native.GetClientRect(form.Handle,out clientRect);
+                Assert(outer.Right-outer.Left==clientRect.Right && outer.Bottom-outer.Top==clientRect.Bottom,"Stock frame/title bar is visible");
+                Native.SendMessage(form.Handle,0x0231,IntPtr.Zero,IntPtr.Zero);
+                Assert((bool)Field(form,"movingWindow"),"Move loop did not suppress client focus");
+                Native.SendMessage(form.Handle,0x0232,IntPtr.Zero,IntPtr.Zero);
+                Assert(!(bool)Field(form,"movingWindow"),"Move loop suppression did not clear");
+            } finally { header.Dispose(); }
+        }
+        foreach(string nativeCommand in new[]{"Go back","Go forward"}) {
+            var filters=((AndCondition)DockForm.DiscordControlCondition(12345,nativeCommand)).GetConditions().Cast<PropertyCondition>().ToArray();
+            Assert(filters.Any(c=>c.Property==AutomationElement.ProcessIdProperty && (int)c.Value==12345),"Native command can match a dock header button from another process");
+            Assert(filters.Any(c=>c.Property==AutomationElement.NameProperty && (string)c.Value==nativeCommand),"Native command name filter missing");
+            Assert(filters.Any(c=>c.Property==AutomationElement.ControlTypeProperty && (int)c.Value==ControlType.Button.Id),"Native command button filter missing");
+        }
+        foreach(int target in new[]{-400,0,400}) {
+            int position=23;
+            for(int frame=0;frame<50;frame++) {
+                int next=DockForm.EaseTabPosition(position,target);
+                Assert(Math.Abs(next-target)<=Math.Abs(position-target),"Tab animation overshot its target"); position=next;
+            }
+            Assert(position==target,"Tab animation did not settle exactly");
+        }
+        Assert(DockForm.NormalizeTabOrder(new[]{2,2,-1,7,0},4).SequenceEqual(new[]{2,0,1,3}),"Saved order normalization failed");
+        Assert(DockForm.NormalizeTabOrder(null,3).SequenceEqual(new[]{0,1,2}),"Older preferences lost default tab order");
+        var reordered=new[]{3,0,2,1};
+        Assert(DockForm.TabForShortcut(0,reordered,0)==3,"Number shortcut ignores rearranged order");
+        Assert(DockForm.TabForShortcut(0,reordered,-1)==2,"Cycling ignores rearranged order");
+        var orderSerializer=new XmlSerializer(typeof(Preferences));
+        using(var orderStream=new MemoryStream()) {
+            orderSerializer.Serialize(orderStream,new Preferences {TabOrder=reordered.ToList()}); orderStream.Position=0;
+            Assert(((Preferences)orderSerializer.Deserialize(orderStream)).TabOrder.SequenceEqual(reordered),"Tab order did not survive saved preferences round trip");
+        }
+        var visibleTabs=new[]{0,1,3,5};
+        Assert(DockForm.TabForShortcut(0,visibleTabs,2)==3,"Ctrl+3 did not select the third visible tab");
+        Assert(DockForm.TabForShortcut(5,visibleTabs,-1)==0,"Next tab did not wrap");
+        Assert(DockForm.TabForShortcut(0,visibleTabs,-2)==5,"Previous tab did not wrap");
+        Assert(DockForm.TabForShortcut(1,visibleTabs,-1)==3,"Closed tab was not skipped");
+        Assert(DockForm.TabForShortcut(1,visibleTabs,8)==-1,"Missing numbered tab was not ignored");
+        Assert(DockForm.TabForShortcut(0,new int[0],-1)==-1,"All-closed tab shortcut failed");
+        var shortcut=new TabShortcutState(); int command;
+        Assert(!shortcut.Handle(0xa2,true,false,out command),"Ctrl modifier was consumed");
+        Assert(!shortcut.Handle(9,true,false,out command),"Other application's Ctrl+Tab was consumed");
+        Assert(shortcut.Handle(9,true,true,out command) && command==-1,"Ctrl+Tab not handled inside dock");
+        Assert(shortcut.Handle(9,false,false,out command),"Handled key release leaked after foreground changed");
+        shortcut.Handle(0xa0,true,true,out command);
+        Assert(shortcut.Handle(9,true,true,out command) && command==-2,"Ctrl+Shift+Tab not handled");
+        shortcut.Handle(9,false,true,out command); shortcut.Handle(0xa0,false,true,out command);
+        Assert(shortcut.Handle(0x33,true,true,out command) && command==2,"Ctrl+3 did not resolve to tab ordinal");
+        shortcut.Handle(0x33,false,true,out command); shortcut.Handle(0xa4,true,true,out command);
+        Assert(!shortcut.Handle(9,true,true,out command),"Ctrl+Alt+Tab was consumed");
+        shortcut.Handle(0xa4,false,true,out command); shortcut.Handle(0xa2,false,true,out command);
+        Assert(!shortcut.Handle(9,true,true,out command),"Plain Tab was consumed");
+        var hostFocus=new IntPtr(1); var headerFocus=new IntPtr(2); var nativeFocus=new IntPtr(3); var oldClientFocus=new IntPtr(4); var popupFocus=new IntPtr(5); var otherAppFocus=new IntPtr(6);
+        var clientFocusWindows=new[]{nativeFocus,oldClientFocus};
+        foreach(bool explicitSwitch in new[]{false,true}) {
+            Assert(!DockForm.ShouldTransferFocus(nativeFocus,hostFocus,headerFocus,nativeFocus,clientFocusWindows,explicitSwitch),"Active native input is being refocused");
+            Assert(!DockForm.ShouldTransferFocus(popupFocus,hostFocus,headerFocus,nativeFocus,clientFocusWindows,explicitSwitch),"Native popup loses focus");
+            Assert(!DockForm.ShouldTransferFocus(otherAppFocus,hostFocus,headerFocus,nativeFocus,clientFocusWindows,explicitSwitch),"Unrelated application's text field loses focus");
+        }
+        Assert(!DockForm.ShouldTransferFocus(hostFocus,hostFocus,headerFocus,nativeFocus,clientFocusWindows,false),"Idle host activation transfers keyboard focus");
+        Assert(DockForm.ShouldTransferFocus(headerFocus,hostFocus,headerFocus,nativeFocus,clientFocusWindows,true),"Deliberate tab click cannot transfer focus");
+        Assert(!DockForm.ShouldTransferFocus(oldClientFocus,hostFocus,headerFocus,nativeFocus,clientFocusWindows,false),"Delayed timer unexpectedly switches native focus");
+        Assert(DockForm.ShouldTransferFocus(oldClientFocus,hostFocus,headerFocus,nativeFocus,clientFocusWindows,true),"Explicit tab switch cannot transfer focus");
+        var nativeBounds=new Rectangle(100,200,1800,1100);
+        Assert(DockForm.HeaderHeightFromButtons(nativeBounds,new[]{new Rectangle(1680,200,72,72),new Rectangle(1752,200,72,72)},144)==48,"Regular Discord toolbar height is incorrect");
+        Assert(DockForm.HeaderHeightFromButtons(nativeBounds,new[]{new Rectangle(1680,200,48,48),new Rectangle(1728,200,48,48)},144)==32,"Canary's compact toolbar is cropped as regular Discord");
+        Assert(DockForm.HeaderHeightFromButtons(nativeBounds,new[]{new Rectangle(1680,300,48,48),new Rectangle(1728,300,48,48)},144)==0,"Body buttons were mistaken for title bar controls");
+        var stable=DockForm.InstalledDiscord("Discord","Discord.exe","Personal");
+        var ptb=DockForm.InstalledDiscord("DiscordPTB","DiscordPTB.exe","Work");
+        Assert(DockForm.DiscordLabel(stable)=="Discord - Personal","Rename label format is incorrect");
+        Assert(DockForm.DiscordLabel(new DiscordProfile())=="Discord","Empty rename leaves dangling punctuation");
+        Assert(!DockForm.SameClient(stable,ptb),"Distinct installed clients collapsed into one account");
+        Assert(DockForm.MatchesProfile(stable,Path.Combine(stable.Folder,"app-1.0.9999","Discord.exe")),"Updated Discord executable no longer matches its saved profile");
+        Assert(!DockForm.MatchesProfile(stable,Path.Combine(stable.Folder+"Other","Discord.exe")),"Client folder prefix matched an unrelated installation");
+        Assert(!DockForm.MatchesProfile(stable,Path.Combine(ptb.Folder,"DiscordPTB.exe")),"Stable Discord attached to PTB session");
+        var isolatedA=DockForm.InstalledDiscord("Discord","Discord.exe","Account A");isolatedA.InstanceId=Guid.NewGuid().ToString("N");
+        var isolatedB=DockForm.InstalledDiscord("Discord","Discord.exe","Account B");isolatedB.InstanceId=Guid.NewGuid().ToString("N");
+        Assert(!DockForm.SameClient(stable,isolatedA)&&!DockForm.SameClient(isolatedA,isolatedB),"Isolated accounts collapse into another installation/account");
+        Assert(DockForm.SameClient(isolatedA,new DiscordProfile {InstanceId=isolatedA.InstanceId}),"Renaming/reopening loses isolated account identity");
+        Assert(DockForm.IsolatedDataRoot(isolatedA)!=DockForm.IsolatedDataRoot(isolatedB),"Accounts share a data root");
+        bool invalidProfile=false;try{DockForm.IsolatedDataRoot(new DiscordProfile {InstanceId="../outside"});}catch(ArgumentException){invalidProfile=true;}
+        Assert(invalidProfile,"Profile ID can escape the account data directory");
+        Assert(!DockForm.IsIsolatedProcess(isolatedA,System.Diagnostics.Process.GetCurrentProcess().Id),"Account can attach to an untracked process");
+        string versionRoot=Path.Combine(Path.GetTempPath(),"MessengerDock-versions-"+Guid.NewGuid().ToString("N"));
+        try {
+            foreach(string version in new[]{"1.0.9","1.0.10"}){string directory=Path.Combine(versionRoot,"app-"+version);Directory.CreateDirectory(directory);File.WriteAllText(Path.Combine(directory,"Discord.exe"),"");}
+            isolatedA.Folder=versionRoot;
+            var launch=DockForm.IsolatedStartInfo(isolatedA);
+            Assert(launch.FileName==Path.Combine(versionRoot,"app-1.0.10","Discord.exe"),"Isolated account launches a stale version");
+            Assert(!launch.UseShellExecute && launch.Arguments=="--multi-instance --user-data-dir=\""+Path.Combine(DockForm.IsolatedDataRoot(isolatedA),"discord")+"\"","Isolated launcher lost its environment or instance flag");
+            Assert(launch.EnvironmentVariables["DISCORD_USER_DATA_DIR"]==DockForm.IsolatedDataRoot(isolatedA),"Isolated launcher shares the regular Discord login folder");
+            Assert(launch.EnvironmentVariables["VENCORD_USER_DATA_DIR"]==Path.Combine(DockForm.IsolatedDataRoot(isolatedA),"VencordData"),"Vencord settings leak between isolated accounts");
+            Assert(Environment.GetEnvironmentVariable("DISCORD_USER_DATA_DIR")!=DockForm.IsolatedDataRoot(isolatedA),"Launcher changes the parent process environment");
+        }finally{if(Directory.Exists(versionRoot))Directory.Delete(versionRoot,true);}
+        ptb.Closed=true;ptb.InstanceId=isolatedB.InstanceId;ptb.InstanceProcessId=1234;ptb.InstanceProcessStartUtcTicks=5678;
+        var serializer=new XmlSerializer(typeof(Preferences));
+        using(var stream=new MemoryStream()) {
+            serializer.Serialize(stream,new Preferences {ActiveDiscord=2,Selected=2,TelegramClosed=true,DiscordProfiles=new List<DiscordProfile>{stable,ptb}});
+            stream.Position=0;
+            var saved=(Preferences)serializer.Deserialize(stream);
+            Assert(saved.TelegramClosed && saved.ActiveDiscord==2 && saved.Selected==2 && saved.DiscordProfiles[1].Name=="Work" && saved.DiscordProfiles[1].Closed,"Account selection and tab names did not round-trip");
+            Assert(saved.DiscordProfiles[1].InstanceId==isolatedB.InstanceId && saved.DiscordProfiles[1].InstanceProcessId==1234 && saved.DiscordProfiles[1].InstanceProcessStartUtcTicks==5678,"Isolated account identity/process ownership did not persist");
+        }
+        using(var rename=new RenameDialog("Personal",1.5f)) {
+            Assert(rename.FormBorderStyle==FormBorderStyle.None,"Rename still uses a stock title bar");
+            Assert(rename.AcceptButton is DialogButton && rename.CancelButton is DialogButton,"Rename uses stock Windows buttons");
+            Materialize(rename);
+            using(var preview=new Bitmap(rename.Width,rename.Height)) {
+                rename.DrawToBitmap(preview,new Rectangle(Point.Empty,rename.Size));
+                preview.Save(Path.Combine(Path.GetTempPath(),"MessengerDock-rename-preview.png"));
+            }
+        }
+        foreach(var work in new[]{new Rectangle(0,0,3840,2088),new Rectangle(-2160,0,2160,3768),new Rectangle(3840,-200,1919,1039)}) {
+            var pieces=Enumerable.Range(0,4).Select(i=>DockForm.CornerBounds(work,i)).ToArray();
+            Assert(pieces.All(p=>work.Contains(p)),"Corner snap escaped monitor work area");
+            Assert(pieces.Sum(p=>(long)p.Width*p.Height)==(long)work.Width*work.Height,"Corner snap leaves gaps or overlaps");
+            Assert(pieces[0].Right==pieces[1].Left && pieces[0].Bottom==pieces[2].Top,"Corner edges do not meet");
+        }
+        Console.WriteLine("PASS: visible tab order, closed-tab skipping, shortcut cycling/wrapping and foreground scope; native navigation lookup restricted to the native process; focus transfer policy for active editors, native popups and other apps; explicit tab handoff preserved; per-client native header heights for Discord and Canary; closable/restorable tabs including all-closed state, styled rename dialog, no repeated native geometry changes; individual named account tabs, Personal label fits, plus menu, overflow across eleven clients, compact 32-DIP title bar; stable tab sizes at five widths; session isolation and saved preferences; no separate menu; native Snap styles; frame-free client; drag focus guard; corner bounds on three monitor layouts.");
+    }
+}
