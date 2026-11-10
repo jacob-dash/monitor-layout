@@ -1,0 +1,23 @@
+﻿KeePass engine bundled for the Messenger Dock Passwords tab
+
+Official release: KeePass 2.62 (portable)
+Publisher: Dominik Reichl
+Package: https://keepass.info/download.html
+Package URL: https://downloads.sourceforge.net/project/keepass/KeePass%202.x/2.62/KeePass-2.62.zip
+Package SHA-256: 49b008e4ca9e9db9cb22e1173ec0f7676235b5309d7b47213cf81010cd1bbeed
+The package hash was matched to the publisher's download page, and the bundled
+KeePass.exe Authenticode signature was verified valid for Dominik Reichl.
+Included files: KeePass.exe, KeePassLibN.x64.dll, KeePass-LICENSE.txt.
+
+KeePass is copyright Dominik Reichl and distributed under the GNU General
+Public License, version 2 or later. The complete license is included in
+KeePass-LICENSE.txt. KeePass is used here without modification as the library
+providing KDBX encryption, key derivation, integrity and protected strings.
+The interface and integration source are included in MessengerDock.cs and
+PasswordVault.cs. If redistributing the combined application, preserve these
+notices and comply with the included GPL, including its source requirements.
+Upstream source for the exact bundled version:
+https://sourceforge.net/projects/keepass/files/KeePass%202.x/2.62/KeePass-2.62-Source.zip/download
+
+Clipboard history/cloud-sync exclusion formats follow Microsoft's documentation:
+https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-formats

@@ -1,0 +1,18 @@
+FILL BROWSER VIDEO 1.4.0
+
+Click the player's fullscreen button to toggle video filling the current browser
+window. Playback itself does not enter window mode. The usual F shortcut and
+video double-click also use window mode on supported players. Escape exits.
+The toolbar button and Alt+Shift+V remain available.
+
+Supported: 0neko native/Plyr and anixo/JW embeds, YouTube, Twitch, Video.js.
+Volume, pause, seek and native settings remain available. Move to the top edge
+for browser tabs, address bar and menu. No floating exit button is added.
+
+Install the XPI over the previous version and refresh open video pages.
+For new site access, Extensions > Fill Browser Video gear > Always Allow on
+this site, then refresh. The browser hover CSS is a separate installed profile
+appearance file; updating the extension does not require restarting LibreWolf.
+
+This is a local unsigned extension. Permanent installation requires Mozilla
+signing unless your LibreWolf already permits unsigned extensions.

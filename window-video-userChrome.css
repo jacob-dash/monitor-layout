@@ -1,0 +1,13 @@
+/* Window panels: browser chrome opens only through explicit address focus. */
+:root:has(.tabbrowser-tab[selected="true"]:is([label^="[Window Video] "],[label="News"])):not([customizing]) #navigator-toolbox {
+ position:fixed!important; top:0!important; inset-inline:0!important;
+ width:100vw!important; z-index:2147483647!important;
+ transform:translateY(-100%)!important; opacity:0!important;
+ pointer-events:none!important; transition:none!important;
+}
+:root:has(.tabbrowser-tab[selected="true"]:is([label^="[Window Video] "],[label="News"])):not([customizing]) #navigator-toolbox::after { display:none!important; content:none!important; }
+:root:has(.tabbrowser-tab[selected="true"]:is([label^="[Window Video] "],[label="News"])):not([customizing]) #urlbar[popover] { opacity:0!important; pointer-events:none!important; }
+:root:has(.tabbrowser-tab[selected="true"]:is([label^="[Window Video] "],[label="News"])):not([customizing]):has(#urlbar input:focus) #navigator-toolbox {
+ transform:translateY(0)!important; opacity:1!important; pointer-events:auto!important;
+}
+:root:has(.tabbrowser-tab[selected="true"]:is([label^="[Window Video] "],[label="News"])):not([customizing]):has(#urlbar input:focus) #urlbar[popover] { opacity:1!important; pointer-events:auto!important; }

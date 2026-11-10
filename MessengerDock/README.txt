@@ -1,0 +1,123 @@
+﻿MESSENGER DOCK
+
+Run MessengerDock.exe, or Start Messenger Dock.cmd in the Pepsi folder.
+The app brings your installed Discord and Telegram desktop clients into a
+single window with Discord/Telegram tabs and one taskbar button. Your existing sessions,
+messages, calls and app settings stay in the original clients.
+
+The Passwords tab is a built-in local password manager. Create your master
+password there (at least 12 characters); do not enter it in chat. Add logins with
+name, username, password, website and notes, search them, edit or delete them,
+and generate 24-character passwords. All database fields are encrypted using
+the official KeePass engine, KDBX format and Argon2id (64 MiB, 3 iterations).
+Passwords are hidden until you choose Show. Copied values clear after 30 seconds
+if the clipboard is unchanged, and opt out of Windows clipboard history/sync.
+The vault locks when you leave its tab, minimize the dock, lock Windows or leave
+it idle for 5 minutes. Save edits before leaving; locking clears unsaved fields.
+No vault is created until you set a master password. Your existing Notepad list
+is not read or imported. Move entries using Add login; no browser autofill or
+cloud synchronization is provided.
+
+The vault is %LOCALAPPDATA%\MessengerDock\Passwords.kdbx; each save keeps the
+previous encrypted version as Passwords.kdbx.bak. Backup exports an encrypted
+KDBX copy you can also open in KeePass. Keep a backup somewhere safe. The master
+password cannot be recovered or reset without unlocking. Master password changes
+affect the current vault; older backups retain their original master password.
+The custom interface has not received an independent security audit. The
+underlying KeePass engine is bundled under its included GPL license; see
+KeePass-NOTICE.txt and KeePass-LICENSE.txt. KeePass.exe is used as a library and
+does not run as a separate application.
+
+The compact 32-pixel title bar combines individual client tabs, back/forward,
+and one set of window controls. Tab widths fit account names such as
+Discord - Personal, and keep their size when switching clients. Each additional
+Discord client has its own named tab. A tab-list button appears when tabs exceed
+the available width; choosing a tab brings it into view.
+Switching apps keeps the same content area and window bounds.
+Drag empty header space to move the container, or drag to a screen edge or corner
+for Windows Snap. Double-click the header to maximize or restore. The title-bar right-click
+menu also offers four explicit corner snaps. Resize from the window edges.
+
+Click a tab's x, middle-click it, or right-click and choose Close tab to close
+that client. Closed tabs stay closed across restarts; use + to reopen one with
+its saved name and login. Closing a tab uses the client's normal close behavior.
+Right-click a Discord tab and choose Rename Discord tab to set its name.
+The tab and taskbar window title show Discord - <name>. Names are remembered.
+Click + next to the tabs to add an installed Discord PTB/Canary client when
+available, or choose another installed client's executable. Each client retains
+its own native login; sign in there if it has no existing session. Adding the
+same installation selects its existing tab. Added clients are remembered.
+
+Drag a tab left or right to rearrange it. The order is remembered across restarts,
+and keyboard shortcuts follow the new order. Drag toward the ends of the tab strip
+to reach tabs that are scrolled out of view.
+Click a tab to switch. Ctrl+Tab selects the next open tab; Ctrl+Shift+Tab
+selects the previous one. Ctrl+1 through Ctrl+9 select tabs in their visible
+left-to-right order, skipping closed tabs. Shortcuts apply only while the
+dock or one of its clients is active.
+Both clients keep running while you switch tabs.
+Right-click the title bar or a tab for corner snapping, tab actions and Connect
+when a client is disconnected. There is no Open separately action.
+Closing Messenger Dock returns both clients to their previous window positions
+and minimized/maximized states. It does not quit either messaging client.
+Minimize Messenger Dock to keep both clients in the container.
+Window position, size and selected tab are remembered for the next launch.
+
+Discord is embedded as a native child of the container so Windows clips its
+graphics surface at the outer edges. Telegram remains a borderless owned window.
+The shared header covers each client's native title, with no decorative padding.
+Both clients retain their native keyboard and IME input. It is not a web client and does not require a second login. Native apps
+were not designed for docking, so detached calls, media viewers, permission dialogs
+and other popup windows may still appear separately. App tray icons remain.
+Both clients and the container must run at the same privilege level.
+If an app closes or updates, select its tab and choose Connect from the title-bar right-click menu to attach it again.
+The host tries connecting for 35 seconds, then allows another attempt.
+
+App data is in %LOCALAPPDATA%\MessengerDock. A recovery helper tries to return
+surviving embedded windows if the host exits unexpectedly. You can also run
+MessengerDock.exe --recover after the host is closed. If a client window was
+destroyed by an unexpected crash, reopen that desktop client normally.
+
+This app does not alter your saved Pepsi monitor layout or add itself to startup.
+To rebuild from source, run build.ps1 in PowerShell. It uses the Windows .NET
+Framework compiler. The built-in Passwords tab uses the bundled official KeePass
+engine; see KeePass-NOTICE.txt and KeePass-LICENSE.txt for provenance and licensing.
+
+The dock never schedules background focus handoffs. Idle client restores do not
+activate the client, so selections in other applications retain mouse capture.
+Developer checks: run check.ps1. InputChecks exercises real native editor focus,
+selection and mouse capture on a separate Windows desktop without user input.
+
+
+Passwords: organization and local health
+--------------------------------------
+Use the star in a login's heading to mark it as a favorite. Add comma-separated
+tags in the Tags field. Save changes commits favorites, tags, and login edits
+together. Favorites and tags are protected fields inside the encrypted KDBX file;
+existing logins keep working without conversion. Changing views or searching does
+not discard unsaved edits. Use Favorites, All tags, and the search field to narrow
+the list; the sort icon switches between name and recently updated order.
+
+Password health reviews saved entries on this device for missing passwords,
+password reuse, and weak passwords using the KeePass strength estimator. It is
+not an online breach check or a guarantee of safety. Changing a password in the
+vault does not change the password on the website; update the website too.
+Nothing is sent to an online service for these checks. Browser autofill, passkeys,
+sync, secure sharing, and online breach monitoring are not currently implemented.
+
+ISOLATED DISCORD ACCOUNTS
+Choose + > Add isolated Discord account to create another full regular desktop
+Discord client. Each has a unique persistent data directory under
+%LOCALAPPDATA%\MessengerDock\DiscordAccounts\<account-id>\discord.
+Sign into each fresh account in Discord; existing logins are never copied.
+All isolated accounts launch the newest installed regular Discord version with
+--multi-instance, --user-data-dir, and DISCORD_USER_DATA_DIR. Vencord settings,
+when present, also get their own per-account folder. No client
+files are modified. Account identity and process start time prevent attaching a
+tab to another account, including after a normal dock restart. Rename, reorder,
+close, and reopen these tabs as usual; closing keeps the saved account data.
+There is no fixed account-count limit, but each desktop client uses RAM/CPU.
+Existing native Discord/PTB/Canary tabs remain available. Isolated accounts use
+the regular client and fresh settings; old installations can have different
+themes, zoom, or layouts. Global Discord shortcuts/overlays may still compete
+between desktop instances, and future Discord changes can affect these flags.

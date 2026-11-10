@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "monitor": {
+    "device": "\\\\.\\DISPLAY1",
+    "rect": [
+      -2160,
+      0,
+      0,
+      3840
+    ],
+    "work": [
+      -2160,
+      0,
+      0,
+      3768
+    ]
+  },
+  "windows": [
+    {
+      "hwnd": 33689186,
+      "exe": "C:\\Program Files\\LibreWolf\\librewolf.exe",
+      "window_class": "MozillaWindowClass",
+      "title": "oneko \u2014 LibreWolf",
+      "bounds": [
+        -2160,
+        0,
+        0,
+        1068
+      ],
+      "maximized": false,
+      "hide_taskbar_button": true,
+      "appearance": {
+        "33": 1,
+        "34": 4294967294
+      },
+      "trim_border": 3
+    },
+    {
+      "hwnd": 153815554,
+      "exe": "C:\\Users\\root\\AppData\\Local\\Packages\\Claude_pzs8sxrjxfjjc\\LocalCache\\Local\\NewsMap\\NewsMap.exe",
+      "window_class": "Tauri Window",
+      "title": "NewsMap",
+      "bounds": [
+        -2160,
+        2418,
+        0,
+        3768
+      ],
+      "maximized": false,
+      "hide_taskbar_button": true,
+      "appearance": {
+        "33": 1,
+        "34": 4294967294
+      },
+      "trim_border": 0
+    },
+    {
+      "hwnd": 27333498,
+      "exe": "C:\\Users\\root\\AppData\\Local\\Programs\\t3code\\T3 Code (Beta).exe",
+      "window_class": "Chrome_WidgetWin_1",
+      "title": "T3 Code (Beta)",
+      "bounds": [
+        -2160,
+        1068,
+        0,
+        2418
+      ],
+      "maximized": false,
+      "hide_taskbar_button": true,
+      "appearance": {
+        "33": 1,
+        "34": 4294967294
+      },
+      "trim_border": 0
+    }
+  ]
+}

@@ -1,0 +1,98 @@
+html.pepsi-window-player-root,
+html.pepsi-window-player-root body {
+  overflow:hidden!important; background:#000!important;
+  margin:0!important; padding:0!important;
+}
+html.pepsi-window-player-root .pepsi-window-player-hidden,
+html.pepsi-window-player-root .pepsi-window-player-hidden * {
+  visibility:hidden!important; pointer-events:none!important;
+}
+html.pepsi-window-player-root .pepsi-window-player-path {
+  transform:none!important; translate:none!important; rotate:none!important; scale:none!important;
+  filter:none!important; backdrop-filter:none!important; perspective:none!important;
+  will-change:auto!important; container-type:normal!important;
+  contain:none!important; content-visibility:visible!important;
+  overflow:visible!important; clip:auto!important; clip-path:none!important;
+  opacity:1!important; isolation:auto!important; z-index:auto!important;
+}
+/* Firefox can retain an embedded frame's old painted origin despite reporting
+   viewport-aligned bounds. Remove only its intermediate ancestor boxes, keeping
+   the live iframe in place so playback and captions are not reloaded. */
+html.pepsi-window-player-root .pepsi-window-player-iframe-path {
+  display:contents!important;
+}
+html.pepsi-window-player-root [data-pepsi-window-player] {
+  position:fixed!important;
+  left:var(--fb-left,0px)!important; top:var(--fb-top,0px)!important;
+  right:auto!important; bottom:auto!important;
+  width:100vw!important; height:100vh!important;
+  min-width:0!important; min-height:0!important; max-width:none!important; max-height:none!important;
+  margin:0!important; padding:0!important; border:0!important; border-radius:0!important;
+  transform:none!important; translate:none!important; scale:none!important; rotate:none!important;
+  aspect-ratio:auto!important; background:#000!important;
+  z-index:2147483646!important; box-sizing:border-box!important;
+}
+html.pepsi-window-player-root video[data-pepsi-window-player],
+html.pepsi-window-player-root [data-pepsi-window-player] video {
+  width:100%!important; height:100%!important; max-width:none!important; max-height:none!important;
+  object-fit:contain!important; left:0!important; top:0!important;
+}
+html.pepsi-window-player-root [data-pepsi-window-player] .plyr__video-wrapper,
+html.pepsi-window-player-root [data-pepsi-window-player] .jw-wrapper,
+html.pepsi-window-player-root [data-pepsi-window-player] .jw-media,
+html.pepsi-window-player-root [data-pepsi-window-player] .html5-video-container {
+  width:100%!important; height:100%!important; padding:0!important;
+  max-width:none!important; max-height:none!important;
+}
+html.pepsi-window-player-root [data-pepsi-window-player] .jw-aspect {display:none!important;}
+html.pepsi-window-player-root [data-pepsi-window-player] .ytp-chrome-bottom {
+  left:12px!important; width:calc(100% - 24px)!important; bottom:0!important;
+}
+html.pepsi-window-player-root [data-pepsi-window-player] .plyr__controls {
+  bottom:0!important; left:0!important; right:0!important;
+}
+
+/* Keep the native control bar inside the viewport and explicitly reveal it
+   on player hover/focus, including sites whose hide-controls state gets stuck
+   after the browser chrome changes the available viewport. */
+html.pepsi-window-player-root [data-pepsi-window-player] .plyr__controls {
+  transform:none!important;
+}
+html.pepsi-window-player-root [data-pepsi-window-player]:is(:hover,:focus-within) .plyr__controls,
+html.pepsi-window-player-root [data-pepsi-window-player]:is(:hover,:focus-within) .ytp-chrome-bottom,
+html.pepsi-window-player-root [data-pepsi-window-player]:is(:hover,:focus-within) .ytp-chrome-top {
+  opacity:1!important; visibility:visible!important; pointer-events:auto!important;
+}
+
+/* Stretch framework-owned wrappers as well as the video itself (Twitch uses
+   several nested wrappers with their own fixed dimensions). */
+html.pepsi-window-player-root .pepsi-window-player-media-path {
+  position:absolute!important; inset:0!important;
+  width:100%!important; height:100%!important;
+  min-width:0!important; min-height:0!important;
+  max-width:none!important; max-height:none!important;
+  margin:0!important; padding:0!important;
+  transform:none!important; translate:none!important; scale:none!important;
+}
+html.pepsi-window-player-root [data-pepsi-window-player]:is(:hover,:focus-within) .player-controls {
+  opacity:1!important; visibility:visible!important; pointer-events:auto!important;
+}
+html.pepsi-window-player-root .pepsi-window-player-popup {
+  position:fixed!important; inset:auto 20px 50px auto!important;
+  display:block!important; width:320px!important; min-width:0!important;
+  max-width:calc(100vw - 40px)!important; box-sizing:border-box!important;
+  z-index:2147483647!important; transform:none!important;
+  max-height:calc(100vh - 70px)!important; overflow:auto!important;
+  visibility:visible!important; opacity:1!important; pointer-events:auto!important;
+}
+html.pepsi-window-player-root .pepsi-window-player-popup > * {
+  position:relative!important; inset:auto!important; transform:none!important;
+  width:100%!important; max-width:100%!important; box-sizing:border-box!important;
+}
+
+html.pepsi-window-player-root .pepsi-window-player-popup-path {
+  position:static!important; transform:none!important; translate:none!important;
+  filter:none!important; perspective:none!important; contain:none!important;
+  overflow:visible!important; clip:auto!important; clip-path:none!important;
+  opacity:1!important; isolation:auto!important; z-index:auto!important;
+}
