@@ -57,7 +57,7 @@ static class InputChecks {
 
     }
     class TestDock : DockForm {
-        public TestDock() : base(new Preferences {PasswordsEnabled=false,DiscordProfiles=new List<DiscordProfile>{new DiscordProfile {Name="Test",Executable="Missing.exe",TitleBarHeightDip=32}}}) {}
+        public TestDock() : base(new Preferences {PasswordsEnabled=false,MailEnabled=false,DiscordProfiles=new List<DiscordProfile>{new DiscordProfile {Name="Test",Executable="Missing.exe",TitleBarHeightDip=32}}}) {}
         // Skip production startup: no watchdog, hotkeys or real client discovery.
         protected override void OnShown(EventArgs e) {}
         // Noninteractive desktops have no system foreground window. Exercise
@@ -123,6 +123,8 @@ static class InputChecks {
                 Call(dock,"Fit");
                 var sharedHeader=(Form)Field(dock,"header"); var headerBounds=sharedHeader.RectangleToScreen(sharedHeader.ClientRectangle);
                 CheckHeaderBoundary(dock,client.Handle);
+                Assert(savedClient.IsHostedByRunningDock(),"An old crash watchdog can restore a client already attached to a live dock");
+                Assert((Native.GetStyle(client.Handle,-16).ToInt64()&0x40000000L)==0,"Discord is still reparented into the host and can lose its compositor on reopen");
                 // Completing the initially selected attachment must refresh
                 // renderer input even though the selected index never changes.
                 dock.Activate(); clientEdit.Focus(); clientEdit.Select(2,5);
@@ -231,6 +233,14 @@ static class InputChecks {
                 Assert((Native.GetStyle(client.Handle,-16).ToInt64()&0x01000000L)==0,"Late Electron maximize state survives inside the dock");
                 CheckHeaderBoundary(dock,client.Handle);
                 Assert(clientEdit.Text==resizeExpected,"Recovering from late maximize altered editor contents");
+                // Tilers sometimes target the floating switcher. Its full-cell
+                // resize must move the entire dock, retaining a compact header.
+                Native.SetWindowPos(sharedHeader.Handle,IntPtr.Zero,80,80,1100,800,0x0010);
+                Pump(120);
+                Assert(dock.Width==1100 && dock.Height==800,"Grid resize of the header did not resize the whole dock");
+                Assert(sharedHeader.Height<100,"Grid resize stretched the title bar over Discord");
+                CheckHeaderBoundary(dock,client.Handle);
+
                 external.Activate(); externalEdit.Focus(); externalEdit.Select(3,12); SetCapture(externalEdit.Handle);
                 Native.SendMessage(dock.Handle,0x0231,IntPtr.Zero,IntPtr.Zero);
                 Native.SendMessage(dock.Handle,0x0232,IntPtr.Zero,IntPtr.Zero);
@@ -251,13 +261,17 @@ static class InputChecks {
                 int activationFocusTransitions=0;
                 EventHandler activatedEditor=(sender,e)=>activationFocusTransitions++;
                 clientEdit.GotFocus+=activatedEditor;
-                Native.SendMessage(dock.Handle,0x001C,IntPtr.Zero,IntPtr.Zero);
+                // The native top-level client now receives Windows activation
+                // directly; a child client would receive it through the host.
+                bool embedded=(Native.GetStyle(client.Handle,-16).ToInt64()&0x40000000L)!=0;
+                var activationWindow=embedded?(Form)dock:client;
+                Native.SendMessage(activationWindow.Handle,0x001C,IntPtr.Zero,IntPtr.Zero);
                 external.Activate(); externalEdit.Focus();
-                Native.SendMessage(dock.Handle,0x001C,new IntPtr(1),IntPtr.Zero);
-                dock.Activate();
-                Native.SendMessage(dock.Handle,0x0006,new IntPtr(1),external.Handle);
+                Native.SendMessage(activationWindow.Handle,0x001C,new IntPtr(1),IntPtr.Zero);
+                activationWindow.Activate();
+                Native.SendMessage(activationWindow.Handle,0x0006,new IntPtr(1),external.Handle);
                 Assert(activationFocusTransitions>0,"Returning from another app did not restore native editor input");
-                Assert(GetFocus()==clientEdit.Handle || GetFocus()==client.Handle,"Return activation left input on the host");
+                Assert(GetFocus()==clientEdit.Handle || GetFocus()==client.Handle,"Return activation left input on the host: focus="+GetFocus()+" client="+client.Handle+" editor="+clientEdit.Handle+" host="+dock.Handle+" visible="+Native.IsWindowVisible(client.Handle)+" iconic="+Native.IsIconic(client.Handle)+" enabled="+client.Enabled+" style="+Native.GetStyle(client.Handle,-16).ToInt64().ToString("X"));
                 // Clicking the restored editor can begin a selection immediately.
                 // No queued activation reset may interrupt that selection later.
                 clientEdit.Focus(); clientEdit.Select(2,5); SetCapture(clientEdit.Handle);

@@ -1,0 +1,78 @@
+{
+  "about": "Desktop helpers in this folder, listed for NewsMap's Desktop panel (DESKTOP_DIR in NewsMap's .env). 'script' runs with Python, 'exe' runs directly; both must be inside this folder. 'match' is a regular expression tested against running command lines. 'stop' is an argument list for the same script, or \"kill\" to end the matching processes; without it the tool can only be started. 'once' marks a one-shot action.",
+  "tools": [
+    {
+      "id": "stream-wall",
+      "name": "Stream Wall",
+      "about": "Eight live streams on the right monitor, with the picker and automatic finding.",
+      "script": "stream_wall.py",
+      "match": "stream_wall\\.py",
+      "stop": ["--stop"]
+    },
+    {
+      "id": "layout-lock",
+      "name": "Layout lock",
+      "about": "Keeps the saved panels, Messenger Dock and the Stream Wall in their places.",
+      "script": "screen_layout.py",
+      "args": ["watch", "--interval", "0.5"],
+      "match": "screen_layout\\.py\"?\\s+watch(\\s|$)",
+      "stop": ["unlock"]
+    },
+    {
+      "id": "restore-layout",
+      "name": "Restore layout now",
+      "about": "Puts every saved window back once, including minimized ones.",
+      "script": "screen_layout.py",
+      "args": ["restore"],
+      "once": true
+    },
+    {
+      "id": "taskbar-buttons",
+      "name": "Taskbar button hider",
+      "about": "Keeps the pinned panels out of the taskbar.",
+      "script": "screen_layout.py",
+      "args": ["watch-taskbar"],
+      "match": "screen_layout\\.py\"?\\s+watch-taskbar",
+      "stop": "kill"
+    },
+    {
+      "id": "pause-key",
+      "name": "Pause key",
+      "about": "The Pause key toggles whatever media is playing, without changing focus.",
+      "script": "media_pause_key.py",
+      "match": "media_pause_key\\.py",
+      "stop": "kill"
+    },
+    {
+      "id": "taskbar-stats",
+      "name": "Taskbar stats",
+      "about": "CPU, GPU, memory, disk and network figures inside the right taskbar.",
+      "script": "taskbar_stats.py",
+      "match": "taskbar_stats\\.py",
+      "stop": ["--stop"]
+    },
+    {
+      "id": "market-ticker",
+      "name": "Market ticker",
+      "about": "Scrolling prices along the bottom of the left monitor.",
+      "script": "market_ticker.py",
+      "match": "market_ticker\\.py",
+      "stop": ["--stop"]
+    },
+    {
+      "id": "privacy-cover",
+      "name": "Scroll Lock privacy cover",
+      "about": "Scroll Lock blacks out Messenger Dock.",
+      "exe": "MessengerDock/MonitorPrivacy.exe",
+      "match": "MonitorPrivacy\\.exe",
+      "stop": "kill"
+    },
+    {
+      "id": "messenger-dock",
+      "name": "Messenger Dock",
+      "about": "Discord, Telegram, mail and passwords in one docked window.",
+      "exe": "MessengerDock/MessengerDock.exe",
+      "match": "MessengerDock\\.exe"
+    }
+  ]
+}

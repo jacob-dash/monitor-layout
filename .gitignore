@@ -5,8 +5,13 @@
 !/requirements.txt
 !/screen_layout.py
 !/market_ticker.py
+!/taskbar_stats.py
+!/stream_wall.py
+!/stream-wall/
+!/media_pause_key.py
 !/market-ticker.json
 !/left-monitor.json
+!/desktop-tools.json
 !/newsmap-theme.json
 !/*.cmd
 !/*instructions.txt

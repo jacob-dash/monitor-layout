@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="theme-color" content="#1b1a18">
+<title>Stream Wall</title>
+<style>
+  html, body { height: 100%; margin: 0; background: #000; overflow: hidden; }
+  /* Two columns by four rows fills the right half of a 4K monitor. No gaps: tiles meet edge to edge. */
+  body { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: repeat(4, 1fr); }
+  .tile { position: relative; background: #000; min-width: 0; min-height: 0; overflow: hidden; container-type: size; }
+  /* Each player is sized 16:9 to cover its tile and centred, so a few pixels
+     are cropped instead of leaving black bars. */
+  .tile iframe { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); border: 0;
+                 width: max(100cqw, 177.78cqh); height: max(100cqh, 56.25cqw); }
+  .tile .empty { position: absolute; inset: 0; display: grid; place-items: center; background: #1b1a18;
+                 color: #33312d; font: 600 64px "Segoe UI", sans-serif; }
+  .tile .badge { position: absolute; left: 8px; bottom: 8px; max-width: 80%; padding: 3px 9px; border-radius: 4px;
+                 background: #1b1a18d9; color: #ece8e1; font: 600 13px "Segoe UI", sans-serif;
+                 white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+                 opacity: 0; transition: opacity .15s; pointer-events: none; }
+  .tile:hover .badge { opacity: 1; }
+  .tile.audio::after { content: ""; position: absolute; inset: 0; box-shadow: inset 0 0 0 2px #d97757; pointer-events: none; }
+  /* Focus: slot 1 takes the top half; slots 2-5 share the bottom half. */
+  body.focus .tile:first-child { grid-column: span 2; grid-row: span 2; }
+  body.focus .tile:nth-child(n+6) { display: none; }
+  /* Stream picker: a tab on the right edge slides the control page over the wall. */
+  #tab { position: fixed; right: 0; top: 50%; transform: translateY(-50%); z-index: 3; width: 22px; height: 96px;
+         border: 0; border-radius: 8px 0 0 8px; background: #d97757; color: #1b1a18; cursor: pointer;
+         font: 700 16px "Segoe UI", sans-serif; opacity: .3; transition: opacity .15s, right .2s; padding: 0; }
+  #tab:hover, body.picking #tab { opacity: 1; }
+  #panel { position: fixed; top: 0; right: 0; bottom: 0; z-index: 2; width: min(560px, 92vw); border: 0;
+           border-left: 1px solid #3a3834; background: #1b1a18; transform: translateX(100%); transition: transform .2s; }
+  body.picking #panel { transform: none; }
+  body.picking #tab { right: min(560px, 92vw); }
+</style>
+</head>
+<body>
+<button id="tab" title="Choose streams">‹</button>
+<iframe id="panel" title="Stream picker"></iframe>
+<script>
+const tiles = [], tab = document.getElementById('tab'), panel = document.getElementById('panel');
+let picking = false, layout = 'grid';
+tab.onclick = () => {
+  picking = !picking;
+  if (picking && !panel.src) panel.src = '/';
+  tab.textContent = picking ? '›' : '‹';
+  document.body.className = layout + (picking ? ' picking' : '');
+};
+for (let i = 0; i < 8; i++) {
+  const el = document.createElement('div');
+  el.className = 'tile';
+  document.body.insertBefore(el, tab);
+  tiles.push({el, key: null});
+}
+function source(slot, muted) {
+  const id = encodeURIComponent(slot.id);
+  if (slot.kind === 'youtube') return `https://www.youtube.com/embed/${id}?autoplay=1&mute=${muted ? 1 : 0}&playsinline=1&rel=0&enablejsapi=1`;
+  if (slot.kind === 'twitch') return `https://player.twitch.tv/?channel=${id}&parent=localhost&autoplay=true&muted=${muted}`;
+  if (slot.kind === 'kick') return `https://player.kick.com/${id}?autoplay=true&muted=${muted}`;
+  return slot.id;
+}
+function sound(tile) {
+  // YouTube remembers its own mute setting, so tell each player explicitly.
+  const frame = tile.el.querySelector('iframe');
+  if (frame && tile.youtube) frame.contentWindow.postMessage(
+    JSON.stringify({event: 'command', func: tile.audio ? 'unMute' : 'mute', args: []}), 'https://www.youtube.com');
+}
+function render(state) {
+  layout = state.layout;
+  document.body.className = layout + (picking ? ' picking' : '');
+  tiles.forEach((tile, i) => {
+    const slot = state.slots[i], shown = state.layout === 'grid' || i < 5, audio = state.audio === i;
+    const youtube = Boolean(slot) && slot.kind === 'youtube';
+    // A tile is rebuilt only when its own stream or reload count changes;
+    // YouTube switches sound in place, other players need a reload for it.
+    const key = slot && shown ? JSON.stringify([slot.kind, slot.id, slot.nonce, youtube ? null : audio]) : '';
+    tile.el.classList.toggle('audio', Boolean(slot) && audio);
+    tile.audio = audio; tile.youtube = youtube;
+    // Repeated on every poll so a player can never drift away from muted.
+    if (key === tile.key) { sound(tile); return; }
+    tile.key = key;
+    tile.el.replaceChildren();
+    if (!key) {
+      const empty = document.createElement('div');
+      empty.className = 'empty';
+      empty.textContent = i + 1;
+      tile.el.append(empty);
+      return;
+    }
+    const frame = document.createElement('iframe');
+    frame.allow = 'autoplay; encrypted-media; fullscreen; picture-in-picture';
+    frame.allowFullscreen = true;
+    frame.referrerPolicy = 'strict-origin-when-cross-origin';
+    frame.src = source(slot, !audio);
+    frame.onload = () => sound(tile);
+    const badge = document.createElement('div');
+    badge.className = 'badge';
+    badge.textContent = `${i + 1} · ${slot.title}`;
+    tile.el.append(frame, badge);
+  });
+}
+async function poll() {
+  // While the picker panel covers tiles, say so: the server pauses its check for repeated feeds.
+  try { render(await (await fetch('/api/state' + (picking ? '?panel=1' : ''))).json()); } catch (error) { /* server restarting */ }
+  setTimeout(poll, 1500);
+}
+poll();
+</script>
+</body>
+</html>

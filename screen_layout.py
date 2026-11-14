@@ -148,6 +148,11 @@ def capture(path):
                     l, t, r, b = current['bounds']
                     current['bounds'] = [l+pad, t+pad, r-pad, b-pad]
     profile = dict(version=1, monitor=monitor, windows=selected)
+    if path.exists():
+        # Windows pinned on other monitors are hand-added; recapture keeps them.
+        selected.extend(saved for saved in previous.get('windows', []) if saved.get('monitor'))
+        if 'restore_minimized' in previous:
+            profile['restore_minimized'] = previous['restore_minimized']
     # Keep the previous snapshot available when recapturing.
     if path.exists():
         path.with_suffix('.json.bak').write_bytes(path.read_bytes())
@@ -176,7 +181,8 @@ def app_identity(executable):
 
 def match(saved, available):
     candidates = [win for win in available if app_identity(win['exe']) == app_identity(saved['exe'])
-                  and win['window_class'] == saved['window_class']]
+                  and win['window_class'] == saved['window_class']
+                  and win['title'].endswith(saved.get('title_suffix', ''))]
     # Exact identity first while this session is alive; titles often change with tabs.
     same = [win for win in candidates if win['hwnd'] == saved.get('hwnd')]
     if len(same) == 1:
@@ -218,7 +224,9 @@ def taskbar_buttons(profile, force_show=False):
             win, reason = match(saved, available)
             if not win:
                 continue
-            hide = saved['hide_taskbar_button'] and not force_show and (win['minimized'] or inside_monitor(win, profile['monitor']))
+            # Pinned windows belong to their own monitor, not the profile's.
+            home = dict(rect=saved['monitor']) if saved.get('monitor') else profile['monitor']
+            hide = saved['hide_taskbar_button'] and not force_show and (win['minimized'] or inside_monitor(win, home))
             method = 5 if hide else 4
             result = c.WINFUNCTYPE(c.c_long, c.c_void_p, w.HWND)(table[method])(pointer, win['hwnd'])
             if result < 0:
@@ -269,6 +277,8 @@ def clean_borders(profile, path, undo=False):
     available = windows()
     before = json.loads(json.dumps(profile))
     for saved, old in zip(profile['windows'], before['windows']):
+        if saved.get('monitor'):
+            continue  # Pinned on another monitor; position only.
         win, reason = match(saved, available)
         if win is None:
             raise ValueError(f"{saved['title']}: {reason}")
@@ -328,7 +338,10 @@ def position_panel(hwnd, saved):
     # clip exactly at the saved panel edges. This
     # preserves the normal title bar and native resize/window-button behavior.
     l, t, r, b = desired
-    position(hwnd, [l-trim, t-trim, r+trim, b+trim], tolerance=0 if trim else 1)
+    # trim_top pushes an app's own title bar above the panel, where the clip hides it.
+    position(hwnd, [l-trim, t-trim-saved.get('trim_top', 0), r+trim, b+trim], tolerance=0 if trim else 1)
+    if not saved.get('clip', True):
+        return  # The app manages its own window region.
     outer = bounds(hwnd, visible=False)
     key = (tuple(outer), tuple(desired))
     if REGION_CACHE.get(hwnd) == key:
@@ -344,9 +357,13 @@ def position_panel(hwnd, saved):
 def restore(profile, dry_run=False, watch=False):
     target_monitor(profile)
     available, used, messages = windows(), set(), []
+    present = [m['rect'] for m in monitors()]
     for saved in profile['windows']:
         win, reason = match(saved, available)
         label = Path(saved['exe']).name
+        if saved.get('monitor') and saved['monitor'] not in present:
+            messages.append(f'{label}: its monitor is not connected')
+            continue
         if win is None:
             messages.append(f'{label}: {reason}')
             continue
@@ -354,7 +371,7 @@ def restore(profile, dry_run=False, watch=False):
             messages.append(f'{label}: duplicate match; recapture the layout')
             continue
         used.add(win['hwnd'])
-        if watch and win['minimized']:
+        if watch and win['minimized'] and not saved.get('restore_minimized', profile.get('restore_minimized', False)):
             continue  # Keep mode respects deliberate minimization.
         if dry_run:
             messages.append(f"{label}: {win['bounds']} -> {saved['bounds']}")

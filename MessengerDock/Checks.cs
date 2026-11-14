@@ -26,7 +26,7 @@ static class Checks {
     [STAThread] static void Main() {
         Native.SetProcessDpiAwarenessContext(new IntPtr(-4));
         Application.EnableVisualStyles();
-        using(var form=new DockForm(new Preferences {PasswordsEnabled=false,DiscordProfiles=new List<DiscordProfile>{DockForm.InstalledDiscord("Discord","Discord.exe","Personal"),DockForm.InstalledDiscord("DiscordPTB","DiscordPTB.exe","Work")}})) {
+        using(var form=new DockForm(new Preferences {PasswordsEnabled=false,MailEnabled=false,DiscordProfiles=new List<DiscordProfile>{DockForm.InstalledDiscord("Discord","Discord.exe","Personal"),DockForm.InstalledDiscord("DiscordPTB","DiscordPTB.exe","Work")}})) {
             var header=(HeaderWindow)Field(form,"header");
             try {
                 var bar=(Panel)Field(form,"bar");
@@ -110,7 +110,11 @@ static class Checks {
                 Assert((int)Field(form,"selected")!=2,"Closing the active tab did not choose a surviving client");
                 Assert(profiles[2].Closed,"Closed PTB tab was not remembered");
                 Call(form,"BuildAddMenu");
-                Assert(((ContextMenuStrip)Field(form,"addMenu")).Items.Cast<ToolStripItem>().Any(i=>i.Text.Contains("Reopen Discord - Work")),"Closed account cannot be reopened from plus");
+                var plusMenu=(ContextMenuStrip)Field(form,"addMenu");
+                Assert(plusMenu.Items[0].Text=="New Discord account...","New-account action is not first");
+                Assert(!plusMenu.Items.Cast<ToolStripItem>().Any(i=>i.Text.Contains("Work")||i.Text.Contains("installed")),"Legacy Discord installation returned to the account menu");
+                profiles[2].InstanceId=Guid.NewGuid().ToString("N");Call(form,"BuildAddMenu");
+                Assert(plusMenu.Items.Cast<ToolStripItem>().Count(i=>i.Text=="Reopen Discord - Work")==1,"Saved isolated account is missing or duplicated");
                 for(int i=0;i<tabs.Count;i++) Call(form,"CloseClient",i,false);
                 Assert((bool)form.GetType().GetMethod("IsClientClosed",BindingFlags.Instance|BindingFlags.NonPublic).Invoke(form,new object[]{1}),"Telegram cannot be closed");
                 profiles[0].Closed=false;
@@ -220,10 +224,21 @@ static class Checks {
             isolatedA.Folder=versionRoot;
             var launch=DockForm.IsolatedStartInfo(isolatedA);
             Assert(launch.FileName==Path.Combine(versionRoot,"app-1.0.10","Discord.exe"),"Isolated account launches a stale version");
-            Assert(!launch.UseShellExecute && launch.Arguments=="--multi-instance --user-data-dir=\""+Path.Combine(DockForm.IsolatedDataRoot(isolatedA),"discord")+"\"","Isolated launcher lost its environment or instance flag");
+            Assert(!launch.UseShellExecute && launch.Arguments=="--multi-instance --disable-gpu-compositing --user-data-dir=\""+Path.Combine(DockForm.IsolatedDataRoot(isolatedA),"discord")+"\"","Isolated launcher lost its environment or instance flag");
             Assert(launch.EnvironmentVariables["DISCORD_USER_DATA_DIR"]==DockForm.IsolatedDataRoot(isolatedA),"Isolated launcher shares the regular Discord login folder");
             Assert(launch.EnvironmentVariables["VENCORD_USER_DATA_DIR"]==Path.Combine(DockForm.IsolatedDataRoot(isolatedA),"VencordData"),"Vencord settings leak between isolated accounts");
             Assert(Environment.GetEnvironmentVariable("DISCORD_USER_DATA_DIR")!=DockForm.IsolatedDataRoot(isolatedA),"Launcher changes the parent process environment");
+            string freshDirectory=Path.Combine(versionRoot,"fresh-account");
+            DockForm.InitializeDiscordData(freshDirectory);
+            string settingsFile=Path.Combine(freshDirectory,"settings.json");
+            string seeded=File.ReadAllText(settingsFile);
+            Assert(!seeded.Contains("WEBAPP_PATH") && seeded.Contains("https://discord.com"),"New account overrides the native desktop startup route");
+            File.WriteAllText(settingsFile,"existing-account-settings");
+            DockForm.InitializeDiscordData(freshDirectory);
+            Assert(File.ReadAllText(settingsFile)=="existing-account-settings","Reopening an account overwrote existing settings");
+            string existingDirectory=Path.Combine(versionRoot,"existing-account");Directory.CreateDirectory(existingDirectory);
+            DockForm.InitializeDiscordData(existingDirectory);
+            Assert(!File.Exists(Path.Combine(existingDirectory,"settings.json")),"Existing profile was changed during initialization");
         }finally{if(Directory.Exists(versionRoot))Directory.Delete(versionRoot,true);}
         ptb.Closed=true;ptb.InstanceId=isolatedB.InstanceId;ptb.InstanceProcessId=1234;ptb.InstanceProcessStartUtcTicks=5678;
         var serializer=new XmlSerializer(typeof(Preferences));
@@ -233,6 +248,21 @@ static class Checks {
             var saved=(Preferences)serializer.Deserialize(stream);
             Assert(saved.TelegramClosed && saved.ActiveDiscord==2 && saved.Selected==2 && saved.DiscordProfiles[1].Name=="Work" && saved.DiscordProfiles[1].Closed,"Account selection and tab names did not round-trip");
             Assert(saved.DiscordProfiles[1].InstanceId==isolatedB.InstanceId && saved.DiscordProfiles[1].InstanceProcessId==1234 && saved.DiscordProfiles[1].InstanceProcessStartUtcTicks==5678,"Isolated account identity/process ownership did not persist");
+        }
+        using(var mailDock=new DockForm(new Preferences {PasswordsEnabled=false,DiscordProfiles=new List<DiscordProfile>{DockForm.InstalledDiscord("Discord","Discord.exe","Personal")}})) {
+            var mailTabs=(List<TabButton>)Field(mailDock,"tabs");
+            var mailProfiles=(List<DiscordProfile>)Field(mailDock,"profiles");
+            Assert(mailTabs.Count==3 && mailTabs[2].Text=="Mail" && mailTabs[2].Mail && !mailTabs[0].Mail && !mailTabs[1].Mail,"Mail tab missing or mislabeled");
+            Assert(mailProfiles[2].Mail && mailProfiles[2].Executable=="mailspring.exe" && mailProfiles[2].Folder.EndsWith("Mailspring",StringComparison.OrdinalIgnoreCase),"Mail tab does not target Mailspring");
+            var isDiscord=mailDock.GetType().GetMethod("IsDiscordClient",BindingFlags.Instance|BindingFlags.NonPublic);
+            Assert(!(bool)isDiscord.Invoke(mailDock,new object[]{2}) && (bool)isDiscord.Invoke(mailDock,new object[]{0}),"Mail tab is treated as a Discord account");
+            Assert(DockForm.MatchesProfile(mailProfiles[2],Path.Combine(mailProfiles[2].Folder,"app-1.26.2","mailspring.exe")) && !DockForm.MatchesProfile(mailProfiles[2],Path.Combine(mailProfiles[0].Folder,"app-1.0.0","Discord.exe")),"Mail window discovery matches the wrong executable");
+            using(var stream=new MemoryStream()) {
+                serializer.Serialize(stream,new Preferences {DiscordProfiles=mailProfiles.Where(p=>p!=null).ToList()}); stream.Position=0;
+                var restored=(Preferences)serializer.Deserialize(stream);
+                Assert(restored.MailEnabled && restored.DiscordProfiles.Count(p=>p.Mail)==1,"Mail tab did not round-trip");
+                using(var reopened=new DockForm(restored)) Assert(((List<DiscordProfile>)Field(reopened,"profiles")).Count(p=>p!=null && p.Mail)==1,"Mail tab was duplicated on restart");
+            }
         }
         using(var rename=new RenameDialog("Personal",1.5f)) {
             Assert(rename.FormBorderStyle==FormBorderStyle.None,"Rename still uses a stock title bar");

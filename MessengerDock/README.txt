@@ -43,10 +43,10 @@ that client. Closed tabs stay closed across restarts; use + to reopen one with
 its saved name and login. Closing a tab uses the client's normal close behavior.
 Right-click a Discord tab and choose Rename Discord tab to set its name.
 The tab and taskbar window title show Discord - <name>. Names are remembered.
-Click + next to the tabs to add an installed Discord PTB/Canary client when
-available, or choose another installed client's executable. Each client retains
-its own native login; sign in there if it has no existing session. Adding the
-same installation selects its existing tab. Added clients are remembered.
+Click + and choose New Discord account to add an isolated regular desktop
+client. Closed isolated accounts appear below it as Reopen actions. Legacy
+Discord/PTB/Canary installations are omitted from the menu; their account data
+is preserved. Closed Telegram and Passwords tabs can also be reopened here.
 
 Drag a tab left or right to rearrange it. The order is remembered across restarts,
 and keyboard shortcuts follow the new order. Drag toward the ends of the tab strip
@@ -106,7 +106,7 @@ Nothing is sent to an online service for these checks. Browser autofill, passkey
 sync, secure sharing, and online breach monitoring are not currently implemented.
 
 ISOLATED DISCORD ACCOUNTS
-Choose + > Add isolated Discord account to create another full regular desktop
+Choose + > New Discord account to create another full regular desktop
 Discord client. Each has a unique persistent data directory under
 %LOCALAPPDATA%\MessengerDock\DiscordAccounts\<account-id>\discord.
 Sign into each fresh account in Discord; existing logins are never copied.
@@ -121,3 +121,12 @@ Existing native Discord/PTB/Canary tabs remain available. Isolated accounts use
 the regular client and fresh settings; old installations can have different
 themes, zoom, or layouts. Global Discord shortcuts/overlays may still compete
 between desktop instances, and future Discord changes can affect these flags.
+
+POLISH AND RECOVERY CONTROLS
++ > Manage accounts now contains isolated account search, rename, ordering,
+pins, accent colors and startup mode. Title-bar App settings controls optional
+Windows startup and tray behavior. Both tray options default off.
+Connection failures offer Retry and Restart account instead of an empty page.
+Vault options configure inactivity locking and exported-backup reminders; the
+history icon opens searchable read-only versions and clears them on lock.
+See README.md for details.
