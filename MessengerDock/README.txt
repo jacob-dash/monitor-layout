@@ -130,3 +130,10 @@ Connection failures offer Retry and Restart account instead of an empty page.
 Vault options configure inactivity locking and exported-backup reminders; the
 history icon opens searchable read-only versions and clears them on lock.
 See README.md for details.
+
+MAIL TAB
+The Mail tab hosts Mailspring, a desktop email client that stays signed in.
+Run install-mail.ps1 once to install Mailspring and the matching dark theme
+from the mailspring-theme folder. Only the main inbox window is docked;
+compose pop-outs and account setup stay ordinary windows. If Mailspring is
+still showing account setup, finish it there and the tab picks up the inbox.

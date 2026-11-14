@@ -26,6 +26,7 @@
 !/MessengerDock/*.cs
 !/MessengerDock/*.ps1
 !/MessengerDock/README.txt
+!/MessengerDock/mailspring-theme/
 !/MessengerDock/*LICENSE.txt
 !/MessengerDock/*NOTICE.txt
 **/node_modules/
