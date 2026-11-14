@@ -170,6 +170,7 @@ namespace MessengerDock {
                     if(name=="eye-off")g.DrawLine(p,3,3,21,21);
                 }
                 else if(name=="refresh"){g.DrawArc(p,4,4,16,16,35,280);g.DrawLines(p,new[]{new Point(15,3),new Point(21,4),new Point(20,10)});}
+                else if(name=="history"){g.DrawArc(p,4,4,16,16,210,300);g.DrawLines(p,new[]{new Point(3,4),new Point(3,10),new Point(9,10)});g.DrawLines(p,new[]{new Point(12,7),new Point(12,12),new Point(16,14)});}
                 else if(name=="search"){g.DrawEllipse(p,4,3,12,12);g.DrawLine(p,14,14,21,21);}
                 else if(name=="shield"){using(var path=new System.Drawing.Drawing2D.GraphicsPath()){path.AddLines(new[]{new Point(12,2),new Point(21,6),new Point(20,14)});path.AddBezier(20,14,19,18,15,21,12,22);path.AddBezier(12,22,9,21,5,18,4,14);path.AddLine(4,14,3,6);path.CloseFigure();g.DrawPath(p,path);}g.DrawLines(p,new[]{new Point(8,12),new Point(11,15),new Point(16,9)});}
                 else if(name=="more"){using(var brush=new SolidBrush(color))for(int i=0;i<3;i++)g.FillEllipse(brush,4+i*7,10,3,3);}
@@ -185,7 +186,7 @@ namespace MessengerDock {
         bool hovered,pressed;
         readonly System.Windows.Forms.Timer animation=new System.Windows.Forms.Timer {Interval=15};
         public VaultButton() {
-            FlatStyle=FlatStyle.Flat;FlatAppearance.BorderSize=0;Cursor=Cursors.Hand;BackColor=Chrome.Color("#313338");
+            FlatStyle=FlatStyle.Flat;FlatAppearance.BorderSize=0;Cursor=Cursors.Hand;BackColor=Chrome.Color("#22211e");
             SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer,true);
             animation.Tick+=(s,e)=>{float target=hovered?1:0;hover+=(target-hover)*0.32f;if(Math.Abs(target-hover)<0.02f){hover=target;animation.Stop();}Invalidate();};
         }
@@ -201,19 +202,19 @@ namespace MessengerDock {
         protected override void OnPaint(PaintEventArgs e){
             var g=e.Graphics;g.Clear(BackColor);g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
             float k=DeviceDpi/96f;var rect=new RectangleF(1,1,Width-3,Height-3);
-            var ink=Enabled?(Danger?Chrome.Color("#f38ba0"):Primary?Color.White:ForeColor):Chrome.Color("#80848e");
+            var ink=Enabled?(Danger?Chrome.Color("#e06c6c"):Primary?Color.White:ForeColor):Chrome.Color("#8a847a");
             using(var shape=Chrome.Round(rect,6*k)){
                 if(Primary){
-                    Color fill=Chrome.Color(!Enabled?"#414458":pressed?"#3c45a5":"#5865f2");
-                    if(Enabled)fill=Blend(fill,Chrome.Color("#4752c4"),hover);
+                    Color fill=Chrome.Color(!Enabled?"#3a3834":pressed?"#493129":"#d97757");
+                    if(Enabled)fill=Blend(fill,Chrome.Color("#b96348"),hover);
                     using(var brush=new SolidBrush(fill))g.FillPath(brush,shape);
                 } else {
-                    Color target=Chrome.Color(Danger?"#493039":pressed?"#484a52":"#404249");
-                    Color baseline=Navigation&&Selected?Chrome.Color("#404249"):Secondary?Chrome.Color("#383a40"):BackColor;
+                    Color target=Chrome.Color(Danger?"#493039":pressed?"#4a4742":"#33312d");
+                    Color baseline=Navigation&&Selected?Chrome.Color("#33312d"):Secondary?Chrome.Color("#33312d"):BackColor;
                     using(var brush=new SolidBrush(Blend(baseline,target,pressed?1:hover)))g.FillPath(brush,shape);
-                    if(Outlined)using(var pen=new Pen(Chrome.Color("#404249")))g.DrawPath(pen,shape);
+                    if(Outlined)using(var pen=new Pen(Chrome.Color("#33312d")))g.DrawPath(pen,shape);
                 }
-                if(Focused&&ShowFocusCues)using(var pen=new Pen(Chrome.Color("#727be5"),1f))g.DrawPath(pen,shape);
+                if(Focused&&ShowFocusCues)using(var pen=new Pen(Chrome.Color("#d97757"),1f))g.DrawPath(pen,shape);
             }
             int icon=(int)(18*k),gap=(int)(8*k),textWidth=String.IsNullOrEmpty(Text)?0:TextRenderer.MeasureText(g,Text,Font,Size.Empty,TextFormatFlags.NoPadding).Width;
             textWidth=Math.Min(textWidth,Math.Max(1,Width-(int)(20*k)-(String.IsNullOrEmpty(Icon)?0:icon+gap)));
@@ -221,9 +222,9 @@ namespace MessengerDock {
             if(Navigation){
                 int badgeWidth=String.IsNullOrEmpty(Badge)?0:Math.Max((int)(24*k),TextRenderer.MeasureText(g,Badge,Font).Width+(int)(8*k));
                 int textX=x+(String.IsNullOrEmpty(Icon)?0:icon+gap);
-                if(!String.IsNullOrEmpty(Icon))VaultGlyph.Draw(g,Icon,new Rectangle(x,(Height-icon)/2,icon,icon),Selected?Chrome.Color("#f2f3f5"):Chrome.Color("#b5bac1"));
-                TextRenderer.DrawText(g,Text,Font,new Rectangle(textX,0,Math.Max(1,Width-textX-badgeWidth-(int)(14*k)),Height),Selected?Chrome.Color("#f2f3f5"):Chrome.Color("#b5bac1"),TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding|TextFormatFlags.EndEllipsis|TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix);
-                if(badgeWidth>0)TextRenderer.DrawText(g,Badge,Font,new Rectangle(Width-badgeWidth-(int)(12*k),0,badgeWidth,Height),Chrome.Color("#b5bac1"),TextFormatFlags.Right|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix);
+                if(!String.IsNullOrEmpty(Icon))VaultGlyph.Draw(g,Icon,new Rectangle(x,(Height-icon)/2,icon,icon),Selected?Chrome.Color("#ece8e1"):Chrome.Color("#b8b2a8"));
+                TextRenderer.DrawText(g,Text,Font,new Rectangle(textX,0,Math.Max(1,Width-textX-badgeWidth-(int)(14*k)),Height),Selected?Chrome.Color("#ece8e1"):Chrome.Color("#b8b2a8"),TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding|TextFormatFlags.EndEllipsis|TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix);
+                if(badgeWidth>0)TextRenderer.DrawText(g,Badge,Font,new Rectangle(Width-badgeWidth-(int)(12*k),0,badgeWidth,Height),Chrome.Color("#b8b2a8"),TextFormatFlags.Right|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix);
                 return;
             }
             if(!String.IsNullOrEmpty(Icon)){VaultGlyph.Draw(g,Icon,new Rectangle(x,(Height-icon)/2,icon,icon),ink);x+=icon+gap;}
@@ -231,13 +232,13 @@ namespace MessengerDock {
         }
     }
     public sealed class VaultCard : Panel {
-        public Color Fill=Chrome.Color("#232428"), Stroke=Chrome.Color("#303136");
+        public Color Fill=Chrome.Color("#22211e"), Stroke=Chrome.Color("#2a2926");
         public bool FocusRing,Hovered;
         public VaultCard(){DoubleBuffered=true;BackColor=Color.Transparent;}
         protected override void OnPaint(PaintEventArgs e){
             base.OnPaint(e);e.Graphics.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
             using(var shape=Chrome.Round(new RectangleF(1,1,Width-3,Height-3),9*DeviceDpi/96f))
-            using(var brush=new SolidBrush(Fill))using(var pen=new Pen(FocusRing&&ContainsFocus?Chrome.Color("#6670c2"):Hovered?Chrome.Color("#42444c"):Stroke,1f)){
+            using(var brush=new SolidBrush(Fill))using(var pen=new Pen(FocusRing&&ContainsFocus?Chrome.Color("#b96348"):Hovered?Chrome.Color("#3a3834"):Stroke,1f)){
                 e.Graphics.FillPath(brush,shape);e.Graphics.DrawPath(pen,shape);
             }
         }
@@ -252,9 +253,9 @@ namespace MessengerDock {
         protected override void OnLostFocus(EventArgs e){Invalidate();base.OnLostFocus(e);}
         protected override void OnPaint(PaintEventArgs e){
             e.Graphics.Clear(BackColor);e.Graphics.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            if(hovered||Focused)using(var shape=Chrome.Round(new RectangleF(1,1,Width-3,Height-3),8*DeviceDpi/96f))using(var brush=new SolidBrush(Chrome.Color("#404249")))e.Graphics.FillPath(brush,shape);
+            if(hovered||Focused)using(var shape=Chrome.Round(new RectangleF(1,1,Width-3,Height-3),8*DeviceDpi/96f))using(var brush=new SolidBrush(Chrome.Color("#33312d")))e.Graphics.FillPath(brush,shape);
             int size=(int)(18*DeviceDpi/96f);VaultGlyph.Draw(e.Graphics,Checked?"eye-off":"eye",new Rectangle((Width-size)/2,(Height-size)/2,size,size),ForeColor);
-            if(Focused&&ShowFocusCues)using(var shape=Chrome.Round(new RectangleF(2,2,Width-5,Height-5),6*DeviceDpi/96f))using(var pen=new Pen(Chrome.Color("#727be5")))e.Graphics.DrawPath(pen,shape);
+            if(Focused&&ShowFocusCues)using(var shape=Chrome.Round(new RectangleF(2,2,Width-5,Height-5),6*DeviceDpi/96f))using(var pen=new Pen(Chrome.Color("#d97757")))e.Graphics.DrawPath(pen,shape);
         }
     }
     public sealed class VaultAvatar : Control {
@@ -262,18 +263,18 @@ namespace MessengerDock {
         public VaultAvatar(){SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer,true);}
         protected override void OnTextChanged(EventArgs e){Invalidate();base.OnTextChanged(e);}
         protected override void OnPaint(PaintEventArgs e){
-            var g=e.Graphics;g.Clear(BackColor);g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;if(!Brand){VaultGlyph.Draw(g,"key",new Rectangle(1,1,Width-2,Height-2),Chrome.Color("#b5bac1"));return;}Color tint=Chrome.Color("#b1b7ff");
+            var g=e.Graphics;g.Clear(BackColor);g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;if(!Brand){VaultGlyph.Draw(g,"key",new Rectangle(1,1,Width-2,Height-2),Chrome.Color("#b8b2a8"));return;}Color tint=Chrome.Color("#e58b6d");
             using(var shape=Chrome.Round(new RectangleF(1,1,Width-3,Height-3),12*DeviceDpi/96f))using(var brush=new SolidBrush(Color.FromArgb(255, tint.R/7+31,tint.G/7+32,tint.B/7+35)))g.FillPath(brush,shape);
             VaultGlyph.Draw(g,"shield",new Rectangle(Width/4,Height/4,Width/2,Height/2),tint);
         }
     }
-    public sealed class VaultControl : UserControl {
+    public sealed partial class VaultControl : UserControl {
         [System.Runtime.InteropServices.DllImport("user32.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode,EntryPoint="SendMessageW")]
         static extern IntPtr SetCue(IntPtr handle,int message,IntPtr value,string text);
         [System.Runtime.InteropServices.DllImport("uxtheme.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
         static extern int SetWindowTheme(IntPtr handle,string app,string ids);
         readonly VaultStore store;
-        readonly Color sidebar=Chrome.Color("#2b2d31"),surface=Chrome.Color("#313338"),card=Chrome.Color("#232428"),muted=Chrome.Color("#b5bac1"),text=Chrome.Color("#f2f3f5");
+        readonly Color sidebar=Chrome.Color("#22211e"),surface=Chrome.Color("#22211e"),card=Chrome.Color("#22211e"),muted=Chrome.Color("#b8b2a8"),text=Chrome.Color("#ece8e1");
         readonly Panel gate=new Panel(),workspace=new Panel();
         readonly TextBox master=new TextBox(),confirmation=new TextBox(),search=new TextBox();
         readonly Label gateTitle=new Label(),gateMessage=new Label(),gateError=new Label(),notice=new Label(),detailTitle=new Label();
@@ -301,12 +302,13 @@ namespace MessengerDock {
         byte[] clipboardFingerprint;
         readonly Microsoft.Win32.SessionSwitchEventHandler sessionHandler;
         int S(float value) { return (int)Math.Round(value*DeviceDpi/96f); }
-        public VaultControl(string path=null) {
+        public VaultControl(string path=null,VaultOptions options=null,Action settingsChanged=null) {
+            vaultOptions=options??new VaultOptions();vaultSettingsChanged=settingsChanged;
             store=new VaultStore(path ?? Storage.FilePath("Passwords.kdbx"));
             AutoScaleMode=AutoScaleMode.None; Dock=DockStyle.Fill; Size=new Size(900,700); workspace.Size=Size; gate.Size=Size; BackColor=surface; ForeColor=text; Font=Face(10); DoubleBuffered=true;
             BuildGate(); BuildWorkspace(); Controls.Add(workspace); Controls.Add(gate);
-            HookActivity(this); RenderGate();
-            securityTimer.Tick+=(s,e)=>{ ClearExpiredClipboard(); if(store.IsOpen && DateTime.UtcNow-lastActivity>TimeSpan.FromMinutes(5)) LockVault(); };
+            ConfigureVaultMenu();RefreshVaultStatus();HookActivity(this); RenderGate();
+            securityTimer.Tick+=(s,e)=>{ ClearExpiredClipboard(); if(store.IsOpen && DateTime.UtcNow-lastActivity>TimeSpan.FromMinutes(EffectiveAutoLockMinutes(vaultOptions))) LockVault(); };
             securityTimer.Start();
             sessionHandler=(sender,e)=>{ if(e.Reason==Microsoft.Win32.SessionSwitchReason.SessionLock && IsHandleCreated && !IsDisposed) BeginInvoke((Action)LockVault); };
             Microsoft.Win32.SystemEvents.SessionSwitch+=sessionHandler;
@@ -319,7 +321,7 @@ namespace MessengerDock {
         Font Face(float points,bool bold=false) {return new Font(points>=18?(bold?"Segoe UI Variable Display Semib":"Segoe UI Variable Display"):(bold?"Segoe UI Variable Text Semibold":"Segoe UI Variable Text"),S(points*4f/3f),FontStyle.Regular,GraphicsUnit.Pixel);}
         Label Label(string value,int size=10,bool bold=false) { return new Label {Text=value,AutoSize=true,ForeColor=bold?text:muted,Font=Face(size,bold),Margin=new Padding(0,S(5),0,S(7))}; }
         Control Input(TextBox input,bool secret=false,bool multiline=false,Action copy=null,string caption=null) {
-            Color fieldSurface=input==master||input==confirmation?surface:caption==null?card:Chrome.Color("#2b2d31");
+            Color fieldSurface=input==master||input==confirmation?surface:caption==null?card:Chrome.Color("#22211e");
             input.BorderStyle=BorderStyle.None;input.BackColor=fieldSurface;input.ForeColor=text;input.Font=Face(10.5f);
             input.AccessibleName=input==master?"Master password":input==confirmation?"Confirm master password":input==password?"Password":input==notes?"Notes":input.AccessibleName;
             input.UseSystemPasswordChar=secret;input.Multiline=multiline;input.Margin=Padding.Empty;
@@ -348,7 +350,7 @@ namespace MessengerDock {
             button.Click+=(sender,e)=>{Touch();action();};return button;
         }
         void Error(Exception error) {
-            notice.ForeColor=Chrome.Color("#f1a5ac"); notice.Text=error is IOException || error is ArgumentException?error.Message:"That action could not be completed. Your saved vault has been kept. Lock and unlock to try again.";
+            notice.ForeColor=Chrome.Color("#e06c6c"); notice.Text=error is IOException || error is ArgumentException?error.Message:"That action could not be completed. Your saved vault has been kept. Lock and unlock to try again.";
         }
         void BuildGate() {
             gate.Dock=DockStyle.Fill;gate.BackColor=surface;gate.AutoScroll=true;
@@ -364,8 +366,8 @@ namespace MessengerDock {
             confirmation.Tag=Label("Confirm master password",10,true);form.Controls.Add((Label)confirmation.Tag);form.Controls.Add(Input(confirmation,true));
             gateAction.Text="Unlock vault";gateAction.Icon="arrow";gateAction.Primary=true;gateAction.ForeColor=text;gateAction.BackColor=card;gateAction.Font=Face(10,true);gateAction.Dock=DockStyle.Fill;gateAction.Height=S(46);gateAction.Margin=new Padding(0,S(6),0,S(8));gateAction.Click+=(sender,e)=>UnlockOrCreate();form.Controls.Add(gateAction);
             gateCancel=Button("Cancel",()=>{changingMaster=false;master.Clear();confirmation.Clear();gate.Visible=false;workspace.Visible=true;workspace.BringToFront();FocusVault();},false,110);gateCancel.BackColor=card;gateCancel.Dock=DockStyle.Fill;form.Controls.Add(gateCancel);
-            gateError.AutoSize=true;gateError.MaximumSize=new Size(S(390),0);gateError.ForeColor=Chrome.Color("#f1a5ac");gateError.Margin=new Padding(0,S(8),0,0);gateError.Visible=false;gateError.TextChanged+=(sender,e)=>gateError.Visible=gateError.Text.Length>0;form.Controls.Add(gateError);
-            var foot=Label("Encrypted on this device\nAuto-locks after 5 minutes of inactivity.",9);foot.MaximumSize=new Size(S(390),0);foot.Margin=new Padding(0,S(16),0,0);form.Controls.Add(foot);
+            gateError.AutoSize=true;gateError.MaximumSize=new Size(S(390),0);gateError.ForeColor=Chrome.Color("#e06c6c");gateError.Margin=new Padding(0,S(8),0,0);gateError.Visible=false;gateError.TextChanged+=(sender,e)=>gateError.Visible=gateError.Text.Length>0;form.Controls.Add(gateError);
+            var foot=Label("Encrypted on this device",9);gateFoot=foot;foot.MaximumSize=new Size(S(390),0);foot.Margin=new Padding(0,S(16),0,0);form.Controls.Add(foot);
             box.Controls.Add(form);gate.Controls.Add(box);
             bool arranging=false;
             Action layout=()=>{if(arranging)return;arranging=true;try {
@@ -400,7 +402,7 @@ namespace MessengerDock {
                 else if(creating) store.Create(master.Text); else store.Open(master.Text);
                 changingMaster=false; master.Clear();confirmation.Clear();gateError.Text="";
                 gate.Visible=false;workspace.Visible=true;workspace.BringToFront();Touch();
-                loading=true;search.Clear();loading=false; RefreshEntries(null); SetNotice("Unlocked  ·  Locks after 5 minutes of inactivity");
+                loading=true;search.Clear();loading=false; RefreshEntries(null);RefreshVaultStatus(); SetNotice("Unlocked  ·  Locks after 5 minutes of inactivity");
             } catch(Exception error) {
                 gateError.Text=creating||changingMaster?(error is IOException?error.Message:"Could not save the vault. Check the folder and try again."):"Could not unlock. Check your master password and that this is a valid vault.";
                 master.Clear();confirmation.Clear();
@@ -412,7 +414,7 @@ namespace MessengerDock {
             var settings=Button("",()=>{},false,32,"more");settings.BackColor=sidebar;settings.AccessibleName="Vault options";tips.SetToolTip(settings,"Vault options");settings.Click+=(sender,e)=>vaultMenu.Show(settings,Point.Empty,ToolStripDropDownDirection.AboveRight);
             var lockButton=Button("",LockVault,false,32,"lock");lockButton.BackColor=sidebar;lockButton.AccessibleName="Lock vault";tips.SetToolTip(lockButton,"Lock your vault");
             notice.Dock=DockStyle.Bottom;notice.Height=S(30);notice.Padding=new Padding(S(22),S(6),S(12),0);notice.ForeColor=muted;notice.Font=Face(8.5f);notice.AutoEllipsis=true;workspace.Controls.Add(notice);
-            var split=new SplitContainer {Name="VaultSplit",Size=new Size(S(850),S(500)),Dock=DockStyle.Fill,BackColor=Chrome.Color("#1e1f22"),SplitterWidth=S(1),FixedPanel=FixedPanel.Panel1,Panel1MinSize=S(190),Panel2MinSize=S(280)};
+            var split=new SplitContainer {Name="VaultSplit",Size=new Size(S(850),S(500)),Dock=DockStyle.Fill,BackColor=Chrome.Color("#1b1a18"),SplitterWidth=S(1),FixedPanel=FixedPanel.Panel1,Panel1MinSize=S(190),Panel2MinSize=S(280)};
             split.SplitterDistance=S(242);workspace.Controls.Add(split);split.BringToFront();
             var left=split.Panel1;left.BackColor=sidebar;left.Padding=new Padding(S(12),S(18),S(12),0);
             var searchBox=new Panel {Dock=DockStyle.Top,Height=S(250),BackColor=sidebar};
@@ -427,7 +429,7 @@ namespace MessengerDock {
             tagMenu=new ModernMenu();sortMenu=new ModernMenu();
             var vaultFooter=new Panel {Name="VaultFooter",Dock=DockStyle.Bottom,Height=S(60),BackColor=sidebar};
             var vaultTitle=Label("Passwords",10,true);vaultTitle.AutoSize=false;vaultTitle.AutoEllipsis=true;vaultFooter.Controls.Add(vaultTitle);
-            var local=Label("Encrypted on this device",8);local.AutoSize=false;local.AutoEllipsis=true;tips.SetToolTip(local,"Encrypted on this device");vaultFooter.Controls.Add(local);
+            var local=Label("Encrypted on this device",8);localStatus=local;local.AutoSize=false;local.AutoEllipsis=true;tips.SetToolTip(local,"Encrypted on this device");vaultFooter.Controls.Add(local);
             settings.Height=S(32);lockButton.Height=S(32);vaultFooter.Controls.Add(settings);vaultFooter.Controls.Add(lockButton);
             Action vaultFooterLayout=()=>{int actionsLeft=vaultFooter.Width-S(68);vaultTitle.SetBounds(S(8),S(12),Math.Max(1,actionsLeft-S(12)),S(20));local.SetBounds(S(8),S(32),Math.Max(1,actionsLeft-S(12)),S(18));settings.Location=new Point(actionsLeft,S(15));lockButton.Location=new Point(actionsLeft+S(36),S(15));};
             vaultFooter.Resize+=(sender,e)=>vaultFooterLayout();vaultFooterLayout();
@@ -453,7 +455,8 @@ namespace MessengerDock {
             identity.Resize+=(sender,e)=>identityLayout();
             AddField(fields,"Username or email",username);
             fields.Controls.Add(Input(password,true,false,()=>Copy(password.Text),"Password"));
-            var generate=Button("Generate a new password",()=>password.Text=VaultStore.Generate(24),false,216,"refresh");generate.ForeColor=Chrome.Color("#a9b1ff");generate.Height=S(30);generate.Margin=new Padding(0,-S(2),0,S(8));fields.Controls.Add(generate);
+            strength.Dock=DockStyle.Fill;strength.Height=S(32);strength.Margin=new Padding(0,0,0,S(6));strength.BackColor=surface;strength.Font=Face(9);fields.Controls.Add(strength);password.TextChanged+=(s,e)=>UpdateStrength();
+            var generate=Button("Generate a new password",()=>password.Text=VaultStore.Generate(24),false,216,"refresh");generate.ForeColor=Chrome.Color("#e58b6d");generate.Height=S(30);generate.Margin=new Padding(0,-S(2),0,S(8));fields.Controls.Add(generate);
             healthDetail.Dock=DockStyle.Fill;healthDetail.Height=S(44);healthDetail.Font=Face(9);healthDetail.ForeColor=muted;healthDetail.AutoEllipsis=true;healthDetail.Padding=new Padding(S(2),S(4),0,0);healthDetail.Text="Local checks only";fields.Controls.Add(healthDetail);
             tags.AccessibleName="Tags";fields.Controls.Add(Input(tags,false,false,null,"Tags  /  separate with commas"));tips.SetToolTip(tags,"Use tags such as Personal, Work, or Gaming. Search and filter by tag.");
             var notesFrame=Input(notes,false,true,null,"Notes");fields.Controls.Add(notesFrame);
@@ -463,9 +466,10 @@ namespace MessengerDock {
             save.Text="Save changes";save.Icon="check";save.Primary=true;save.BackColor=surface;save.Font=Face(9.5f,true);save.Size=new Size(S(136),S(38));save.ForeColor=text;save.Click+=(sender,e)=>SaveEntry();buttons.Controls.Add(save);
             var discard=Button("Discard",()=>LoadEntry(editing),false,76);discard.ForeColor=text;discard.Secondary=true;buttons.Controls.Add(discard);
             remove.Text="";remove.Icon="trash";remove.Danger=true;remove.AccessibleName="Delete login";tips.SetToolTip(remove,"Delete login");remove.BackColor=surface;remove.Font=Face(9.5f,true);remove.ForeColor=text;remove.Size=new Size(S(36),S(38));remove.Click+=(sender,e)=>DeleteEntry();buttons.Controls.Add(remove);
+            historyButton=Button("",ShowHistory,false,32,"history");historyButton.AccessibleName="View login history";tips.SetToolTip(historyButton,"View encrypted login history");buttons.Controls.Add(historyButton);
             var footer=new Panel {Dock=DockStyle.Bottom,BackColor=surface,Height=S(70),Padding=new Padding(S(24),S(14),S(24),S(12))};footer.Controls.Add(buttons);split.Panel2.Controls.Add(footer);
-            Action footerLayout=()=>{save.Location=new Point(buttons.Width-save.Width,0);discard.Location=new Point(save.Left-S(84),S(1));remove.Location=Point.Empty;};buttons.Resize+=(sender,e)=>footerLayout();footerLayout();
-            footer.Paint+=(sender,e)=>{using(var pen=new Pen(Chrome.Color("#1e1f22")))e.Graphics.DrawLine(pen,0,0,footer.Width,0);};
+            Action footerLayout=()=>{save.Location=new Point(buttons.Width-save.Width,0);discard.Location=new Point(save.Left-S(84),S(1));remove.Location=Point.Empty;historyButton.Location=new Point(S(44),S(1));};buttons.Resize+=(sender,e)=>footerLayout();footerLayout();
+            footer.Paint+=(sender,e)=>{using(var pen=new Pen(Chrome.Color("#1b1a18")))e.Graphics.DrawLine(pen,0,0,footer.Width,0);};
             editor.Controls.Add(fields);
             search.TextChanged+=(sender,e)=>{if(!loading && store.IsOpen)RefreshEntries(editing);};
             list.SelectionChanged+=(sender,e)=>{if(loading||list.SelectedRows.Count==0)return;var entry=list.SelectedRows[0].Tag as PwEntry;if(entry==editing)return;if(!DiscardChanges()){RefreshEntries(editing);return;}LoadEntry(entry);};
@@ -477,12 +481,12 @@ namespace MessengerDock {
             var bounds=e.CellBounds;bool selected=list.Rows[e.RowIndex].Selected;
             string name=entry.Strings.ReadSafe(PwDefs.TitleField),user=entry.Strings.ReadSafe(PwDefs.UserNameField);
             using(var shape=Chrome.Round(new RectangleF(bounds.X+1,bounds.Y+S(3),bounds.Width-3,bounds.Height-S(6)),S(10)))
-            using(var brush=new SolidBrush(selected?Chrome.Color("#3d3f58"):hoveredRow==e.RowIndex?Chrome.Color("#35373c"):sidebar)){
+            using(var brush=new SolidBrush(selected?Chrome.Color("#493129"):hoveredRow==e.RowIndex?Chrome.Color("#2a2926"):sidebar)){
                 g.FillPath(brush,shape);
             }
             var icon=new Rectangle(bounds.X+S(12),bounds.Y+S(24),S(18),S(18));VaultGlyph.Draw(g,"key",icon,muted);
             int x=icon.Right+S(10),width=Math.Max(1,bounds.Right-x-S(24));
-            if(VaultStore.IsFavorite(entry))VaultGlyph.Draw(g,"star-filled",new Rectangle(bounds.Right-S(22),bounds.Y+S(25),S(13),S(13)),Chrome.Color("#e0b985"));
+            if(VaultStore.IsFavorite(entry))VaultGlyph.Draw(g,"star-filled",new Rectangle(bounds.Right-S(22),bounds.Y+S(25),S(13),S(13)),Chrome.Color("#d9a657"));
             using(var font=Face(10,true))TextRenderer.DrawText(g,name,font,new Rectangle(x,bounds.Y+S(13),width,S(24)),text,TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine);
             using(var font=Face(9))TextRenderer.DrawText(g,String.IsNullOrEmpty(user)?"No username":user,font,new Rectangle(x,bounds.Y+S(37),width,S(21)),muted,TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine);
         }
@@ -505,7 +509,7 @@ namespace MessengerDock {
         void ToggleFavorite() {
             pendingFavorite=!pendingFavorite;UpdateFavorite();dirty=true;save.Enabled=true;SetNotice("Unsaved changes");
         }
-        void UpdateFavorite() {favoriteButton.ForeColor=pendingFavorite?Chrome.Color("#e0b985"):muted;favoriteButton.Icon=pendingFavorite?"star-filled":"star";favoriteButton.AccessibleName=pendingFavorite?"Remove from favorites":"Add to favorites";tips.SetToolTip(favoriteButton,favoriteButton.AccessibleName);favoriteButton.Invalidate();}
+        void UpdateFavorite() {favoriteButton.ForeColor=pendingFavorite?Chrome.Color("#d9a657"):muted;favoriteButton.Icon=pendingFavorite?"star-filled":"star";favoriteButton.AccessibleName=pendingFavorite?"Remove from favorites":"Add to favorites";tips.SetToolTip(favoriteButton,favoriteButton.AccessibleName);favoriteButton.Invalidate();}
         void RefreshEntries(PwEntry select) {
             loading=true;list.Rows.Clear();hoveredRow=-1;string query=search.Text.Trim();var entries=store.Entries.ToList();if(healthDirty||health.Count!=entries.Count){health=VaultHealth.Analyze(entries);healthDirty=false;}
             allFilter.Selected=activeFilter=="all";favoritesFilter.Selected=activeFilter=="favorites";healthFilter.Selected=activeFilter=="health";allFilter.Badge=entries.Count.ToString();
@@ -529,12 +533,12 @@ namespace MessengerDock {
             loading=true;editing=entry;reveal.Checked=false;
             foreach(var pair in new[]{Tuple.Create(title,PwDefs.TitleField),Tuple.Create(username,PwDefs.UserNameField),Tuple.Create(password,PwDefs.PasswordField),Tuple.Create(url,PwDefs.UrlField),Tuple.Create(notes,PwDefs.NotesField)}) pair.Item1.Text=entry==null?"":entry.Strings.ReadSafe(pair.Item2);
             tags.Text=String.Join(", ",VaultStore.Tags(entry));pendingFavorite=VaultStore.IsFavorite(entry);UpdateFavorite();
-            VaultIssue issue;healthDetail.Text=entry==null?"Local checks run after saving":(health.TryGetValue(entry,out issue)?VaultHealth.Describe(issue):"Local checks only")+"\nLocal review only; no breach monitoring.";healthDetail.ForeColor=entry!=null&&health.ContainsKey(entry)&&health[entry]!=VaultIssue.None?Chrome.Color("#e0b985"):muted;
+            VaultIssue issue;healthDetail.Text=entry==null?"Local checks run after saving":(health.TryGetValue(entry,out issue)?VaultHealth.Describe(issue):"Local checks only")+"\nLocal review only; no breach monitoring.";healthDetail.ForeColor=entry!=null&&health.ContainsKey(entry)&&health[entry]!=VaultIssue.None?Chrome.Color("#d9a657"):muted;
             bool emptyHealth=entry==null&&activeFilter=="health";
             var fields=editor.Controls.OfType<TableLayoutPanel>().FirstOrDefault();if(fields!=null)foreach(Control control in fields.Controls)control.Visible=!emptyHealth||control==fields.Controls[0]||control==healthDetail;
             favoriteButton.Visible=!emptyHealth;detailSubtitle.Text=emptyHealth?"Local password review":"Login  /  Personal vault";
             if(emptyHealth)healthDetail.Text="No local issues found.\nLocal checks only; breach monitoring is not included.";
-            detailTitle.Text=emptyHealth?"Password health":entry==null?"New login":entry.Strings.ReadSafe(PwDefs.TitleField);entryAvatar.Text=entry==null?"":detailTitle.Text;dirty=false;save.Enabled=false;remove.Enabled=entry!=null;loading=false;
+            detailTitle.Text=emptyHealth?"Password health":entry==null?"New login":entry.Strings.ReadSafe(PwDefs.TitleField);entryAvatar.Text=entry==null?"":detailTitle.Text;dirty=false;save.Enabled=false;remove.Enabled=entry!=null;historyButton.Enabled=entry!=null;loading=false;UpdateStrength();RefreshVaultStatus();
         }
         void SaveEntry() {
             try {editing=store.SaveEntry(editing,title.Text,username.Text,password.Text,url.Text,notes.Text,pendingFavorite,tags.Text);healthDirty=true;dirty=false;RefreshEntries(editing);SetNotice("Saved to your encrypted vault");}
@@ -547,7 +551,7 @@ namespace MessengerDock {
         void Backup() {
             using(var picker=new SaveFileDialog {Title="Save encrypted vault backup",Filter="Encrypted KeePass vault (*.kdbx)|*.kdbx",FileName="Passwords-backup-"+DateTime.Now.ToString("yyyy-MM-dd")+".kdbx",OverwritePrompt=true}) {
                 if(picker.ShowDialog(FindForm())!=DialogResult.OK)return;
-                try{store.Backup(picker.FileName);SetNotice("Encrypted backup saved. Keep its master password safe.");}catch(Exception error){Error(error);}
+                try{store.Backup(picker.FileName);vaultOptions.LastBackupUtcTicks=DateTime.UtcNow.Ticks;SaveVaultOptions();SetNotice("Encrypted backup saved. Keep its master password safe.");}catch(Exception error){Error(error);}
             }
         }
         void ChangeMaster() {if(!DiscardChanges())return;LoadEntry(editing);changingMaster=true;RenderGate();master.Focus();}
@@ -573,6 +577,7 @@ namespace MessengerDock {
         }
         public void LockVault() {
             if(IsDisposed)return;
+            if(historyDialog!=null)historyDialog.Close();strength.Clear();
             ClearCopiedClipboard();store.Lock();editing=null;dirty=false;changingMaster=false;
             loading=true;list.Rows.Clear();hoveredRow=-1;search.Clear();activeFilter="all";activeTag="";health.Clear();healthDirty=true;pendingFavorite=false;UpdateFavorite();healthDetail.Text="";detailTitle.Text="New login";entryAvatar.Text="";entryCount.Text="All logins";foreach(var field in new[]{title,username,password,url,notes,tags})field.Clear();reveal.Checked=false;loading=false;RenderGate();
         }

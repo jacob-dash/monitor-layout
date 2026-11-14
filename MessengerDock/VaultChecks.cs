@@ -132,7 +132,17 @@ static class VaultChecks {
                 }
                 var search=(TextBox)Field(control,"search");search.Text="Synthetic";Assert(!(bool)Field(control,"dirty"),"Searching dirtied a saved login");
                 ((CheckBox)Field(control,"reveal")).Checked=true;Assert(!pass.UseSystemPasswordChar,"Show password does not reveal it");
+                var history=(Form)typeof(VaultControl).GetMethod("CreateHistoryDialog",BindingFlags.Instance|BindingFlags.NonPublic).Invoke(control,null);
+                Func<Control,IEnumerable<Control>> descendants=null;descendants=root=>root.Controls.Cast<Control>().SelectMany(c=>new[]{c}.Concat(descendants(c)));
+                Action<Control> materializeHistory=null;materializeHistory=root=>{var handle=root.Handle;foreach(Control child in root.Controls)materializeHistory(child);root.PerformLayout();};materializeHistory(history);
+                var historySearch=descendants(history).OfType<TextBox>().Single(t=>t.AccessibleName=="Search login history");
+                var historyPassword=descendants(history).OfType<TextBox>().Single(t=>t.AccessibleName=="Historical password");
+                var historyList=descendants(history).OfType<ListBox>().Single();
+                Assert(historyList.Items.Count>0 && historyPassword.UseSystemPasswordChar,"Encrypted history is missing or reveals passwords by default");
+                historySearch.Text="no-such-synthetic-version-397";Assert(historyList.Items.Count==0 && historyPassword.Text=="","History search leaves unrelated historical passwords visible");historySearch.Clear();
+                if(!String.IsNullOrEmpty(preview))using(var bitmap=new Bitmap(history.Width,history.Height)){history.DrawToBitmap(bitmap,history.ClientRectangle);bitmap.Save(System.IO.Path.Combine(preview,"vault-history.png"));}
                 Call(control,"LockVault");Assert(!store.IsOpen && title.Text=="" && pass.Text=="" && tags.Text=="" && ((Label)Field(control,"healthDetail")).Text=="","Lock left sensitive fields populated");
+                Assert(history.IsDisposed && historyPassword.Text=="","Lock left history or a historical password open");
                 Assert(pass.UseSystemPasswordChar,"Password is visible by default");
                 Assert(((Label)Field(control,"detailTitle")).Text=="New login" && ((VaultAvatar)Field(control,"entryAvatar")).Text=="","Lock left the account identity in detail chrome");
                 Assert(!((TextBox)Field(control,"confirmation")).Parent.Visible,"Unlock screen shows an unused confirmation field");
@@ -141,7 +151,7 @@ static class VaultChecks {
                 ((TextBox)Field(control,"master")).Text="wrong password";Call(control,"UnlockOrCreate");Assert(!store.IsOpen,"Unlock button accepted wrong password");
                 ((TextBox)Field(control,"master")).Text=master;Call(control,"UnlockOrCreate");Assert(store.IsOpen && store.Entries.Count()==1 && VaultStore.IsFavorite(store.Entries.First()) && VaultStore.Tags(store.Entries.First()).Contains("Gaming"),"Unlock lost login organization metadata");
             }
-            using(var dock=new DockForm(new Preferences {PasswordsEnabled=true,DiscordProfiles=new List<DiscordProfile>{new DiscordProfile {Name="Test",Executable="Missing.exe"}}},System.IO.Path.Combine(directory,"dock.kdbx"))) {
+            using(var dock=new DockForm(new Preferences {PasswordsEnabled=true,MailEnabled=false,DiscordProfiles=new List<DiscordProfile>{new DiscordProfile {Name="Test",Executable="Missing.exe"}}},System.IO.Path.Combine(directory,"dock.kdbx"))) {
                 var header=(Form)Field(dock,"header");
                 try {
                     var tabs=(List<TabButton>)Field(dock,"tabs");var profiles=(List<DiscordProfile>)Field(dock,"profiles");int index=profiles.FindIndex(p=>p!=null && p.PasswordManager);
