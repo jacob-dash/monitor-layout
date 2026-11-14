@@ -72,6 +72,54 @@
         "34": 4294967294
       },
       "trim_border": 0
+    },
+    {
+      "exe": "C:\\Users\\root\\OneDrive\\Documents\\ChatGPT\\Pepsi\\MessengerDock\\MessengerDock.exe",
+      "window_class": "WindowsForms10.Window.8.app.0.c4edf4_r6_ad1",
+      "title": "Messenger Dock",
+      "title_suffix": " - Messenger Dock",
+      "monitor": [
+        3840,
+        0,
+        7680,
+        2160
+      ],
+      "bounds": [
+        3840,
+        0,
+        5760,
+        2088
+      ],
+      "maximized": false,
+      "clip": false,
+      "restore_minimized": false
+    },
+    {
+      "exe": "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+      "window_class": "Chrome_WidgetWin_1",
+      "title": "Stream Wall",
+      "title_suffix": "Stream Wall",
+      "monitor": [
+        3840,
+        0,
+        7680,
+        2160
+      ],
+      "bounds": [
+        5760,
+        0,
+        7680,
+        2088
+      ],
+      "maximized": false,
+      "trim_top": 45,
+      "restore_minimized": false,
+      "hide_taskbar_button": true,
+      "appearance": {
+        "33": 1,
+        "34": 4294967294
+      }
     }
-  ]
+  ],
+  "restore_minimized": true
 }

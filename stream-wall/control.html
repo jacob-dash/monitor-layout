@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#1b1a18">
+<title>Stream Wall Control</title>
+<link rel="stylesheet" href="/control.css">
+</head>
+<body>
+<header class="bar">
+  <div class="brand">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="8" height="5" rx="1"/><rect x="13" y="3" width="8" height="5" rx="1"/><rect x="3" y="10" width="8" height="5" rx="1"/><rect x="13" y="10" width="8" height="5" rx="1"/><rect x="3" y="17" width="8" height="4" rx="1"/><rect x="13" y="17" width="8" height="4" rx="1"/></svg>
+    <h1>Stream Wall</h1>
+  </div>
+  <div class="pills" id="pills"></div>
+  <div class="seg" role="group" aria-label="Layout">
+    <button id="grid" type="button" title="Eight equal tiles">Grid of 8</button>
+    <button id="focus" type="button" title="Slot 1 large, slots 2 to 5 below">Focus + 4</button>
+  </div>
+  <button id="mute" type="button" class="ghost" title="Silence every slot">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.500h3.500L12 5.500v13l-4.500-4H4z"/><path d="M16 9.500l5 5M21 9.500l-5 5"/></svg><span>Mute all</span>
+  </button>
+  <details class="more">
+    <summary title="More actions" aria-label="More actions"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/></svg></summary>
+    <div class="menu">
+      <button id="open" type="button">Open the wall window</button>
+      <button id="clear" type="button" class="danger">Clear every slot</button>
+    </div>
+  </details>
+</header>
+
+<main>
+  <section class="wall" aria-label="Slots">
+    <div class="slots" id="slots"></div>
+    <p class="hint">Click a slot to aim the next stream at it. Drag one onto another to swap. Every stream starts muted.</p>
+  </section>
+
+  <section class="finder" aria-label="Find streams">
+    <form id="add" class="search">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.500"/><path d="M20 20l-4.200-4.200"/></svg>
+      <input id="query" placeholder="Search live streams, or paste a YouTube, Twitch or Kick link" autocomplete="off">
+      <button type="submit" class="primary">Go</button>
+    </form>
+
+    <div class="auto">
+      <button id="auto" type="button" class="switch" role="switch" aria-checked="false"><i></i><span>Find streams automatically</span></button>
+      <div class="chips" id="chips"></div>
+      <form id="topicForm" class="topic">
+        <input id="topic" placeholder="Add a topic" autocomplete="off" maxlength="80">
+      </form>
+    </div>
+
+    <div class="heading"><h2 id="heading">Found for your topics</h2><button id="back" type="button" class="link" hidden>Back to found streams</button></div>
+    <div class="results" id="results"></div>
+  </section>
+</main>
+<div id="toast" role="status" aria-live="polite"></div>
+<script src="/control.js"></script>
+</body>
+</html>
