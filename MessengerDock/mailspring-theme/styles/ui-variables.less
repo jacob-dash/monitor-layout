@@ -1,0 +1,84 @@
+@import 'base/ui-variables';
+
+// Messenger Dock palette: the same warm dark surfaces as the dock header,
+// the password vault, and NewsMap. Derived from Mailspring's bundled Dark theme.
+@gray-base: #ffffff;
+@gray-darker: darken(@gray-base, 13.5%);
+@gray-dark: darken(@gray-base, 20%);
+@gray: darken(@gray-base, 33.5%);
+@gray-light: darken(@gray-base, 46.7%);
+@gray-lighter: darken(@gray-base, 92.5%);
+@white: #141311;
+
+@accent-primary: #d97757;
+
+@background-primary: #22211e;
+@background-off-primary: #22211e;
+@background-secondary: #1b1a18;
+@background-tertiary: #8a847a;
+
+@border-color-primary: #33312d;
+@border-color-secondary: #2a2926;
+@border-color-tertiary: #8a847a;
+@border-color-divider: @border-color-secondary;
+
+@text-color: #ece8e1;
+@text-color-subtle: #b8b2a8;
+@text-color-very-subtle: #8a847a;
+@text-color-inverse: white;
+@text-color-inverse-subtle: fadeout(@text-color-inverse, 20%);
+@text-color-inverse-very-subtle: fadeout(@text-color-inverse, 50%);
+@text-color-heading: #ece8e1;
+@component-active-bg: @text-color;
+
+@text-color-link: @accent-primary;
+@text-color-link-hover: @accent-primary-dark;
+@text-color-link-active: @accent-primary-dark;
+
+@btn-default-bg-color: #2a2926;
+@btn-border-color: fadeout(@text-color, 75%);
+@dropdown-default-bg-color: #2a2926;
+
+@input-bg: #2a2926;
+@input-border: @border-color-divider;
+
+@list-bg: #2a2926;
+@list-border: #33312d;
+@list-selected-color: @text-color-inverse;
+@list-focused-color: @text-color;
+
+@toolbar-background-color: #1b1a18;
+@panel-background-color: #1b1a18;
+
+.thread-icon:not(.thread-icon-unread):not(.thread-icon-star) {
+  filter: invert(100%);
+}
+img.content-dark {
+  filter: invert(100%);
+}
+img.content-light {
+  filter: invert(100%);
+}
+
+.mail-label {
+  filter: contrast(110%) brightness(85%);
+}
+
+#message-list .message-item-wrap .message-item-white-wrap {
+  box-shadow: 0 0 0.5px rgba(255, 255, 255, 0.2), 0 1px 1.5px rgba(255, 255, 255, 0.05);
+}
+
+.thread-list .list-item:not(.unread):not(.selected):not(.focused) {
+  color: #b8b2a8;
+}
+
+.sheet-toolbar {
+  box-shadow: none;
+  border-bottom: none;
+}
+.sheet-toolbar-container {
+  background: @panel-background-color;
+}
+body.is-blurred .sheet-toolbar-container {
+  background: @panel-background-color;
+}

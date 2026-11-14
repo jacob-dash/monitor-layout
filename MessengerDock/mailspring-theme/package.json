@@ -1,0 +1,11 @@
+{
+  "name": "ui-messenger-dock",
+  "displayName": "Messenger Dock",
+  "theme": "ui",
+  "version": "1.0.0",
+  "description": "Warm dark theme matching the Messenger Dock and NewsMap palette",
+  "license": "GPL-3.0",
+  "engines": {
+    "mailspring": "*"
+  }
+}
