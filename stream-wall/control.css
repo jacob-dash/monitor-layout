@@ -89,6 +89,8 @@ h2 { margin: 0; font-size: 12px; font-weight: 600; color: var(--faint); text-tra
 .switch[aria-checked="true"] { color: var(--text); }
 .switch[aria-checked="true"] i { background: var(--accent); }
 .switch[aria-checked="true"] i::after { transform: translateX(12px); }
+.auto.never { margin-top: -12px; }
+.auto .label { color: var(--faint); font-size: 12.5px; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip { display: inline-flex; align-items: center; gap: 4px; padding: 3px 4px 3px 10px; border-radius: 999px; background: var(--raised); border: 1px solid var(--border); font-size: 12.5px; }
 .chip button { display: grid; place-items: center; width: 18px; height: 18px; border: 0; border-radius: 50%; background: transparent; color: var(--faint); padding: 0; }
@@ -120,3 +122,12 @@ h2 { margin: 0; font-size: 12px; font-weight: 600; color: var(--faint); text-tra
          transition: opacity .18s, transform .18s; max-width: min(92vw, 520px); z-index: 10; }
 #toast.show { opacity: 1; transform: translate(-50%, 0); }
 #toast.error { border-color: color-mix(in srgb, var(--bad) 60%, transparent); color: var(--bad); }
+[hidden] { display: none !important; }
+#mode { margin-bottom: 10px; }
+.cities { margin-bottom: 12px; }
+.cities button { padding: 3px 10px; border-radius: 999px; background: var(--raised); border: 1px solid var(--border); color: var(--muted); font-size: 12.5px; }
+.cities button:hover { color: var(--text); }
+.cities button.on { color: var(--text); border-color: var(--accent); }
+.more-row { grid-column: 1 / -1; display: flex; justify-content: center; padding: 4px 0 10px; }
+.result .still { color: var(--muted); }
+.result .still::before { display: none; }

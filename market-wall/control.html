@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#1b1a18">
+<title>Market Wall Control</title>
+<link rel="stylesheet" href="/control.css">
+</head>
+<body>
+<header class="bar">
+  <div class="brand">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17l5-5 4 3 8-9"/><path d="M15 6h5v5"/></svg>
+    <h1>Market Wall</h1>
+  </div>
+  <span class="count" id="count"></span>
+  <div class="seg" id="ranges" role="group" aria-label="Chart range"></div>
+  <button id="open" type="button" class="ghost">Open wall</button>
+</header>
+<main>
+  <form id="add" class="search">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.500"/><path d="M20 20l-4.200-4.200"/></svg>
+    <input id="query" placeholder="Search a company, ETF, index, crypto or currency" autocomplete="off">
+    <button type="submit" class="primary">Search</button>
+  </form>
+  <ul class="results" id="results"></ul>
+  <h2>On the wall</h2>
+  <ul class="symbols" id="symbols"></ul>
+  <p class="hint">Every tile uses the view chosen at the top: Intraday is today in 5-minute candles, the others look further back. The percentage on a tile is always today's change. Scrolling over a tile on the wall peeks at a longer range for that one symbol and returns by itself.</p>
+  <p class="hint">Drag a row to change the order. The wall fits up to twenty-four tiles and arranges them by itself.</p>
+</main>
+<div id="toast" role="status" aria-live="polite"></div>
+<script src="/control.js"></script>
+</body>
+</html>

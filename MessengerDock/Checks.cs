@@ -26,7 +26,7 @@ static class Checks {
     [STAThread] static void Main() {
         Native.SetProcessDpiAwarenessContext(new IntPtr(-4));
         Application.EnableVisualStyles();
-        using(var form=new DockForm(new Preferences {PasswordsEnabled=false,MailEnabled=false,DiscordProfiles=new List<DiscordProfile>{DockForm.InstalledDiscord("Discord","Discord.exe","Personal"),DockForm.InstalledDiscord("DiscordPTB","DiscordPTB.exe","Work")}})) {
+        using(var form=new DockForm(new Preferences {PasswordsEnabled=false,MailEnabled=false,NotesEnabled=false,DiscordProfiles=new List<DiscordProfile>{DockForm.InstalledDiscord("Discord","Discord.exe","Personal"),DockForm.InstalledDiscord("DiscordPTB","DiscordPTB.exe","Work")}})) {
             var header=(HeaderWindow)Field(form,"header");
             try {
                 var bar=(Panel)Field(form,"bar");
@@ -249,7 +249,7 @@ static class Checks {
             Assert(saved.TelegramClosed && saved.ActiveDiscord==2 && saved.Selected==2 && saved.DiscordProfiles[1].Name=="Work" && saved.DiscordProfiles[1].Closed,"Account selection and tab names did not round-trip");
             Assert(saved.DiscordProfiles[1].InstanceId==isolatedB.InstanceId && saved.DiscordProfiles[1].InstanceProcessId==1234 && saved.DiscordProfiles[1].InstanceProcessStartUtcTicks==5678,"Isolated account identity/process ownership did not persist");
         }
-        using(var mailDock=new DockForm(new Preferences {PasswordsEnabled=false,DiscordProfiles=new List<DiscordProfile>{DockForm.InstalledDiscord("Discord","Discord.exe","Personal")}})) {
+        using(var mailDock=new DockForm(new Preferences {PasswordsEnabled=false,NotesEnabled=false,DiscordProfiles=new List<DiscordProfile>{DockForm.InstalledDiscord("Discord","Discord.exe","Personal")}})) {
             var mailTabs=(List<TabButton>)Field(mailDock,"tabs");
             var mailProfiles=(List<DiscordProfile>)Field(mailDock,"profiles");
             Assert(mailTabs.Count==3 && mailTabs[2].Text=="Mail" && mailTabs[2].Mail && !mailTabs[0].Mail && !mailTabs[1].Mail,"Mail tab missing or mislabeled");

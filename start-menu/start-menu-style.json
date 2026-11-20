@@ -1,0 +1,31 @@
+{
+  "theme": "SideBySideMinimal",
+  "layout": "",
+  "constants": [],
+  "resources": [],
+  "styles": {
+    "StartDocked.UserTileView": ["Visibility=Visible"],
+    "TextBlock#UserTileNameText": ["Visibility=Collapsed"],
+    "Grid#ShowMoreSuggestions": ["Visibility=Collapsed"],
+    "Grid#SuggestionsParentContainer": ["Visibility=Collapsed"],
+    "Grid#TopLevelSuggestionsListHeader": ["Visibility=Collapsed"],
+    "Border#AcrylicBorder": [
+      "Background=#1b1a18",
+      "BorderBrush=#3a3834",
+      "BorderThickness=1",
+      "CornerRadius=10"
+    ],
+    "Border#AcrylicOverlay": ["Opacity=0"],
+    "Border#StartDropShadow": ["CornerRadius=10"],
+    "Border#AppBorder, Border#AccentAppBorder": [
+      "Background=#1b1a18",
+      "BorderBrush=#3a3834",
+      "BorderThickness=1",
+      "CornerRadius=10"
+    ],
+    "TextBlock#AppDisplayName": ["Foreground=#ece8e1"],
+    "TextBlock#DisplayName": ["Foreground=#b8b2a8"],
+    "TextBlock#PinnedListHeaderText": ["Foreground=#8a847a", "FontSize=12", "CharacterSpacing=60"],
+    "TextBlock#AllListHeadingText": ["Foreground=#8a847a", "FontSize=12", "CharacterSpacing=60"]
+  }
+}

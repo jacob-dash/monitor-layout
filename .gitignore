@@ -7,7 +7,10 @@
 !/market_ticker.py
 !/taskbar_stats.py
 !/stream_wall.py
+!/market_wall.py
+!/market-wall/
 !/stream-wall/
+!/start-menu/
 !/media_pause_key.py
 !/market-ticker.json
 !/left-monitor.json

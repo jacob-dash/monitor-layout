@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import re
-import subprocess
 import threading
 import time
 import urllib.parse
@@ -19,16 +18,16 @@ STOP = BASE / 'stream-wall.stop'
 LOG = BASE / 'stream-wall-error.log'
 PORT, SLOTS = 8791, 8
 ORIGINS = {f'http://localhost:{PORT}', f'http://127.0.0.1:{PORT}'}
-# A separate browser profile, kept out of OneDrive, so the wall's autoplay
-# settings and window never mix with everyday browsing.
-PROFILE = Path(os.environ.get('LOCALAPPDATA', str(BASE))) / 'PepsiStreamWall' / 'edge-profile'
-EDGE = [Path(os.environ.get(name, '')) / 'Microsoft/Edge/Application/msedge.exe'
-        for name in ('ProgramFiles(x86)', 'ProgramFiles', 'LOCALAPPDATA')]
 AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36'
 
 lock = threading.Lock()
-state = dict(version=1, layout='grid', audio=None, slots=[None]*SLOTS, auto=True, topics=['protest'], dismissed=[])
-wall = None
+state = dict(version=1, layout='grid', audio=None, slots=[None]*SLOTS, auto=True, topics=['protest'], dismissed=[],
+             related={}, blocked=[], sound_seq=0)
+# related: topic -> dict(queries=[extra search phrases], at=when they were suggested)
+# blocked: channel names or title phrases that are never shown
+# sound_seq: counts sound commands from the control page, so the wall applies each one exactly once
+starved = False  # open slots and nothing left to put in them: time to widen the search
+RELATED_HOURS = 6
 found = {}  # topic -> live streams from the latest automatic search
 wake = threading.Event()
 AUTO_SECONDS = 300
@@ -36,8 +35,17 @@ pending = None  # set while empty slots wait for the AI picker's choice
 picker_seen = 0.0  # when an AI picker last asked for work
 PICKER_ALIVE, PICKER_WAIT = 90, 45
 repeats = {}  # video id -> (time until which it is kept off the wall for repeating another tile's feed, its title)
+capture = None  # set by the repeat watcher once it can photograph the wall window
+descriptions = {}  # video id -> the start of its description, fetched once
+LOCATE_TRIES, LOCATE_AFTER = 2, 25  # attempts at naming a stream's place; seconds on the wall before a picture is worth taking
+stalled = {}  # video id -> time until which it is kept off the wall for showing a frozen picture
+# Sources NewsMap hands over besides what the YouTube search finds: public cameras next to severe events on its
+# map, and launch webcasts. The list is replaced every couple of minutes; a camera stays while it is still on it.
+offers, offers_at, camera_limit = [], 0.0, 2
+OFFER_SECONDS = 600
 panel_open = 0.0  # last time the wall page reported its picker panel open (it covers tiles)
 REPEAT_SCORE, REPEAT_HOURS = 0.45, 2
+STILL_CHANGE, STILL_MINUTES = 0.5, 30  # average brightness change per second below which a tile counts as frozen
 WATCH_SAMPLES, WATCH_MAX_LAG, WATCH_EVERY, WATCH_SETTLE = 120, 45, 300, 30
 
 def fetch(url):
@@ -108,6 +116,29 @@ def search(query):
     walk(json.loads(found.group(1)))
     return results[:30]
 
+def cams(place):
+    """Live cameras for a place anywhere in the world: several phrasings searched at once, and only the streams
+    that name the place kept, because YouTube pads short result lists with cameras from elsewhere."""
+    words = [word for word in re.findall(r'\w+', place.lower()) if len(word) > 2]
+    if not words:
+        return []
+    merged, workers = {}, []
+    def one(phrase):
+        try:
+            for item in search(phrase):
+                merged.setdefault(item['id'], item)
+        except (OSError, ValueError):
+            pass
+    for phrase in (place+' live cam', place+' webcam', place+' live camera 24/7', place+' live', place, place+' live stream', place+' city view live'):
+        workers.append(threading.Thread(target=one, args=(phrase,), daemon=True))
+        workers[-1].start()
+    for worker in workers:
+        worker.join(25)
+    named = [item for item in list(merged.values())
+             if all(word in (item['title']+' '+item['channel']).lower() for word in words)
+             and not is_blocked(item['channel'], item['title'])]
+    return sorted(named, key=lambda item: -viewers(item))[:30]
+
 def viewers(item):
     found_number = re.search(r'([\d.,]+)\s*([KM]?)', item.get('viewers', ''))
     if not found_number or 'watching' not in item.get('viewers', ''):
@@ -117,40 +148,90 @@ def viewers(item):
     except ValueError:
         return -1
 
+def describe(video):
+    """The opening of a video's own description; it often says where the stream is from."""
+    if video not in descriptions:
+        text = ''
+        try:
+            hit = re.search(r'"shortDescription":"((?:[^"\\]|\\.)*)"', fetch('https://www.youtube.com/watch?v='+video))
+            text = json.loads('"'+hit.group(1)+'"') if hit else ''
+        except (OSError, ValueError):
+            pass
+        descriptions[video] = ' '.join(text.split())[:500]
+    return descriptions[video]
+
+def unlocated():
+    """Streams whose place is still unknown and worth another look. Call with the lock held."""
+    return [(i, slot) for i, slot in enumerate(state['slots'])
+            if slot and slot['kind'] == 'youtube' and not slot.get('place') and slot.get('place_tries', 0) < LOCATE_TRIES
+            and time.time()-slot.get('since', 0) >= LOCATE_AFTER]
+
 def still_live(video):
     try:
-        return '"isLiveNow":true' in fetch('https://www.youtube.com/watch?v='+video)
+        page = fetch('https://www.youtube.com/watch?v='+video)
     except OSError:
         return True  # A network hiccup is not a reason to drop a stream.
+    # The page also lists other videos, each with its own live flag; read this video's own broadcast details.
+    if '"status":"LIVE_STREAM_OFFLINE"' in page:
+        return False  # The broadcast is still open but nothing is being sent: the player shows "offline".
+    own = re.search(r'"liveBroadcastDetails":\{"isLiveNow":(true|false)', page)
+    if own:
+        return own.group(1) == 'true'
+    return '"videoDetails"' not in page  # A full page without broadcast details is not a live stream.
 
 def matches_topic(item):
+    if item.get('offered'):
+        return True  # Chosen by NewsMap for a reason of its own, not by a search phrase.
     # YouTube pads results with unrelated streams; this keeps the ones that name the topic.
-    words = [word for word in item['topic'].lower().split() if len(word) > 2] or [item['topic'].lower()]
+    phrases = [item['topic']] + state['related'].get(item['topic'], {}).get('queries', [])
+    words = {word for phrase in phrases for word in phrase.lower().split() if len(word) > 3 and word != 'live'} or {item['topic'].lower()}
     return any(word in (item['title']+' '+item['channel']).lower() for word in words)
+
+def is_blocked(*texts):
+    """True when a channel name or title contains one of the phrases the user never wants to see."""
+    joined = ' '.join(texts).lower()
+    return any(phrase.lower() in joined for phrase in state['blocked'])
 
 def candidates():
     """Live finds not on the wall yet, taking turns between topics, most-watched first. Call with the lock held."""
     queues = [list(found.get(topic, [])) for topic in state['topics']]
     now = time.time()
+    if now-offers_at < OFFER_SECONDS:
+        # Offered sources go first; cameras only up to the number of camera tiles allowed at once.
+        room = max(0, camera_limit-sum(1 for slot in state['slots'] if slot and slot.get('auto') and slot['kind'] == 'camera'))
+        queues.insert(0, [item for item in offers if item['kind'] != 'camera'] +
+                      [item for item in offers if item['kind'] == 'camera'][:room])
     for video in [video for video, (until, _) in repeats.items() if until < now]:
         del repeats[video]
-    used = {slot['id'] for slot in state['slots'] if slot} | set(state['dismissed']) | set(repeats)
+    for video in [video for video, until in stalled.items() if until < now]:
+        del stalled[video]
+    used = {slot['id'] for slot in state['slots'] if slot} | set(state['dismissed']) | set(repeats) | set(stalled)
     return [queue[n] for n in range(max(map(len, queues), default=0)) for queue in queues
-            if n < len(queue) and queue[n]['id'] not in used]
+            if n < len(queue) and queue[n]['id'] not in used and not is_blocked(queue[n]['channel'], queue[n]['title'])]
 
 def fill(picks):
-    """Put (item, reason) picks into the empty slots. Call with the lock held."""
+    """Put (item, reason, place) picks into the empty slots. Call with the lock held.
+
+    A slot without a "place" key has not been located yet; the picker is asked for it (see /api/pending)."""
     slots, changed = state['slots'], False
     used = {slot['id'] for slot in slots if slot}
-    for item, why in picks:
+    for item, why, *where in picks:
         free = next((i for i in range(SLOTS) if not slots[i]), None)
         if free is None:
             break
         if item['id'] in used:
             continue
         used.add(item['id'])
-        slots[free] = dict(kind='youtube', id=item['id'], url=item['url'], nonce=0, auto=True, channel=item['channel'],
-                           title=f"{item['channel']} — {item['title']}", why=why)
+        slots[free] = dict(kind=item.get('kind', 'youtube'), id=item['id'], url=item['url'], nonce=0, auto=True,
+                           channel=item['channel'], title=f"{item['channel']} — {item['title']}",
+                           why=why, since=time.time())
+        for key in ('image', 'video', 'every'):
+            if item.get(key):
+                slots[free][key] = item[key]
+        if item.get('place'):
+            slots[free]['place'] = item['place']  # An offered source comes with its place.
+        elif where:
+            slots[free]['place'] = where[0]
         changed = True
     if changed:
         state['version'] += 1
@@ -171,24 +252,39 @@ def fill_default():
 
 def auto_find():
     """Search every topic, drop automatic streams that ended, then fill the empty slots."""
-    global pending
+    global pending, starved
     with lock:
         topics, auto = list(state['topics']), state['auto']
-        mine = [(i, slot['id']) for i, slot in enumerate(state['slots']) if slot and slot.get('auto')]
+        mine = [(i, slot['id']) for i, slot in enumerate(state['slots'])
+                if slot and slot.get('auto') and slot['kind'] == 'youtube']
+        cameras = [(i, slot['id']) for i, slot in enumerate(state['slots'])
+                   if slot and slot.get('auto') and slot['kind'] == 'camera']
+        current = {item['id'] for item in offers} if time.time()-offers_at < OFFER_SECONDS else None
     for topic in topics:
-        try:
-            live = [dict(item, topic=topic, count=viewers(item)) for item in search(topic)]
-            live = sorted((item for item in live if item['count'] >= 0), key=lambda item: -item['count'])
-            if live or topic not in found:
-                found[topic] = live  # An empty reply does not wipe earlier finds.
-        except (OSError, ValueError):
-            pass  # Keep the previous results for this topic.
+        # The topic itself, plus any related phrases suggested when it ran dry (other words for the same
+        # kind of event, other languages, places in the news).
+        with lock:
+            queries = [topic] + list(state['related'].get(topic, {}).get('queries', []))
+        live, seen = [], set()
+        for query in queries:
+            try:
+                for item in search(query):
+                    if item['id'] not in seen:
+                        seen.add(item['id'])
+                        live.append(dict(item, topic=topic, count=viewers(item)))
+            except (OSError, ValueError):
+                pass  # One failed search does not empty the list; earlier finds are kept below.
+        live = sorted((item for item in live if item['count'] >= 0), key=lambda item: -item['count'])
+        if live or topic not in found:
+            found[topic] = live  # An empty reply does not wipe earlier finds.
     for topic in set(found)-set(topics):
         del found[topic]
     if not auto:
         pending = None
         return
     ended = [(i, video) for i, video in mine if not still_live(video)]
+    if current is not None:
+        ended += [(i, camera) for i, camera in cameras if camera not in current]  # its event has gone quiet
     with lock:
         slots = state['slots']
         for i, video in ended:
@@ -200,6 +296,7 @@ def auto_find():
         if ended:
             save()
         waiting = bool(candidates()) and not all(slots)
+        starved = not all(slots) and not candidates()
         # An AI picker (NewsMap) that checked in recently gets a short while to choose;
         # fill_default takes over if it does not answer.
         if waiting and time.time()-picker_seen < PICKER_ALIVE:
@@ -254,15 +351,15 @@ def watch_repeats():
                              (g.GetDIBits, [w.HDC, w.HBITMAP, w.UINT, w.UINT, c.c_void_p, c.c_void_p, w.UINT], c.c_int)):
         fn.argtypes, fn.restype = args, result
 
-    def photograph():
+    def photograph(grey=True):
         """The wall page as a greyscale image, or None when it cannot be read right now."""
-        found_window = [win for win in layout.windows() if win['title'] == 'Stream Wall' and win['window_class'] == 'Chrome_WidgetWin_1']
+        found_window = [win for win in layout.windows() if win['title'] == 'Stream Wall']
         if len(found_window) != 1 or found_window[0]['minimized']:
             return None
         hwnd = found_window[0]['hwnd']
         outer = layout.bounds(hwnd, visible=False)
         page = layout.bounds(hwnd)
-        try:  # The layout entry is the page area exactly (its title bar is trimmed away above it).
+        try:  # The layout entry is the page area exactly.
             saved = json.loads(layout.DEFAULT.read_text(encoding='utf-8'))
             page = next(entry['bounds'] for entry in saved['windows'] if entry.get('title') == 'Stream Wall')
         except (OSError, ValueError, KeyError, StopIteration):
@@ -284,7 +381,11 @@ def watch_repeats():
             g.DeleteDC(memory)
             u.ReleaseDC(hwnd, dc)
         image = Image.frombuffer('RGB', (width, height), pixels, 'raw', 'BGRX', 0, 1)
-        return image.crop((page[0]-outer[0], page[1]-outer[1], page[2]-outer[0], page[3]-outer[1])).convert('L')
+        image = image.crop((page[0]-outer[0], page[1]-outer[1], page[2]-outer[0], page[3]-outer[1]))
+        return image.convert('L') if grey else image
+
+    global capture
+    capture = photograph  # also used to hand the picker a picture of one tile
 
     def showing():
         with lock:
@@ -320,6 +421,9 @@ def watch_repeats():
         if not usable:
             last_round -= WATCH_EVERY-60
             continue
+        # A tile whose picture never changes in two minutes is not showing a stream: an "offline" or
+        # "ended" card, or a player that stopped.
+        frozen = {i for k, i in enumerate(order) if float(np.abs(np.diff(patterns[:, k], axis=0)).mean()) < STILL_CHANGE}
         patterns -= patterns.mean(axis=(2, 3), keepdims=True)
         patterns /= np.sqrt((patterns**2).sum(axis=(2, 3), keepdims=True))+1e-6
         group = {i: i for i in order}  # union-find over slots
@@ -343,6 +447,13 @@ def watch_repeats():
                     group[root(order[b])] = root(order[a])
         with lock:
             slots, dropped = state['slots'], False
+            for i in frozen:
+                # A camera that sends a new picture every minute or so is not a frozen stream.
+                if slots[i] and slots[i].get('auto') and slots[i]['kind'] != 'camera' and (slots[i]['id'], slots[i]['nonce']) == before[i]:
+                    stalled[slots[i]['id']] = time.time()+STILL_MINUTES*60
+                    slots[i], dropped = None, True
+                    if state['audio'] == i:
+                        state['audio'] = None
             for leader in {root(i) for i in order}:
                 members = [i for i in order if root(i) == leader and slots[i] and (slots[i]['id'], slots[i]['nonce']) == before[i]]
                 if len(members) < 2:
@@ -377,21 +488,21 @@ def save():
     temporary.write_text(json.dumps(dict(state, repeats=repeats), indent=2), encoding='utf-8')
     temporary.replace(STATE)
 
-def open_wall():
-    global wall
-    if wall and wall.poll() is None:
-        return
-    edge = next((path for path in EDGE if path.is_file()), None)
-    if not edge:
-        raise ValueError('Microsoft Edge was not found.')
-    PROFILE.mkdir(parents=True, exist_ok=True)
+def show_wall():
+    """The wall as a borderless window of its own (WebView2 through pywebview). A browser app window keeps
+    drawing its title bar and frame even where they are clipped away; this one has neither, so the tiles sit
+    flush against the neighbouring panels and the window can be kept always on top. Runs until it closes."""
+    # Streams must start playing by themselves, muted or not, without a click.
+    os.environ['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = '--autoplay-policy=no-user-gesture-required'
+    import webview
+    window = webview.create_window('Stream Wall', f'http://localhost:{PORT}/wall', frameless=True, easy_drag=False,
+                                   x=5760, y=0, width=1280, height=1440, background_color='#000000')
+    def until_stopped():
+        while not STOP.exists():
+            time.sleep(1)
+        window.destroy()
     # The layout lock (screen_layout.py watch) moves this window into its saved tile.
-    wall = subprocess.Popen([str(edge), f'--app=http://localhost:{PORT}/wall', f'--user-data-dir={PROFILE}',
-                             '--autoplay-policy=no-user-gesture-required', '--no-first-run',
-                             '--no-default-browser-check', '--hide-crash-restore-bubble',
-                             # Keep this throwaway profile signed out of the Microsoft account.
-                             '--disable-sync', '--disable-features=msImplicitSignin',
-                             '--window-position=5760,0', '--window-size=1280,1392'])
+    webview.start(until_stopped)
 
 def act(request):
     """Apply one change from the control page."""
@@ -401,25 +512,95 @@ def act(request):
             and not (isinstance(slot, int) and 0 <= slot < SLOTS):
         raise ValueError('Unknown slot.')
     if do == 'open':
-        open_wall()
+        return  # The wall window lives and dies with this program; nothing to open.
+    if do == 'places':
+        # Where each stream is from, worked out by the picker from its title and channel.
+        named = request.get('places')
+        with lock:
+            for slot in state['slots']:
+                if slot and isinstance(named, dict) and slot['id'] in named and not slot.get('place'):
+                    slot['place'] = str(named[slot['id']])[:60].strip()
+                    slot['place_tries'] = slot.get('place_tries', 0)+1
+            state['version'] += 1
+            save()
+        return
+    if do == 'offer':
+        global offers, offers_at, camera_limit
+        clean = []
+        for item in (request.get('items') or [])[:20]:
+            if not isinstance(item, dict):
+                continue
+            kind, ident = item.get('kind'), str(item.get('id', ''))[:120]
+            if kind == 'youtube' and re.fullmatch(r'[\w-]{11}', ident):
+                url = 'https://www.youtube.com/watch?v='+ident
+            elif kind == 'camera' and ident and re.match(r'https?://', str(item.get('image', ''))):
+                url = str(item['image'])[:500]
+            else:
+                continue
+            entry = dict(kind=kind, id=ident, url=url, title=str(item.get('title', ''))[:200],
+                         channel=str(item.get('channel', ''))[:80], viewers='', count=0, topic='near events', offered=True,
+                         place=str(item.get('place', ''))[:60].strip(), why=str(item.get('why', ''))[:160])
+            if kind == 'camera':
+                entry['image'] = url
+                if re.match(r'https?://', str(item.get('video', ''))):
+                    entry['video'] = str(item['video'])[:500]
+                try:
+                    entry['every'] = max(3, min(600, int(item.get('every') or 60)))
+                except (TypeError, ValueError):
+                    entry['every'] = 60
+            clean.append(entry)
+        with lock:
+            changed = [entry['id'] for entry in clean] != [entry['id'] for entry in offers]
+            offers, offers_at = clean, time.time()
+            limit = request.get('cameras')
+            if isinstance(limit, int) and 0 <= limit <= SLOTS:
+                camera_limit = limit
+        if changed:
+            wake.set()  # Use a new source, or let go of one that is no longer offered, right away.
+        return
+    if do == 'related':
+        suggested = request.get('queries')
+        with lock:
+            for topic, queries in (suggested.items() if isinstance(suggested, dict) else []):
+                if topic in state['topics'] and isinstance(queries, list):
+                    clean = [re.sub(r'[^\w \-]', '', str(query), flags=re.UNICODE).strip()[:60] for query in queries]
+                    state['related'][topic] = dict(queries=[query for query in dict.fromkeys(clean) if query][:6], at=time.time())
+            save()
+        wake.set()  # Search the new phrases right away.
         return
     if do == 'pick':
         global pending
         with lock:
             # Only streams from the list that was offered can be chosen.
             offered = {item['id']: item for item in candidates()}
-            picks = [(offered[pick['id']], str(pick.get('why', ''))[:160]) for pick in request.get('picks', [])[:SLOTS]
+            picks = [(offered[pick['id']], str(pick.get('why', ''))[:160], str(pick.get('where', ''))[:60].strip())
+                     for pick in request.get('picks', [])[:SLOTS]
                      if isinstance(pick, dict) and pick.get('id') in offered]
             pending = None
             fill(picks)
         return
-    if do == 'set':
+    if do == 'set' and isinstance(request.get('camera'), dict):
+        # A public camera chosen by hand from NewsMap's list.
+        camera = request['camera']
+        image = str(camera.get('image', ''))[:500]
+        if not camera.get('id') or not re.match(r'https?://', image):
+            raise ValueError('That camera has no picture.')
+        resolved = dict(kind='camera', id=str(camera['id'])[:120], url=image, image=image,
+                        title=str(camera.get('title', ''))[:200] or 'Camera', place=str(camera.get('place', ''))[:60].strip())
+        if re.match(r'https?://', str(camera.get('video', ''))):
+            resolved['video'] = str(camera['video'])[:500]
+        try:
+            resolved['every'] = max(3, min(600, int(camera.get('every') or 60)))
+        except (TypeError, ValueError):
+            resolved['every'] = 60
+        request = dict(request, channel=str(camera.get('channel', '')))
+    elif do == 'set':
         resolved = resolve(str(request.get('url', '')), str(request.get('title', ''))[:200])  # may use the network
     with lock:
         slots = state['slots']
         if do == 'set':
             dismiss(slots[slot])
-            slots[slot] = dict(resolved, nonce=0, auto=False, channel=str(request.get('channel', ''))[:200])
+            slots[slot] = dict(resolved, nonce=0, auto=False, channel=str(request.get('channel', ''))[:200], since=time.time())
             if state['audio'] == slot:
                 state['audio'] = None  # New streams always start muted.
         elif do == 'clear':
@@ -431,11 +612,25 @@ def act(request):
             for old in slots:
                 dismiss(old)
             state['slots'], state['audio'] = [None]*SLOTS, None
+        elif do == 'block':
+            phrase = ' '.join(str(request.get('phrase', '')).split())[:80]
+            if len(phrase) < 3:
+                raise ValueError('Give at least three characters of a channel name or title.')
+            if phrase.lower() not in [entry.lower() for entry in state['blocked']]:
+                state['blocked'] = (state['blocked']+[phrase])[-100:]
+            for i, old in enumerate(slots):  # anything matching leaves the wall now
+                if old and is_blocked(old.get('channel', ''), old['title']):
+                    slots[i] = None
+                    if state['audio'] == i:
+                        state['audio'] = None
+        elif do == 'unblock':
+            state['blocked'] = [entry for entry in state['blocked'] if entry != request.get('phrase')]
         elif do == 'auto':
             state['auto'] = bool(request.get('on'))
         elif do == 'topics':
             topics = [str(topic).strip()[:80] for topic in request.get('topics', []) if str(topic).strip()]
             state['topics'] = list(dict.fromkeys(topics))[:8]
+            state['related'] = {topic: entry for topic, entry in state['related'].items() if topic in state['topics']}
         elif do == 'reload' and slots[slot]:
             slots[slot]['nonce'] += 1
         elif do == 'swap':
@@ -446,11 +641,12 @@ def act(request):
             state['audio'] = {slot: other, other: slot}.get(state['audio'], state['audio'])
         elif do == 'audio':
             state['audio'] = slot
+            state['sound_seq'] = state.get('sound_seq', 0)+1
         elif do == 'layout' and request.get('layout') in ('grid', 'focus'):
             state['layout'] = request['layout']
         state['version'] += 1
         save()
-    if do in ('clear', 'clear_all', 'auto', 'topics'):
+    if do in ('clear', 'clear_all', 'auto', 'topics', 'block', 'unblock'):
         wake.set()  # Refill or re-search right away.
 
 class Handler(BaseHTTPRequestHandler):
@@ -491,13 +687,33 @@ class Handler(BaseHTTPRequestHandler):
                 with lock:
                     return self.reply(200, public_state())
             if url.path == '/api/found':
-                merged = sorted((dict(item, match=matches_topic(item)) for items in list(found.values()) for item in items),
+                merged = sorted((dict(item, match=matches_topic(item)) for items in list(found.values()) for item in items
+                                 if not is_blocked(item['channel'], item['title'])),
                                 key=lambda item: (not item['match'], -item['count']))
                 return self.reply(200, dict(results=merged[:40]))
+            if url.path == '/api/frame':
+                # One tile as a small picture, for the picker to read on-screen captions and judge the scene.
+                number = urllib.parse.parse_qs(url.query).get('slot', [''])[0]
+                image = capture(grey=False) if capture and number.isdigit() and int(number) < SLOTS else None
+                if image is None:
+                    return self.reply(503, dict(error='No picture available'))
+                with lock:
+                    left, top, right, bottom = tiles(state['layout']).get(int(number), (0, 0, 0, 0))
+                if right <= left:
+                    return self.reply(404, dict(error='That slot is not shown'))
+                tile = image.crop((int(left*image.width), int(top*image.height), int(right*image.width), int(bottom*image.height)))
+                tile.thumbnail((640, 360))
+                import io
+                buffer = io.BytesIO()
+                tile.save(buffer, 'JPEG', quality=80)
+                return self.reply(200, buffer.getvalue(), 'image/jpeg')
             if url.path == '/api/pending':
                 # Asked by the AI picker; the question itself tells the wall a picker is running.
                 global picker_seen
                 picker_seen = time.time()
+                with lock:
+                    wanted = [slot['id'] for _, slot in unlocated()]
+                about = {video: describe(video) for video in wanted}  # may fetch; not under the lock
                 with lock:
                     need = sum(1 for slot in state['slots'] if not slot) if pending else 0
                     return self.reply(200, dict(
@@ -505,8 +721,17 @@ class Handler(BaseHTTPRequestHandler):
                         current=[dict(title=slot['title'], channel=slot.get('channel', '')) for slot in state['slots'] if slot],
                         # Streams taken off because their picture matched a tile that is still on the wall.
                         repeated=[title for _, title in list(repeats.values())[-12:]],
+                        # Streams on the wall whose location has not been worked out yet.
+                        unlabeled=[dict(id=slot['id'], slot=i, title=slot['title'], description=about.get(slot['id'], ''))
+                                   for i, slot in unlocated()],
+                        # Topics that have run out of streams to show and have no fresh related phrases.
+                        need_queries=[topic for topic in state['topics'] if starved and state['auto'] and
+                                      time.time()-state['related'].get(topic, {}).get('at', 0) > RELATED_HOURS*3600],
                         candidates=[{key: item[key] for key in ('id', 'title', 'channel', 'viewers', 'topic')}
                                     for item in candidates()[:40]] if need else []))
+            if url.path == '/api/cams':
+                place = urllib.parse.parse_qs(url.query).get('q', [''])[0].strip()[:60]
+                return self.reply(200, dict(results=cams(place)))
             if url.path == '/api/search':
                 query = urllib.parse.parse_qs(url.query).get('q', [''])[0].strip()
                 return self.reply(200, dict(results=search(query) if query else []))
@@ -554,22 +779,25 @@ def main():
                 if isinstance(kept, dict):
                     repeats.update({video: tuple(entry) for video, entry in kept.items() if isinstance(entry, list) and len(entry) == 2})
         state['audio'] = None  # Every start is silent until a slot is given sound.
+        for slot in state['slots']:
+            if slot and not slot.get('place'):
+                # Unplaced streams get a fresh look once they have had time to start playing.
+                slot.update(since=time.time(), place_tries=0)
         server = ThreadingHTTPServer(('127.0.0.1', PORT), Handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         threading.Thread(target=auto_loop, daemon=True).start()
         threading.Thread(target=guarded, args=(watch_repeats,), daemon=True).start()
-        if not args.no_wall:
-            open_wall()
-        while not STOP.exists():
-            time.sleep(1)
+        if args.no_wall:
+            while not STOP.exists():
+                time.sleep(1)
+        else:
+            show_wall()
+            STOP.touch()  # Closing the window ends the program too.
         server.shutdown()
     except Exception:
         import traceback
         LOG.write_text(traceback.format_exc())
         raise
-    finally:
-        if wall and wall.poll() is None:
-            wall.terminate()
 
 if __name__ == '__main__':
     main()

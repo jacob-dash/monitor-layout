@@ -17,13 +17,14 @@ Set restore_minimized=false to leave minimized panels alone in Keep mode.
 Keep mode pauses while a mouse button is held. Restore also restores minimized windows. Open the three apps first;
 this utility does not launch apps or change their internal panes or browser tabs.
 Only saved apps are managed. The other two displays are not captured.
-Messenger Dock is the exception: it is pinned to the left half of the right
-monitor by a hand-added entry in left-monitor.json (the one with "monitor").
+Messenger Dock is the exception: it is pinned to the bottom-left quarter of the
+right monitor by a hand-added entry in left-monitor.json (the one with "monitor").
 Recapturing keeps that entry; edit its "bounds" to move the dock, or delete
 the entry to unpin it. It is left alone while minimized.
 The Stream Wall window is pinned the same way to the right half of the right
 monitor, edge to edge with the dock and ending above the taskbar. Start it
-with Start stream wall.cmd (see README.md).
+with Start stream wall.cmd (see README.md). The Market Wall window sits in
+the top-left quarter, above the dock (Start market wall.cmd).
 A managed app moved to another screen will be returned to its saved position.
 If several windows of one app are open after restarting it, the utility uses
 an exact title match or skips an ambiguous match. Recapture if needed.

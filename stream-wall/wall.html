@@ -13,6 +13,7 @@
      are cropped instead of leaving black bars. */
   .tile iframe { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); border: 0;
                  width: max(100cqw, 177.78cqh); height: max(100cqh, 56.25cqw); }
+  .tile img, .tile video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
   .tile .empty { position: absolute; inset: 0; display: grid; place-items: center; background: #1b1a18;
                  color: #33312d; font: 600 64px "Segoe UI", sans-serif; }
   .tile .badge { position: absolute; left: 8px; bottom: 8px; max-width: 80%; padding: 3px 9px; border-radius: 4px;
@@ -20,45 +21,66 @@
                  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
                  opacity: 0; transition: opacity .15s; pointer-events: none; }
   .tile:hover .badge { opacity: 1; }
+  /* Where the stream is from: small, quiet, always there. */
+  .tile .place { position: absolute; left: 8px; top: 8px; max-width: 70%; padding: 2px 8px; border-radius: 4px;
+                 background: rgba(27, 26, 24, .62); color: rgba(236, 232, 225, .88); font: 500 12px "Segoe UI", sans-serif;
+                 letter-spacing: .02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
+  .tile .place:empty { display: none; }
+  /* Local time, bottom right of the whole wall: the taskbar clock is hidden while a game is fullscreen. */
+  #clock { position: fixed; right: 8px; bottom: 8px; z-index: 10; padding: 3px 10px; border-radius: 4px;
+           background: rgba(27, 26, 24, .72); color: #ece8e1; font: 600 16px "Segoe UI", sans-serif;
+           letter-spacing: .02em; font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none; }
   .tile.audio::after { content: ""; position: absolute; inset: 0; box-shadow: inset 0 0 0 2px #d97757; pointer-events: none; }
   /* Focus: slot 1 takes the top half; slots 2-5 share the bottom half. */
   body.focus .tile:first-child { grid-column: span 2; grid-row: span 2; }
   body.focus .tile:nth-child(n+6) { display: none; }
-  /* Stream picker: a tab on the right edge slides the control page over the wall. */
-  #tab { position: fixed; right: 0; top: 50%; transform: translateY(-50%); z-index: 3; width: 22px; height: 96px;
-         border: 0; border-radius: 8px 0 0 8px; background: #d97757; color: #1b1a18; cursor: pointer;
-         font: 700 16px "Segoe UI", sans-serif; opacity: .3; transition: opacity .15s, right .2s; padding: 0; }
-  #tab:hover, body.picking #tab { opacity: 1; }
-  #panel { position: fixed; top: 0; right: 0; bottom: 0; z-index: 2; width: min(560px, 92vw); border: 0;
-           border-left: 1px solid #3a3834; background: #1b1a18; transform: translateX(100%); transition: transform .2s; }
-  body.picking #panel { transform: none; }
-  body.picking #tab { right: min(560px, 92vw); }
 </style>
 </head>
 <body>
-<button id="tab" title="Choose streams">‹</button>
-<iframe id="panel" title="Stream picker"></iframe>
 <script>
-const tiles = [], tab = document.getElementById('tab'), panel = document.getElementById('panel');
-let picking = false, layout = 'grid';
-tab.onclick = () => {
-  picking = !picking;
-  if (picking && !panel.src) panel.src = '/';
-  tab.textContent = picking ? '›' : '‹';
-  document.body.className = layout + (picking ? ' picking' : '');
-};
+const tiles = [];
 for (let i = 0; i < 8; i++) {
   const el = document.createElement('div');
   el.className = 'tile';
-  document.body.insertBefore(el, tab);
+  document.body.append(el);
   tiles.push({el, key: null});
 }
+// Added after the tiles so the :first-child / :nth-child layout rules still count the same.
+const clock = document.createElement('div');
+clock.id = 'clock';
+document.body.append(clock);
+function tick() {
+  const now = new Date();
+  clock.textContent = now.toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'});
+  setTimeout(tick, 1000 - now.getMilliseconds());  // checked every second, so the minute changes on time
+}
+tick();
 function source(slot, muted) {
   const id = encodeURIComponent(slot.id);
   if (slot.kind === 'youtube') return `https://www.youtube.com/embed/${id}?autoplay=1&mute=${muted ? 1 : 0}&playsinline=1&rel=0&enablejsapi=1`;
   if (slot.kind === 'twitch') return `https://player.twitch.tv/?channel=${id}&parent=localhost&autoplay=true&muted=${muted}`;
   if (slot.kind === 'kick') return `https://player.kick.com/${id}?autoplay=true&muted=${muted}`;
   return slot.id;
+}
+// A public camera: a picture that is fetched again every few seconds, or a short clip that is fetched again when
+// the camera publishes a new one. The next picture is loaded off-screen first, so the tile never blinks.
+function camera(slot, tile) {
+  const fresh = (url) => url + (url.includes('?') ? '&' : '?') + 't=' + Date.now();
+  const every = Math.max(3, slot.every || 60) * 1000;
+  if (slot.video) {
+    const video = document.createElement('video');
+    Object.assign(video, {src: fresh(slot.video), poster: slot.image, autoplay: true, loop: true, muted: true, playsInline: true});
+    tile.timer = setInterval(() => { video.src = fresh(slot.video); }, Math.max(every, 60000));
+    return video;
+  }
+  const picture = document.createElement('img');
+  picture.src = fresh(slot.image);
+  tile.timer = setInterval(() => {
+    const next = new Image();
+    next.onload = () => { picture.src = next.src; };
+    next.src = fresh(slot.image);
+  }, every);
+  return picture;
 }
 function sound(tile) {
   // YouTube remembers its own mute setting, so tell each player explicitly.
@@ -67,19 +89,25 @@ function sound(tile) {
     JSON.stringify({event: 'command', func: tile.audio ? 'unMute' : 'mute', args: []}), 'https://www.youtube.com');
 }
 function render(state) {
-  layout = state.layout;
-  document.body.className = layout + (picking ? ' picking' : '');
+  document.body.className = state.layout;
   tiles.forEach((tile, i) => {
     const slot = state.slots[i], shown = state.layout === 'grid' || i < 5, audio = state.audio === i;
     const youtube = Boolean(slot) && slot.kind === 'youtube';
     // A tile is rebuilt only when its own stream or reload count changes;
     // YouTube switches sound in place, other players need a reload for it.
     const key = slot && shown ? JSON.stringify([slot.kind, slot.id, slot.nonce, youtube ? null : audio]) : '';
+    const place = tile.el.querySelector('.place');
+    if (place && slot) place.textContent = slot.place || '';   // arrives a moment after the stream does
     tile.el.classList.toggle('audio', Boolean(slot) && audio);
-    tile.audio = audio; tile.youtube = youtube;
-    // Repeated on every poll so a player can never drift away from muted.
-    if (key === tile.key) { sound(tile); return; }
+    // Sound is set when a stream starts and whenever the control page sends a sound command (a slot's Sound
+    // button, Mute all). Between those the player is left alone, so a volume or mute set by hand on a tile
+    // stays as it was set.
+    const told = tile.seq !== state.sound_seq;
+    tile.audio = audio; tile.youtube = youtube; tile.seq = state.sound_seq;
+    if (key === tile.key) { if (told) sound(tile); return; }
     tile.key = key;
+    tile.born = Date.now();
+    clearInterval(tile.timer);
     tile.el.replaceChildren();
     if (!key) {
       const empty = document.createElement('div');
@@ -88,24 +116,45 @@ function render(state) {
       tile.el.append(empty);
       return;
     }
-    const frame = document.createElement('iframe');
-    frame.allow = 'autoplay; encrypted-media; fullscreen; picture-in-picture';
-    frame.allowFullscreen = true;
-    frame.referrerPolicy = 'strict-origin-when-cross-origin';
-    frame.src = source(slot, !audio);
-    frame.onload = () => sound(tile);
+    const frame = slot.kind === 'camera' ? camera(slot, tile) : document.createElement('iframe');
+    if (slot.kind !== 'camera') {
+      frame.allow = 'autoplay; encrypted-media; fullscreen; picture-in-picture';
+      frame.allowFullscreen = true;
+      frame.referrerPolicy = 'strict-origin-when-cross-origin';
+      frame.src = source(slot, !audio);
+    }
+    // The player's own controls are not ready the instant the frame loads, so say it a few times early on.
+    frame.onload = () => [300, 1500, 4000].forEach((delay) => setTimeout(() => { if (tile.key === key) sound(tile); }, delay));
     const badge = document.createElement('div');
     badge.className = 'badge';
     badge.textContent = `${i + 1} · ${slot.title}`;
-    tile.el.append(frame, badge);
+    const where = document.createElement('div');
+    where.className = 'place';
+    where.textContent = slot.place || '';
+    tile.el.append(frame, badge, where);
   });
 }
+let latest = null;
 async function poll() {
-  // While the picker panel covers tiles, say so: the server pauses its check for repeated feeds.
-  try { render(await (await fetch('/api/state' + (picking ? '?panel=1' : ''))).json()); } catch (error) { /* server restarting */ }
+  try { render(latest = await (await fetch('/api/state')).json()); } catch (error) { /* server restarting */ }
   setTimeout(poll, 1500);
 }
 poll();
+// Live players (YouTube's above all) keep growing in memory for as long as they run: left alone for two
+// days, the wall's shared player process reached ~7 GB. Restart one player at a time, the oldest first,
+// every 15 minutes once it has played 2 hours. The tile with sound waits until 6 hours so listening is
+// rarely interrupted. A restarted live stream comes back at the live edge after a second or two.
+const REFRESH_AFTER = 2 * 3600e3, REFRESH_AUDIO_AFTER = 6 * 3600e3, REFRESH_GAP = 15 * 60e3;
+let lastRefresh = Date.now();
+setInterval(() => {
+  if (!latest || Date.now() - lastRefresh < REFRESH_GAP) return;
+  const due = tiles.filter((tile) => tile.key && Date.now() - tile.born > (tile.audio ? REFRESH_AUDIO_AFTER : REFRESH_AFTER))
+                   .sort((a, b) => a.born - b.born)[0];
+  if (!due) return;
+  due.key = null;  // forces render() to rebuild just this tile
+  lastRefresh = Date.now();
+  render(latest);
+}, 60e3);
 </script>
 </body>
 </html>

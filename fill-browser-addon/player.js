@@ -18,7 +18,9 @@
     const target=media.tagName==='IFRAME' ? media :
       media.closest('.html5-video-player,.video-player') ||
       media.closest('.jwplayer,.plyr,.video-js,[data-a-target="video-player"]') ||
-      (location.hostname==='beta.0neko.cc' && media.closest('.player[role="region"]')) || media;
+      (location.hostname==='beta.0neko.cc' && media.closest('.player[role="region"]')) ||
+      // anilast: the 16:9 box that holds the video and its control bar (what its own fullscreen expands).
+      (/(^|\.)anilast\.xyz$/.test(location.hostname) && media.closest('.aspect-video.select-none')) || media;
     const mediaPath=[];
     for(let el=media.parentElement;media!==target && el && el!==target;el=el.parentElement){
       mediaPath.push(el);el.classList.add(prefix+'-media-path');

@@ -24,6 +24,7 @@ for(const [name,markup,selector,url] of [
  ['Plyr','<div class="plyr"><div class="plyr__video-wrapper"><video></video></div><button id="native-control">Settings</button></div>','.plyr','https://0neko.cc/#/watch/1'],
  ['YouTube','<div class="html5-video-player"><div class="html5-video-container"><video></video></div><div class="ytp-chrome-bottom"><button id="native-control">Pause</button></div></div>','.html5-video-player','https://www.youtube.com/watch?v=test'],
  ['Twitch','<div class="video-player"><div data-a-target="video-player"><video></video></div><div><button id="native-control">Volume</button></div></div>','.video-player','https://www.twitch.tv/example'],
+ ['anilast','<div class="relative overflow-hidden select-none w-full has-controls-visible aspect-video rounded-xl bg-black"><video></video><div><button id="native-control" aria-label="Keyboard Shortcuts (?)">?</button><button aria-label="Fullscreen"><svg></svg></button></div></div>','.aspect-video','https://anilast.xyz/watch/60948/7'],
  ['Embedded player','<iframe id="eplayer"></iframe>','iframe','https://0neko.cc/#/watch/1']
 ]){
  const f=fixture(markup,url),target=f.w.document.querySelector(selector),originalParent=target.parentElement;
@@ -31,6 +32,11 @@ for(const [name,markup,selector,url] of [
  target.getBoundingClientRect=()=>({width:1440,height:710,
   left:137+parseFloat(target.style.getPropertyValue('--fb-left')||0),
   top:60+parseFloat(target.style.getPropertyValue('--fb-top')||0)});
+ if(name==='anilast'){
+  let native=false;const b=f.w.document.querySelector('[aria-label="Fullscreen"]');b.onclick=()=>native=true;
+  b.firstElementChild.dispatchEvent(new f.w.MouseEvent('click',{bubbles:true,cancelable:true}));
+  assert(!native,'anilast fullscreen must fill the window, not the screen');assert.strictEqual(f.messages.at(-1).command,'toggle');
+ }
  if(name==='0neko beta'){
   let native=false;const b=f.w.document.querySelector('[aria-label="Enter fullscreen"]');b.onclick=()=>native=true;
   b.firstElementChild.click();assert(!native,'Beta fullscreen must stay in monitor panel');assert.strictEqual(f.messages.at(-1).command,'toggle');

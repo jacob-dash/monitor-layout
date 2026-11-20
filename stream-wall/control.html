@@ -51,6 +51,19 @@
       </form>
     </div>
 
+    <div class="auto never">
+      <span class="label">Never show</span>
+      <div class="chips" id="blocked"></div>
+      <form id="blockForm" class="topic">
+        <input id="block" placeholder="Channel or phrase" autocomplete="off" maxlength="80">
+      </form>
+    </div>
+
+    <div class="seg" id="mode" role="group" aria-label="Source" hidden>
+      <button id="modeStreams" type="button" class="on">Streams</button>
+      <button id="modeCameras" type="button">Cameras</button>
+    </div>
+    <div class="chips cities" id="cities" hidden></div>
     <div class="heading"><h2 id="heading">Found for your topics</h2><button id="back" type="button" class="link" hidden>Back to found streams</button></div>
     <div class="results" id="results"></div>
   </section>

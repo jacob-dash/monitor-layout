@@ -7,23 +7,43 @@
       "about": "Eight live streams on the right monitor, with the picker and automatic finding.",
       "script": "stream_wall.py",
       "match": "stream_wall\\.py",
-      "stop": ["--stop"]
+      "stop": [
+        "--stop"
+      ]
+    },
+    {
+      "id": "market-wall",
+      "name": "Market Wall",
+      "about": "Live price tiles with charts under Messenger Dock on the right monitor.",
+      "script": "market_wall.py",
+      "match": "market_wall\\.py",
+      "stop": [
+        "--stop"
+      ]
     },
     {
       "id": "layout-lock",
       "name": "Layout lock",
       "about": "Keeps the saved panels, Messenger Dock and the Stream Wall in their places.",
       "script": "screen_layout.py",
-      "args": ["watch", "--interval", "0.5"],
+      "args": [
+        "watch",
+        "--interval",
+        "0.5"
+      ],
       "match": "screen_layout\\.py\"?\\s+watch(\\s|$)",
-      "stop": ["unlock"]
+      "stop": [
+        "unlock"
+      ]
     },
     {
       "id": "restore-layout",
       "name": "Restore layout now",
       "about": "Puts every saved window back once, including minimized ones.",
       "script": "screen_layout.py",
-      "args": ["restore"],
+      "args": [
+        "restore"
+      ],
       "once": true
     },
     {
@@ -31,7 +51,9 @@
       "name": "Taskbar button hider",
       "about": "Keeps the pinned panels out of the taskbar.",
       "script": "screen_layout.py",
-      "args": ["watch-taskbar"],
+      "args": [
+        "watch-taskbar"
+      ],
       "match": "screen_layout\\.py\"?\\s+watch-taskbar",
       "stop": "kill"
     },
@@ -49,7 +71,9 @@
       "about": "CPU, GPU, memory, disk and network figures inside the right taskbar.",
       "script": "taskbar_stats.py",
       "match": "taskbar_stats\\.py",
-      "stop": ["--stop"]
+      "stop": [
+        "--stop"
+      ]
     },
     {
       "id": "market-ticker",
@@ -57,12 +81,14 @@
       "about": "Scrolling prices along the bottom of the left monitor.",
       "script": "market_ticker.py",
       "match": "market_ticker\\.py",
-      "stop": ["--stop"]
+      "stop": [
+        "--stop"
+      ]
     },
     {
       "id": "privacy-cover",
-      "name": "Scroll Lock privacy cover",
-      "about": "Scroll Lock blacks out Messenger Dock.",
+      "name": "Black-out keys",
+      "about": "Scroll Lock blacks out Messenger Dock, Home the Stream Wall, End the Market Wall, Delete every monitor.",
       "exe": "MessengerDock/MonitorPrivacy.exe",
       "match": "MonitorPrivacy\\.exe",
       "stop": "kill"
