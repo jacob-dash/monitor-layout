@@ -1,5 +1,6 @@
 """Save and restore the left monitor's visible window bounds. Windows, stdlib only."""
 import argparse
+import fnmatch
 import ctypes as c
 from ctypes import wintypes as w
 import json
@@ -53,6 +54,9 @@ bind(g, 'CreateRectRgn', [c.c_int, c.c_int, c.c_int, c.c_int], w.HRGN)
 bind(g, 'DeleteObject', [w.HANDLE], w.BOOL)
 bind(u, 'SetWindowRgn', [w.HWND, w.HRGN, w.BOOL], c.c_int)
 bind(u, 'GetWindowRgnBox', [w.HWND, c.POINTER(w.RECT)], c.c_int)
+bind(u, 'GetWindow', [w.HWND, w.UINT], w.HWND)
+bind(u, 'GetWindowLongPtrW', [w.HWND, c.c_int], c.c_ssize_t)
+bind(u, 'SetWindowLongPtrW', [w.HWND, c.c_int, c.c_ssize_t], c.c_ssize_t)
 REGION_CACHE = {}
 
 DEFAULT = Path(__file__).with_name('left-monitor.json')
@@ -138,21 +142,23 @@ def capture(path):
         for saved in previous.get('windows', []):
             current, _ = match(saved, selected)
             if current:
-                for key in ('appearance', 'trim_border', 'hide_taskbar_button'):
+                for key in ('appearance', 'trim_border', 'hide_taskbar_button', 'clip'):
                     if key in saved:
                         current[key] = saved[key]
                 # The frame trim enlarges the physical window behind its clipped
                 # panel. Preserve the intended panel, not that hidden overhang.
                 if saved.get('trim_border'):
                     pad = saved['trim_border']
+                    pl, pt, pr, pb = pad if isinstance(pad, list) else [pad] * 4
                     l, t, r, b = current['bounds']
-                    current['bounds'] = [l+pad, t+pad, r-pad, b-pad]
+                    current['bounds'] = [l+pl, t+pt, r-pr, b-pb]
     profile = dict(version=1, monitor=monitor, windows=selected)
     if path.exists():
         # Windows pinned on other monitors are hand-added; recapture keeps them.
         selected.extend(saved for saved in previous.get('windows', []) if saved.get('monitor'))
-        if 'restore_minimized' in previous:
-            profile['restore_minimized'] = previous['restore_minimized']
+        for key in ('restore_minimized', 'hide_taskbars'):
+            if key in previous:
+                profile[key] = previous[key]
     # Keep the previous snapshot available when recapturing.
     if path.exists():
         path.with_suffix('.json.bak').write_bytes(path.read_bytes())
@@ -181,7 +187,7 @@ def app_identity(executable):
 
 def match(saved, available):
     candidates = [win for win in available if app_identity(win['exe']) == app_identity(saved['exe'])
-                  and win['window_class'] == saved['window_class']
+                  and fnmatch.fnmatchcase(win['window_class'], saved['window_class'])  # a trailing * allows a varying suffix
                   and win['title'].endswith(saved.get('title_suffix', ''))]
     # Exact identity first while this session is alive; titles often change with tabs.
     same = [win for win in candidates if win['hwnd'] == saved.get('hwnd')]
@@ -199,6 +205,28 @@ def match(saved, available):
 
 def close_enough(actual, desired, tolerance=1):
     return all(abs(a-b) <= tolerance for a, b in zip(actual, desired))
+
+def taskbars(rects):
+    """Taskbar windows (shown or hidden) that sit on any of the given monitor rectangles."""
+    found = []
+    @WINDOWPROC
+    def visit(hwnd, data):
+        name = c.create_unicode_buffer(64)
+        u.GetClassNameW(hwnd, name, 64)
+        if name.value in ('Shell_TrayWnd', 'Shell_SecondaryTrayWnd'):
+            bar = dict(bounds=bounds(hwnd, visible=False))
+            if any(inside_monitor(bar, dict(rect=rect)) for rect in rects):
+                found.append(hwnd)
+        return True
+    u.EnumWindows(visit, 0)
+    return found
+
+def hide_taskbars(profile, show=False):
+    """Keep the taskbars of the monitors listed in "hide_taskbars" out of sight, so panels can use the
+    whole screen. Windows still reserves the strip, so only pinned windows reach into it."""
+    for hwnd in taskbars(profile.get('hide_taskbars', [])):
+        if bool(u.IsWindowVisible(hwnd)) != show:
+            u.ShowWindowAsync(hwnd, 8 if show else 0)  # show without activating / hide
 
 def taskbar_buttons(profile, force_show=False):
     """Shell taskbar registration; leaves window styles and Alt+Tab intact."""
@@ -315,19 +343,27 @@ def clean_borders(profile, path, undo=False):
     path.write_text(json.dumps(profile, indent=2), encoding='utf-8')
     print('Borders removed and corners squared for the saved left-monitor windows; title bars preserved.')
 
+NEAREST = {}  # hwnd -> (wanted, resting) bounds of a window that would not go to the exact pixel
+
 def position(hwnd, desired, tolerance=1):
     # DWM excludes invisible resize borders. Convert desired visible bounds to
     # the outer window rectangle SetWindowPos expects, recalculating after resize.
+    # The exact pixel is always tried first: one pixel off leaves a seam of wallpaper
+    # between neighbouring panels. The tolerance only decides what is accepted when an
+    # app will not go there, and such a window is not nudged again until it moves.
     for _ in range(3):
         actual, outer = bounds(hwnd), bounds(hwnd, visible=False)
-        if close_enough(actual, desired, tolerance):
+        if actual == list(desired) or NEAREST.get(hwnd) == (tuple(desired), tuple(actual)):
             return
         l, t, r, b = [desired[i] + outer[i] - actual[i] for i in range(4)]
         if not u.SetWindowPos(hwnd, None, l, t, r-l, b-t, 0x0010 | 0x0004 | 0x0200):
             raise c.WinError(c.get_last_error())
         time.sleep(0.08)
-    if not close_enough(bounds(hwnd), desired, tolerance):
+    actual = bounds(hwnd)
+    if not close_enough(actual, desired, tolerance):
         raise ValueError('App refused the saved size (it may enforce a minimum size).')
+    if actual != list(desired):
+        NEAREST[hwnd] = (tuple(desired), tuple(actual))
 
 def position_panel(hwnd, saved):
     desired = saved['bounds']
@@ -338,15 +374,25 @@ def position_panel(hwnd, saved):
     # clip exactly at the saved panel edges. This
     # preserves the normal title bar and native resize/window-button behavior.
     l, t, r, b = desired
+    # trim_border may also be [left, top, right, bottom]. LibreWolf discards any window
+    # region the moment it is set, so its overhang is kept only on edges that face off
+    # the screen; a clip cannot hide it from the neighbouring monitor or panel.
+    tl, tt, tr, tb = trim if isinstance(trim, list) else [trim] * 4
     # trim_top pushes an app's own title bar above the panel, where the clip hides it.
-    position(hwnd, [l-trim, t-trim-saved.get('trim_top', 0), r+trim, b+trim], tolerance=0 if trim else 1)
+    position(hwnd, [l-tl, t-tt-saved.get('trim_top', 0), r+tr, b+tb], tolerance=0 if any((tl, tt, tr, tb)) else 1)
     if not saved.get('clip', True):
         return  # The app manages its own window region.
     outer = bounds(hwnd, visible=False)
     key = (tuple(outer), tuple(desired))
-    if REGION_CACHE.get(hwnd) == key:
+    box = w.RECT()
+    wanted = (l-outer[0], t-outer[1], r-outer[0], b-outer[1])
+    # The cache alone is not enough: Firefox/LibreWolf discards its window region on
+    # its own (e.g. leaving fullscreen), and its 3 px border then paints onto the
+    # middle monitor. Skip only while the live region still matches.
+    if REGION_CACHE.get(hwnd) == key and u.GetWindowRgnBox(hwnd, c.byref(box)) and \
+            (box.left, box.top, box.right, box.bottom) == wanted:
         return
-    region = g.CreateRectRgn(l-outer[0], t-outer[1], r-outer[0], b-outer[1])
+    region = g.CreateRectRgn(*wanted)
     if not region:
         raise c.WinError(c.get_last_error())
     if not u.SetWindowRgn(hwnd, region, True):
@@ -354,9 +400,28 @@ def position_panel(hwnd, saved):
         raise c.WinError(c.get_last_error())
     REGION_CACHE[hwnd] = key
 
+def is_above(hwnd, other):
+    for _ in range(2000):
+        hwnd = u.GetWindow(hwnd, 3)  # GW_HWNDPREV: the next window up the z-order
+        if not hwnd:
+            return False
+        if hwnd == other:
+            return True
+    return False
+
+def keep_stacked(stacked):
+    # Windows 11 draws a 2 px dark-mode frame inside each panel's edge, and no
+    # attribute or window region removes it from these apps. Each panel's bottom
+    # frame therefore overhangs the panel below, and a higher "z" panel is kept
+    # above its neighbour so the frame stays hidden. Focus is never changed.
+    stacked = [hwnd for _, hwnd in sorted(stacked, reverse=True)]
+    for upper, lower in zip(stacked, stacked[1:]):
+        if not is_above(lower, upper):
+            u.SetWindowPos(lower, upper, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0200)
+
 def restore(profile, dry_run=False, watch=False):
     target_monitor(profile)
-    available, used, messages = windows(), set(), []
+    available, used, messages, stacked = windows(), set(), [], []
     present = [m['rect'] for m in monitors()]
     for saved in profile['windows']:
         win, reason = match(saved, available)
@@ -391,15 +456,23 @@ def restore(profile, dry_run=False, watch=False):
                 position_panel(win['hwnd'], saved)
             if saved.get('appearance'):
                 appearance(win['hwnd'], saved['appearance'], force=not watch)
+            if saved.get('topmost') and not u.GetWindowLongPtrW(win['hwnd'], -20) & 0x00000008:
+                # Electron apps (Messenger Dock's clients) paint a few pixels past the edge they are
+                # clipped to, over whatever lies under them. A panel beside one is kept always on top
+                # so that overspill stays hidden, with no flicker when focus moves between them.
+                u.SetWindowPos(win['hwnd'], w.HWND(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
+            if 'z' in saved and not win['minimized']:
+                stacked.append((saved['z'], win['hwnd']))
         except (OSError, ValueError) as exc:
             messages.append(f'{label}: {exc}')
     if not dry_run:
+        keep_stacked(stacked)
         messages.extend(taskbar_buttons(profile))
     return messages
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=['capture', 'restore', 'watch', 'unlock', 'inspect', 'clean-borders', 'restore-borders', 'watch-taskbar', 'show-taskbar-buttons'])
+    parser.add_argument('command', choices=['capture', 'restore', 'watch', 'unlock', 'inspect', 'clean-borders', 'restore-borders', 'watch-taskbar', 'show-taskbar-buttons', 'show-taskbars'])
     parser.add_argument('--profile', type=Path, default=DEFAULT)
     parser.add_argument('--dry-run', action='store_true', help='Preview matching and positions without moving windows')
     parser.add_argument('--interval', type=float, default=2, help='Keep-mode interval in seconds (minimum 0.5)')
@@ -418,6 +491,10 @@ def main():
     profile = json.loads(args.profile.read_text(encoding='utf-8'))
     if profile.get('version') != 1:
         raise ValueError('Unsupported profile version.')
+    if args.command == 'show-taskbars':
+        hide_taskbars(profile, show=True)
+        print('Hidden taskbars are shown again. A running layout lock hides them again; unlock it first.')
+        return
     if args.command == 'show-taskbar-buttons':
         for saved in profile['windows']:
             if 'hide_taskbar_button' in saved:
@@ -493,11 +570,13 @@ def main():
     previous = None
     while True:
         if lock_stop.exists():
+            hide_taskbars(profile, show=True)  # Unlocking gives the taskbars back.
             return
         # Never fight a drag/resize. Wait for the next full interval after release.
         if not any(u.GetAsyncKeyState(key) & 0x8000 for key in (1, 2)):
             profile = json.loads(args.profile.read_text(encoding='utf-8'))
             try:
+                hide_taskbars(profile)
                 messages = restore(profile, watch=True)
             except (OSError, ValueError) as error:
                 messages = [str(error)]  # Wait through a disconnected monitor.

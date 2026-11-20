@@ -1,3 +1,5 @@
 Pillow
 psutil
 numpy
+websocket-client
+pywebview

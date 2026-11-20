@@ -151,7 +151,7 @@ static class VaultChecks {
                 ((TextBox)Field(control,"master")).Text="wrong password";Call(control,"UnlockOrCreate");Assert(!store.IsOpen,"Unlock button accepted wrong password");
                 ((TextBox)Field(control,"master")).Text=master;Call(control,"UnlockOrCreate");Assert(store.IsOpen && store.Entries.Count()==1 && VaultStore.IsFavorite(store.Entries.First()) && VaultStore.Tags(store.Entries.First()).Contains("Gaming"),"Unlock lost login organization metadata");
             }
-            using(var dock=new DockForm(new Preferences {PasswordsEnabled=true,MailEnabled=false,DiscordProfiles=new List<DiscordProfile>{new DiscordProfile {Name="Test",Executable="Missing.exe"}}},System.IO.Path.Combine(directory,"dock.kdbx"))) {
+            using(var dock=new DockForm(new Preferences {PasswordsEnabled=true,MailEnabled=false,NotesEnabled=false,DiscordProfiles=new List<DiscordProfile>{new DiscordProfile {Name="Test",Executable="Missing.exe"}}},System.IO.Path.Combine(directory,"dock.kdbx"))) {
                 var header=(Form)Field(dock,"header");
                 try {
                     var tabs=(List<TabButton>)Field(dock,"tabs");var profiles=(List<DiscordProfile>)Field(dock,"profiles");int index=profiles.FindIndex(p=>p!=null && p.PasswordManager);

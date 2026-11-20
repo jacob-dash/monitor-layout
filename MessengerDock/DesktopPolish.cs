@@ -96,7 +96,7 @@ namespace MessengerDock {
             restartItem.Click+=(s,e)=>RestartAccount(selected);menu.Items.Add(restartItem);
             menu.Items.Add("App settings...",null,(s,e)=>ShowAppSettings());
             menu.Items.Add("Exit Messenger Dock",null,(s,e)=>{exitRequested=true;Close();});
-            tray=new NotifyIcon {Icon=Icon,Text="Messenger Dock",Visible=false};
+            tray=new NotifyIcon {Icon=Icon,Text="Messenger Dock",Visible=preferences.HideTaskbarButton};
             var trayMenu=new ModernMenu();trayMenu.Items.Add("Open Messenger Dock",null,(s,e)=>RestoreFromTray());trayMenu.Items.Add("Exit",null,(s,e)=>{exitRequested=true;Close();});
             tray.ContextMenuStrip=trayMenu;tray.DoubleClick+=(s,e)=>RestoreFromTray();
             header.TileRequested=area=>{if(IsDisposed||closing)return;BeginInvoke((Action)(()=>{WindowState=FormWindowState.Normal;Bounds=ConstrainToWorkArea(area,Screen.FromRectangle(area).WorkingArea);Fit();QueueClientInputReset();SavePreferences();}));};
@@ -117,7 +117,7 @@ namespace MessengerDock {
         bool CanManageAccount(int index){return index>=0&&index<profiles.Count&&profiles[index]!=null&&!profiles[index].Removed&&!String.IsNullOrEmpty(profiles[index].InstanceId);}
         void CheckConnectionHealth() {
             for(int i=0;i<clients.Count;i++) {
-                if(IsClientClosed(i)||IsVaultClient(i))continue;
+                if(IsClientClosed(i)||IsVaultClient(i)||IsNotesClient(i))continue;
                 if(clients[i]==null && deadlines[i]!=DateTime.MinValue && deadlines[i]<DateTime.Now) {
                     connectionErrors[i]=IsMailClient(i)?"Mailspring has not shown its inbox yet. If its account setup window is open, finish adding your account there; this tab picks up the inbox automatically.":"Discord did not provide a usable window in time. Retry, or restart this account. Your login data is retained.";deadlines[i]=DateTime.MinValue;
                 }
@@ -187,21 +187,36 @@ namespace MessengerDock {
         void MoveAccount(int index,int direction,Action<int> refresh){if(index<0)return;var accounts=tabOrder.Where(CanManageAccount).ToList();int position=accounts.IndexOf(index),target=position+direction;if(position<0||target<0||target>=accounts.Count)return;int insertion=tabOrder.IndexOf(accounts[target]);tabOrder.Remove(index);tabOrder.Insert(insertion,index);NormalizePinnedOrder();LayoutChrome();SavePreferences();refresh(index);}
         static Color AccountAccent(DiscordProfile p){try{return String.IsNullOrEmpty(p.Accent)?Color.Empty:Chrome.Color(p.Accent);}catch{return Color.Empty;}}
         void HideToTray(){if(closing)return;if(vault!=null)vault.LockVault();foreach(var client in clients.Where(c=>c!=null))Native.ShowWindow(new IntPtr(client.Handle),0);header.Hide();Hide();tray.Visible=true;}
-        void RestoreFromTray(){Show();WindowState=FormWindowState.Normal;tray.Visible=false;SelectClient(selected);Fit();Native.SetForegroundWindow(Handle);QueueClientInputReset();}
+        void RestoreFromTray(){Show();WindowState=FormWindowState.Normal;tray.Visible=preferences.HideTaskbarButton;SelectClient(selected);Fit();Native.SetForegroundWindow(Handle);QueueClientInputReset();}
         public static void SetWindowsStartup(bool enabled) {
             using(var key=Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run")) {
                 if(enabled)key.SetValue("MessengerDock","\""+Application.ExecutablePath+"\"");else key.DeleteValue("MessengerDock",false);
             }
         }
+        [ComImport,Guid("56FDF342-FD6D-11d0-958A-006097C9A090"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface ITaskbarList {void HrInit();void AddTab(IntPtr window);void DeleteTab(IntPtr window);void ActivateTab(IntPtr window);void SetActiveAlt(IntPtr window);}
+        ITaskbarList taskbar;bool taskbarButtonHidden;
+        // Windows re-adds a removed taskbar button after some shell events, so
+        // the poll loop reapplies the hidden state. The tray icon stays visible
+        // while the button is hidden so the dock is always reachable.
+        void ApplyTaskbarButton() {
+            if(!IsHandleCreated||!Visible||(!preferences.HideTaskbarButton&&!taskbarButtonHidden))return;
+            try {
+                if(taskbar==null){taskbar=(ITaskbarList)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("56FDF344-FD6D-11d0-958A-006097C9A090")));taskbar.HrInit();}
+                if(preferences.HideTaskbarButton){taskbar.DeleteTab(Handle);taskbarButtonHidden=true;}
+                else{taskbar.AddTab(Handle);taskbarButtonHidden=false;}
+            } catch(Exception error){Storage.Log(error);taskbar=null;}
+        }
         void ShowAppSettings() {
-            using(var d=new PolishDialog("App settings",500,340)) {
+            using(var d=new PolishDialog("App settings",500,380)) {
                 var options=new FlowLayoutPanel {Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false};
                 var closeTray=new CheckBox {Text="Close button minimizes to the tray",AutoSize=true,Checked=preferences.CloseToTray,Margin=new Padding(0,4,0,14)};
                 var minimizeTray=new CheckBox {Text="Hide in the tray when minimized",AutoSize=true,Checked=preferences.MinimizeToTray,Margin=new Padding(0,4,0,14)};
                 var startup=new CheckBox {Text="Start Messenger Dock with Windows",AutoSize=true,Checked=preferences.StartWithWindows,Margin=new Padding(0,4,0,14)};
-                options.Controls.Add(closeTray);options.Controls.Add(minimizeTray);options.Controls.Add(startup);
+                var hideButton=new CheckBox {Text="Hide the taskbar button (use the tray icon instead)",AutoSize=true,Checked=preferences.HideTaskbarButton,Margin=new Padding(0,4,0,14)};
+                options.Controls.Add(closeTray);options.Controls.Add(minimizeTray);options.Controls.Add(hideButton);options.Controls.Add(startup);
                 options.Controls.Add(new Label {Text="Choose which accounts launch in Manage accounts.\nExit is always available from the tray or title-bar menu.",AutoSize=true,ForeColor=Chrome.Color("#b8b2a8"),Margin=new Padding(0,8,0,18)});
-                options.Controls.Add(PolishDialog.ActionButton("Save settings",()=>{try{if(startup.Checked!=preferences.StartWithWindows)SetWindowsStartup(startup.Checked);preferences.StartWithWindows=startup.Checked;preferences.CloseToTray=closeTray.Checked;preferences.MinimizeToTray=minimizeTray.Checked;SavePreferences();d.Close();}catch(Exception error){Storage.Log(error);MessageBox.Show(d,"Windows startup settings could not be saved. Other settings have not been changed.","App settings");}},true));d.Body.Controls.Add(options);d.ShowDialog(this);
+                options.Controls.Add(PolishDialog.ActionButton("Save settings",()=>{try{if(startup.Checked!=preferences.StartWithWindows)SetWindowsStartup(startup.Checked);preferences.StartWithWindows=startup.Checked;preferences.CloseToTray=closeTray.Checked;preferences.MinimizeToTray=minimizeTray.Checked;preferences.HideTaskbarButton=hideButton.Checked;if(tray!=null&&Visible)tray.Visible=preferences.HideTaskbarButton;ApplyTaskbarButton();SavePreferences();d.Close();}catch(Exception error){Storage.Log(error);MessageBox.Show(d,"Windows startup settings could not be saved. Other settings have not been changed.","App settings");}},true));d.Body.Controls.Add(options);d.ShowDialog(this);
             }
         }
     }

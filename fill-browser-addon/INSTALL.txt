@@ -1,11 +1,11 @@
-FILL BROWSER VIDEO 1.4.0
+FILL BROWSER VIDEO 1.4.3
 
 Click the player's fullscreen button to toggle video filling the current browser
 window. Playback itself does not enter window mode. The usual F shortcut and
 video double-click also use window mode on supported players. Escape exits.
 The toolbar button and Alt+Shift+V remain available.
 
-Supported: 0neko native/Plyr and anixo/JW embeds, YouTube, Twitch, Video.js.
+Supported: 0neko native/Plyr and anixo/JW embeds, anilast's own player, YouTube, Twitch, Video.js.
 Volume, pause, seek and native settings remain available. Move to the top edge
 for browser tabs, address bar and menu. No floating exit button is added.
 

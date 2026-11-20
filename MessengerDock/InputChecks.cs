@@ -57,7 +57,7 @@ static class InputChecks {
 
     }
     class TestDock : DockForm {
-        public TestDock() : base(new Preferences {PasswordsEnabled=false,MailEnabled=false,DiscordProfiles=new List<DiscordProfile>{new DiscordProfile {Name="Test",Executable="Missing.exe",TitleBarHeightDip=32}}}) {}
+        public TestDock() : base(new Preferences {PasswordsEnabled=false,MailEnabled=false,NotesEnabled=false,DiscordProfiles=new List<DiscordProfile>{new DiscordProfile {Name="Test",Executable="Missing.exe",TitleBarHeightDip=32}}}) {}
         // Skip production startup: no watchdog, hotkeys or real client discovery.
         protected override void OnShown(EventArgs e) {}
         // Noninteractive desktops have no system foreground window. Exercise
