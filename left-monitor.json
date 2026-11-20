@@ -33,7 +33,14 @@
         "33": 1,
         "34": 4294967294
       },
-      "trim_border": 3
+      "trim_border": [
+        3,
+        3,
+        0,
+        2
+      ],
+      "clip": false,
+      "z": 1
     },
     {
       "hwnd": 153815554,
@@ -52,7 +59,9 @@
         "33": 1,
         "34": 4294967294
       },
-      "trim_border": 0
+      "trim_border": 0,
+      "z": 3,
+      "clip": false
     },
     {
       "hwnd": 27333498,
@@ -71,7 +80,14 @@
         "33": 1,
         "34": 4294967294
       },
-      "trim_border": 0
+      "trim_border": [
+        2,
+        0,
+        0,
+        2
+      ],
+      "clip": false,
+      "z": 2
     },
     {
       "exe": "C:\\Users\\root\\OneDrive\\Documents\\ChatGPT\\Pepsi\\MessengerDock\\MessengerDock.exe",
@@ -86,17 +102,17 @@
       ],
       "bounds": [
         3840,
-        0,
+        1080,
         5760,
-        2088
+        2160
       ],
       "maximized": false,
       "clip": false,
       "restore_minimized": false
     },
     {
-      "exe": "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
-      "window_class": "Chrome_WidgetWin_1",
+      "exe": "C:\\Users\\root\\Anaconda3\\pythonw.exe",
+      "window_class": "WindowsForms10.Window.8.app.0.*",
       "title": "Stream Wall",
       "title_suffix": "Stream Wall",
       "monitor": [
@@ -109,17 +125,53 @@
         5760,
         0,
         7680,
-        2088
+        2160
       ],
       "maximized": false,
-      "trim_top": 45,
       "restore_minimized": false,
       "hide_taskbar_button": true,
       "appearance": {
         "33": 1,
         "34": 4294967294
-      }
+      },
+      "topmost": true,
+      "clip": false
+    },
+    {
+      "exe": "C:\\Users\\root\\Anaconda3\\pythonw.exe",
+      "window_class": "WindowsForms10.Window.8.app.0.*",
+      "title": "Market Wall",
+      "title_suffix": "Market Wall",
+      "monitor": [
+        3840,
+        0,
+        7680,
+        2160
+      ],
+      "bounds": [
+        3840,
+        0,
+        5760,
+        1080
+      ],
+      "maximized": false,
+      "restore_minimized": false,
+      "hide_taskbar_button": true,
+      "appearance": {
+        "33": 1,
+        "34": 4294967294
+      },
+      "clip": false,
+      "topmost": true
     }
   ],
-  "restore_minimized": true
+  "restore_minimized": true,
+  "hide_taskbars": [
+    [
+      3840,
+      0,
+      7680,
+      2160
+    ]
+  ]
 }

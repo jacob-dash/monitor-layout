@@ -15,6 +15,10 @@ if (Test-Path -LiteralPath (Join-Path $source 'src\userplugins\messengerCatchUp'
 $destination = Join-Path $source 'src\userplugins\messengerSidebar'
 New-Item -ItemType Directory -Path $destination -Force | Out-Null
 Copy-Item -Path (Join-Path $PSScriptRoot 'vencord\sidebar\*') -Destination $destination -Force
+# Keeps each docked client inside its window: no global hotkeys, game scanning or overlay.
+$isolation = Join-Path $source 'src\userplugins\messengerIsolation'
+New-Item -ItemType Directory -Path $isolation -Force | Out-Null
+Copy-Item -Path (Join-Path $PSScriptRoot 'vencord\isolation\*') -Destination $isolation -Force
 Push-Location $source
 try {
     & pnpm install --frozen-lockfile
@@ -32,5 +36,5 @@ if (!(Test-Path -LiteralPath (Join-Path $installed 'patcher.js'))) { throw 'Inst
 $backup = Join-Path $configDirectory ('VencordBackup-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 Copy-Item -LiteralPath $installed -Destination $backup -Recurse
 Copy-Item -Path (Join-Path $source 'dist\*') -Destination $installed -Force
-Write-Output "Installed Messenger Sidebar. Previous Vencord build: $backup"
+Write-Output "Installed Messenger Sidebar and Messenger Isolation. Previous Vencord build: $backup"
 Write-Output 'Restart the Discord accounts to load the plugin. Automatic Vencord updates are disabled for this custom build; Discord itself still updates normally.'

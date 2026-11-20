@@ -2,7 +2,9 @@
   if(window.__fillBrowserAuto) return;
   window.__fillBrowserAuto=true;
   const fullscreenSelector='[data-plyr="fullscreen"],.jw-icon-fullscreen,.ytp-fullscreen-button,[data-a-target="player-fullscreen-button"],.vjs-fullscreen-control'+
-    (location.hostname==='beta.0neko.cc' ? ',.player button[aria-label="Enter fullscreen"],.player button[aria-label="Exit fullscreen"]' : '');
+    (location.hostname==='beta.0neko.cc' ? ',.player button[aria-label="Enter fullscreen"],.player button[aria-label="Exit fullscreen"]' : '')+
+    // anilast's own player: one "Fullscreen" button in its control bar for both entering and leaving.
+    (/(^|\.)anilast\.xyz$/.test(location.hostname) ? ',.aspect-video.select-none button[aria-label="Fullscreen"]' : '');
   const send=command=>browser.runtime.sendMessage({type:'fill-browser-command',command}).catch(()=>{});
   const intercept=(event,command='toggle')=>{
     event.preventDefault();event.stopImmediatePropagation();send(command);

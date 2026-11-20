@@ -1,0 +1,10 @@
+{
+  "mod": "windows-11-taskbar-styler",
+  "theme": "",
+  "constants": [],
+  "resources": [],
+  "styles": {
+    "Taskbar.TaskbarFrame > Grid#RootGrid > Taskbar.TaskbarBackground > Grid > Rectangle#BackgroundFill": ["Fill=#1b1a18"],
+    "Rectangle#BackgroundStroke": ["Fill=#3a3834"]
+  }
+}

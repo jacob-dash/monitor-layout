@@ -137,3 +137,9 @@ Run install-mail.ps1 once to install Mailspring and the matching dark theme
 from the mailspring-theme folder. Only the main inbox window is docked;
 compose pop-outs and account setup stay ordinary windows. If Mailspring is
 still showing account setup, finish it there and the tab picks up the inbox.
+
+DISCORD ISOLATION
+The MessengerIsolation Vencord plugin (vencord/isolation, installed by
+install-sidebar.ps1) keeps each Discord client inside its window: no global
+hotkeys or push to talk, no game detection, and the in-game overlay is off.
+Shortcuts that work while Discord is focused are unaffected.

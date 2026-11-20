@@ -21,6 +21,10 @@ namespace MessengerDock {
             public int Length, Flags, ShowCmd; public Point Min, Max; public Rect Normal;
         }
         [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc callback, IntPtr data);
+        [DllImport("user32.dll")] public static extern IntPtr GetDC(IntPtr hwnd);
+        [DllImport("user32.dll")] public static extern int ReleaseDC(IntPtr hwnd, IntPtr dc);
+        [DllImport("gdi32.dll")] public static extern uint GetPixel(IntPtr dc, int x, int y);
+        [DllImport("user32.dll")] public static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint key, byte alpha, uint flags);
         [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hwnd);
         [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
         [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hwnd);
@@ -137,7 +141,7 @@ namespace MessengerDock {
     }
     public class DiscordProfile {
         public string Name="", Executable="Discord.exe", Folder="", Updater="";
-        public bool Closed,PasswordManager,Mail,Removed,Pinned;
+        public bool Closed,PasswordManager,Mail,Notes,Removed,Pinned;
         public bool LaunchAtStartup=true,StartupConfigured;
         public string Accent="";
         public int TitleBarHeightDip, ContentTitleBarHeightDip;
@@ -150,8 +154,10 @@ namespace MessengerDock {
         public bool Maximized,TelegramClosed; public bool DiscordTitleBar, TelegramTitleBar;
         public List<DiscordProfile> DiscordProfiles=new List<DiscordProfile>();
         public List<int> TabOrder=new List<int>();
-        public bool PasswordsEnabled=true,MailEnabled=true;
-        public bool CloseToTray,MinimizeToTray,StartWithWindows;
+        public bool PasswordsEnabled=true,MailEnabled=true,NotesEnabled=true;
+        // NewsMap listens on its own port and only answers its public host name.
+        public string NotesUrl="http://127.0.0.1:3001", NotesHost="localhost:3000";
+        public bool CloseToTray,MinimizeToTray,StartWithWindows,HideTaskbarButton;
         public VaultOptions Vault=new VaultOptions();
     }
     public static class Storage {
@@ -269,7 +275,7 @@ namespace MessengerDock {
         }
         public event EventHandler CloseRequested;
         readonly bool telegram,vault;
-        public bool Mail;
+        public bool Mail,Notes;
         public TabButton(string name,bool isTelegram,bool isVault=false) {
             Text=name; telegram=isTelegram; vault=isVault; FlatStyle=FlatStyle.Flat; FlatAppearance.BorderSize=0;
             BackColor=Chrome.Color("#1b1a18"); ForeColor=Chrome.Color("#b8b2a8");
@@ -319,6 +325,9 @@ namespace MessengerDock {
             } else if(Mail) {
                 using(var brush=new SolidBrush(Chrome.Color("#d9a657"))) using(var envelope=Chrome.Round(new RectangleF(10*s,7*s,16*s,12*s),2*s)) g.FillPath(brush,envelope);
                 using(var pen=new Pen(BackColor,1.4f*s)) g.DrawLines(pen,new[]{new PointF(11*s,8.5f*s),new PointF(18*s,14*s),new PointF(25*s,8.5f*s)});
+            } else if(Notes) {
+                using(var brush=new SolidBrush(Chrome.Color("#e58b6d"))) using(var page=Chrome.Round(new RectangleF(11.5f*s,5*s,13*s,16*s),2*s)) g.FillPath(brush,page);
+                using(var pen=new Pen(BackColor,1.3f*s)) for(int line=0;line<3;line++) g.DrawLine(pen,14.5f*s,(9.5f+line*3.5f)*s,(line==2?19.5f:21.5f)*s,(9.5f+line*3.5f)*s);
             } else Chrome.AppIcon(g,new RectangleF(10*s,5*s,16*s,16*s),telegram,Chrome.Color(telegram?"#56b6e8":"#d97757"));
             TextRenderer.DrawText(g,Text,Font,new Rectangle((int)(33*s),0,Width-(int)(61*s),Height),Selected?ActiveText:InactiveText,TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding|TextFormatFlags.EndEllipsis|TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix);
             if(!Accent.IsEmpty)using(var accent=new SolidBrush(Accent))g.FillEllipse(accent,22*s,18*s,5*s,5*s);
@@ -421,6 +430,22 @@ namespace MessengerDock {
             get { var p=base.CreateParams; p.ExStyle|=0x08000080; return p; }
         }
     }
+    // Electron apps keep an invisible ten-pixel resize border inside their window, and because they draw with
+    // DirectComposition that border is painted (in their background grey) even where a window region clips it
+    // away. Where the dock's monitor ends, the client window is kept on this monitor instead of hanging over the
+    // next one, which brings that strip inside the dock; this cover sits on the strip in the app's own colour.
+    // It never takes focus and lets every click through to the app beneath.
+    public class EdgeCover : Form {
+        public EdgeCover() {
+            Text="Messenger Dock Edge"; FormBorderStyle=FormBorderStyle.None; ShowInTaskbar=false;
+            StartPosition=FormStartPosition.Manual; AutoScaleMode=AutoScaleMode.None; BackColor=Color.FromArgb(18,18,20);
+        }
+        protected override bool ShowWithoutActivation { get { return true; } }
+        protected override CreateParams CreateParams {
+            get { var p=base.CreateParams; p.ExStyle|=0x08000080|0x00080000|0x00000020; return p; } // no-activate, tool, layered, click-through
+        }
+        protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); Native.SetLayeredWindowAttributes(Handle,0,255,2); }
+    }
     public class NativeHeaderLayout {
         public int Height, NavigationWidth, SystemWidth, UtilityWidth;
     }
@@ -461,11 +486,14 @@ namespace MessengerDock {
         readonly List<TabButton> tabs=new List<TabButton>();
         readonly Panel viewport=new Panel();
         readonly VaultControl vault;
+        readonly NotesControl notes;
         readonly Label status=new Label();
         readonly Label empty=new Label();
         readonly Panel bar=new BufferedPanel();
         readonly Panel headerSlot=new Panel();
         readonly HeaderWindow header=new HeaderWindow();
+        readonly EdgeCover leftEdge=new EdgeCover(), rightEdge=new EdgeCover();
+        Rectangle leftStrip, rightStrip; int stripsFor=-1;
         readonly ChromeButton minimize=new ChromeButton("Minimize","min"), maximize=new ChromeButton("Maximize","max"), close=new ChromeButton("Close Messenger Dock","close");
         readonly ChromeButton addClient=new ChromeButton("Add client","plus"), tabOverflow=new ChromeButton("All tabs","down"),
             navigationBack=new ChromeButton("Go back","back"), navigationForward=new ChromeButton("Go forward","forward");
@@ -510,7 +538,7 @@ namespace MessengerDock {
             profiles.Add(primary); profiles.Add(null);
             foreach(var profile in savedProfiles.Skip(1)) {
                 if(profile==null || String.IsNullOrWhiteSpace(profile.Executable) || profiles.Where(p=>p!=null).Any(p=>SameClient(p,profile))) continue;
-                profiles.Add(profile); names.Add(profile.PasswordManager?"Passwords":profile.Mail?"Mail":"Discord"); clients.Add(null); deadlines.Add(DateTime.MinValue);
+                profiles.Add(profile); names.Add(profile.PasswordManager?"Passwords":profile.Mail?"Mail":profile.Notes?"Notes":"Discord"); clients.Add(null); deadlines.Add(DateTime.MinValue);
             }
             if(preferences.PasswordsEnabled && !profiles.Any(p=>p!=null && p.PasswordManager)) {
                 profiles.Add(new DiscordProfile {Name="Passwords",Executable="@passwords",PasswordManager=true});
@@ -520,16 +548,21 @@ namespace MessengerDock {
                 profiles.Add(InstalledMail());
                 names.Add("Mail"); clients.Add(null); deadlines.Add(DateTime.MinValue);
             }
+            if(preferences.NotesEnabled && !profiles.Any(p=>p!=null && p.Notes)) {
+                profiles.Add(new DiscordProfile {Name="Notes",Executable="@notes",Notes=true});
+                names.Add("Notes"); clients.Add(null); deadlines.Add(DateTime.MinValue);
+            }
             foreach(var p in profiles.Where(p=>p!=null && !p.PasswordManager)){if(!p.LaunchAtStartup)p.Closed=true;else if(p.StartupConfigured)p.Closed=false;}
             tabOrder.AddRange(NormalizeTabOrder(preferences.TabOrder,clients.Count));
             NormalizePinnedOrder();
             activeDiscord=preferences.ActiveDiscord>=0 && preferences.ActiveDiscord<clients.Count && IsDiscordClient(preferences.ActiveDiscord)?preferences.ActiveDiscord:0;
             selected=preferences.Selected>=0 && preferences.Selected<clients.Count?preferences.Selected:0;
             if(IsClientClosed(selected)) selected=Enumerable.Range(0,clients.Count).FirstOrDefault(i=>!IsClientClosed(i));
+            // The app icon is the same orange controller mark the Discord tabs use.
             using(var bitmap=new Bitmap(64,64)) {
                 using(var g=Graphics.FromImage(bitmap)) {
-                    g.Clear(BackColor); using(var brush=new SolidBrush(ColorTranslator.FromHtml("#d97757"))) g.FillEllipse(brush,7,7,50,45);
-                    using(var pen=new Pen(BackColor,4)) { g.DrawLine(pen,20,25,44,25); g.DrawLine(pen,20,35,36,35); }
+                    g.SmoothingMode=SmoothingMode.AntiAlias; g.Clear(Color.Transparent);
+                    Chrome.AppIcon(g,new RectangleF(2,3,60,60),false,ColorTranslator.FromHtml("#d97757"));
                 }
                 var h=bitmap.GetHicon(); Icon=(Icon)Icon.FromHandle(h).Clone(); DestroyIcon(h);
             }
@@ -576,6 +609,7 @@ namespace MessengerDock {
             header.Controls.Add(bar);
             viewport.Controls.Add(empty);
             if(profiles.Any(p=>p!=null && p.PasswordManager)) {vault=new VaultControl(passwordVaultPath,preferences.Vault??(preferences.Vault=new VaultOptions()),()=>SavePreferences());vault.Visible=false;viewport.Controls.Add(vault);}
+            if(profiles.Any(p=>p!=null && p.Notes)) {notes=new NotesControl(preferences.NotesUrl,preferences.NotesHost,persistenceEnabled,uiScale);notes.Visible=false;viewport.Controls.Add(notes);}
             Controls.Add(viewport); Controls.Add(headerSlot);BuildRecovery();
             LayoutChrome();
             Resize+=(s,e)=>{ if(WindowState==FormWindowState.Minimized && vault!=null) vault.LockVault(); maximize.Maximized=WindowState==FormWindowState.Maximized; maximize.Invalidate(); Fit();if(WindowState==FormWindowState.Minimized && preferences.MinimizeToTray && tray!=null)BeginInvoke((Action)HideToTray); };
@@ -612,7 +646,7 @@ namespace MessengerDock {
         int S(float value) { return (int)Math.Round(value*uiScale); }
         bool AnyMenuVisible() { return menu.Visible || addMenu.Visible || overflowMenu.Visible; }
         void CreateClientTab(int index) {
-            var tab=new TabButton(ClientLabel(index),index==1,IsVaultClient(index)) {Mail=IsMailClient(index)};
+            var tab=new TabButton(ClientLabel(index),index==1,IsVaultClient(index)) {Mail=IsMailClient(index),Notes=IsNotesClient(index)};
             tab.Font=new Font("Segoe UI Variable Text",9f); tabs.Add(tab); if(!tabOrder.Contains(index)) tabOrder.Add(index); tabStrip.Controls.Add(tab);
             tab.ReorderMoved+=(s,e)=>DragTab(index,tab.PointToScreen(e.Location));
             tab.ReorderFinished+=(s,e)=>{ EndTabDrag(); SavePreferences(); };
@@ -909,7 +943,7 @@ namespace MessengerDock {
         }
         void SavePreferences(Rectangle r) {
             if(!persistenceEnabled)return;
-            Storage.Save("preferences.xml",new Preferences {X=r.X,Y=r.Y,Width=r.Width,Height=r.Height,Selected=selected,ActiveDiscord=activeDiscord,Maximized=WindowState==FormWindowState.Maximized,TelegramClosed=telegramClosed,TabOrder=tabOrder.ToList(),PasswordsEnabled=preferences.PasswordsEnabled,MailEnabled=preferences.MailEnabled,CloseToTray=preferences.CloseToTray,MinimizeToTray=preferences.MinimizeToTray,StartWithWindows=preferences.StartWithWindows,Vault=preferences.Vault,DiscordProfiles=profiles.Where(p=>p!=null).ToList()});
+            Storage.Save("preferences.xml",new Preferences {X=r.X,Y=r.Y,Width=r.Width,Height=r.Height,Selected=selected,ActiveDiscord=activeDiscord,Maximized=WindowState==FormWindowState.Maximized,TelegramClosed=telegramClosed,TabOrder=tabOrder.ToList(),PasswordsEnabled=preferences.PasswordsEnabled,MailEnabled=preferences.MailEnabled,NotesEnabled=preferences.NotesEnabled,NotesUrl=preferences.NotesUrl,NotesHost=preferences.NotesHost,HideTaskbarButton=preferences.HideTaskbarButton,CloseToTray=preferences.CloseToTray,MinimizeToTray=preferences.MinimizeToTray,StartWithWindows=preferences.StartWithWindows,Vault=preferences.Vault,DiscordProfiles=profiles.Where(p=>p!=null).ToList()});
         }
         void SavePreferences() { SavePreferences(WindowState==FormWindowState.Normal?Bounds:RestoreBounds); }
         void RenameDiscord() {
@@ -933,7 +967,7 @@ namespace MessengerDock {
                     addMenu.Items.Add(new ToolStripMenuItem("Reopen "+ClientLabel(i).Replace("&","&&"),null,(s,e)=>OpenClientTab(index)));
                 }
             }
-            var otherTabs=tabOrder.Where(i=>IsClientClosed(i) && (i==1 || IsVaultClient(i) || IsMailClient(i))).ToList();
+            var otherTabs=tabOrder.Where(i=>IsClientClosed(i) && (i==1 || IsVaultClient(i) || IsMailClient(i) || IsNotesClient(i))).ToList();
             if(otherTabs.Count>0) {
                 addMenu.Items.Add(new ToolStripSeparator());
                 foreach(int i in otherTabs) {
@@ -984,7 +1018,7 @@ namespace MessengerDock {
             return IntPtr.Zero;
         }
         void BeginConnect(int index,bool launch) {
-            if(IsVaultClient(index)) return;
+            if(IsVaultClient(index) || IsNotesClient(index)) return;
             if(IsClientClosed(index) || clients[index]!=null) return;
             connectionErrors.Remove(index);
             deadlines[index]=DateTime.Now.AddSeconds(index!=1 && !String.IsNullOrEmpty(profiles[index].InstanceId)?180:35);
@@ -1020,7 +1054,7 @@ namespace MessengerDock {
             UpdateChrome();
         }
         bool TryAttach(int index) {
-            if(IsVaultClient(index)) return false;
+            if(IsVaultClient(index) || IsNotesClient(index)) return false;
             var h=Find(index); if(h==IntPtr.Zero) return false;
             var p=new Native.Placement {Length=Marshal.SizeOf(typeof(Native.Placement))};
             if(!Native.GetWindowPlacement(h,ref p)) return false;
@@ -1062,6 +1096,8 @@ namespace MessengerDock {
         }
         void Poll() {
             if(closing) return;
+            ApplyTaskbarButton();
+            if(RestoreAroundSurfacedClient()) return;
             CheckConnectionHealth();
             for(int i=0;i<clients.Count;i++) {
                 if(clients[i]!=null && !clients[i].Matches()) { clients[i]=null; PersistClients(); }
@@ -1093,13 +1129,56 @@ namespace MessengerDock {
             // Recheck bounds without activation; FitClient does no work when
             // geometry already matches, preserving editor focus and selection.
             if(clients[selected]!=null && selected!=1 && Visible && WindowState!=FormWindowState.Minimized && !movingWindow && draggingTab<0)FitClient(selected,false);
+            UpdateEdges();
             UpdateChrome();
+        }
+        int surfacedTicks;
+        // Discord's tray icon, or launching Discord again, reshows a docked
+        // client while the dock is minimized or in the tray. That left the
+        // client floating without its tabs. Bring the dock back around it.
+        // Two polls in a row, so a window mid-hide during minimize is ignored.
+        bool RestoreAroundSurfacedClient() {
+            if(Visible && WindowState!=FormWindowState.Minimized) { surfacedTicks=0; return false; }
+            for(int i=0;i<clients.Count;i++) {
+                if(clients[i]==null || IsClientClosed(i)) continue;
+                var handle=new IntPtr(clients[i].Handle);
+                if(!Native.IsWindowVisible(handle) || Native.IsIconic(handle)) continue;
+                if(++surfacedTicks<2) return false;
+                surfacedTicks=0; SelectClient(i); RestoreFromTray(); return true;
+            }
+            surfacedTicks=0; return false;
+        }
+        int edgeTicks;
+        void UpdateEdges() {
+            var client=selected>=0 && selected<clients.Count?clients[selected]:null;
+            var h=client==null?IntPtr.Zero:new IntPtr(client.Handle);
+            bool live=client!=null && stripsFor==selected && !IsVaultClient(selected) && !IsNotesClient(selected) && Visible && WindowState!=FormWindowState.Minimized
+                && Native.IsWindowVisible(h) && !Native.IsIconic(h);
+            ShowEdge(leftEdge,live?leftStrip:Rectangle.Empty,h,1);
+            ShowEdge(rightEdge,live?rightStrip:Rectangle.Empty,h,-1);
+            edgeTicks++;
+        }
+        void ShowEdge(EdgeCover cover,Rectangle strip,IntPtr owner,int look) {
+            if(strip.IsEmpty) { if(cover.Visible) cover.Hide(); return; }
+            if(!cover.Visible || edgeTicks%8==0) {
+                // Take the app's colour from just inside the strip: the most common one down that column.
+                int x=look>0?strip.Right+1:strip.Left-2;
+                var counts=new Dictionary<uint,int>();
+                var dc=Native.GetDC(IntPtr.Zero);
+                try { for(int k=1;k<=11;k++) { uint pixel=Native.GetPixel(dc,x,strip.Top+strip.Height*k/12); if(pixel!=0xFFFFFFFF) { int n; counts.TryGetValue(pixel,out n); counts[pixel]=n+1; } } }
+                finally { Native.ReleaseDC(IntPtr.Zero,dc); }
+                if(counts.Count>0) { uint best=counts.OrderByDescending(pair=>pair.Value).First().Key; var colour=Color.FromArgb((int)(best&0xFF),(int)((best>>8)&0xFF),(int)((best>>16)&0xFF)); if(cover.BackColor!=colour) cover.BackColor=colour; }
+            }
+            if(!cover.Visible) cover.Show();
+            if(Native.GetStyle(cover.Handle,-8)!=owner) Native.SetStyle(cover.Handle,-8,owner); // above the app it covers
+            if(cover.Bounds!=strip) Native.SetWindowPos(cover.Handle,IntPtr.Zero,strip.X,strip.Y,strip.Width,strip.Height,0x0014);
         }
         bool IsVaultClient(int index) { return index>=0 && index<profiles.Count && profiles[index]!=null && profiles[index].PasswordManager; }
         int mailWatchTicks;
         bool IsMailClient(int index) { return index>=0 && index<profiles.Count && profiles[index]!=null && profiles[index].Mail; }
-        bool IsDiscordClient(int index) { return index>=0 && index<profiles.Count && index!=1 && !IsVaultClient(index) && !IsMailClient(index); }
-        string ClientLabel(int index) { return IsVaultClient(index)?"Passwords":index==1?"Telegram":IsMailClient(index)?"Mail":DiscordLabel(profiles[index]); }
+        bool IsNotesClient(int index) { return index>=0 && index<profiles.Count && profiles[index]!=null && profiles[index].Notes; }
+        bool IsDiscordClient(int index) { return index>=0 && index<profiles.Count && index!=1 && !IsVaultClient(index) && !IsMailClient(index) && !IsNotesClient(index); }
+        string ClientLabel(int index) { return IsVaultClient(index)?"Passwords":index==1?"Telegram":IsMailClient(index)?"Mail":IsNotesClient(index)?"Notes":DiscordLabel(profiles[index]); }
         bool IsClientClosed(int index) { return index==1?telegramClosed:profiles[index].Closed||profiles[index].Removed; }
         void OpenClientTab(int index) {
             if(index==1) telegramClosed=false; else profiles[index].Closed=false;
@@ -1171,10 +1250,10 @@ namespace MessengerDock {
             if(changed && IsVaultClient(selected) && vault!=null) vault.LockVault();
             selected=index;
             if(IsDiscordClient(index)) activeDiscord=index;
-            if(IsVaultClient(index)) {
+            if(IsVaultClient(index) || IsNotesClient(index)) {
                 for(int i=0;i<clients.Count;i++) if(clients[i]!=null) Native.ShowWindow(new IntPtr(clients[i].Handle),0);
                 ApplyTheme();UpdateChrome();
-                if(Visible && WindowState!=FormWindowState.Minimized) {SyncHeader();Native.SetForegroundWindow(Handle);vault.FocusVault();}
+                if(Visible && WindowState!=FormWindowState.Minimized) {SyncHeader();Native.SetForegroundWindow(Handle);if(IsNotesClient(index))notes.Open();else vault.FocusVault();}
                 return;
             }
             ApplyTheme();
@@ -1229,6 +1308,7 @@ namespace MessengerDock {
         protected virtual IntPtr GestureForegroundWindow() { return Native.GetForegroundWindow(); }
         void RestoreInputAfterWindowGesture(int index) {
             if(closing || editingLabel || movingWindow || draggingTab>=0 || index!=selected || WindowState==FormWindowState.Minimized || AnyMenuVisible()) return;
+            if(IsNotesClient(index)) return;
             if(IsVaultClient(index)) {
                 var active=GestureForegroundWindow();
                 if(vault!=null && (active==Handle || active==header.Handle)) vault.FocusVault();
@@ -1304,14 +1384,26 @@ namespace MessengerDock {
             contentHeight=viewport.ClientSize.Height+nativeTitle;
             var target=new Rectangle(origin.X-saved.DockLeft,origin.Y,
                 viewport.Width+saved.DockLeft+saved.DockRight,
-                // Chromium also composites its bottom resize strip inside the
-                // reported client bounds. Move that measured strip below the
-                // host clip without adding padding to the visible viewport.
-                contentHeight+saved.DockBottom+(discord?saved.DockBottom:0));
+                // Only the measured bottom frame. Adding it a second time pushed
+                // Discord's bottom row (user panel, message box) under the clip.
+                contentHeight+saved.DockBottom);
+            // The region does not stop an Electron window from painting its side insets, which would spill
+            // onto the next monitor or the window beside the dock (the Stream Wall). Keep the window inside
+            // the dock; the inset then falls inside the viewport, where an EdgeCover hides it.
+            var monitor=Rectangle.Intersect(Bounds,Screen.FromRectangle(Bounds).Bounds); // by bounds: asking by handle would create the window early
+            int cutLeft=Math.Max(0,Math.Min(saved.DockLeft,monitor.Left-target.Left));
+            int cutRight=Math.Max(0,Math.Min(saved.DockRight,target.Right-monitor.Right));
+            target=Rectangle.FromLTRB(target.Left+cutLeft,target.Top,target.Right-cutRight,target.Bottom);
+            if(index==selected) {
+                int top=origin.Y+nativeTitle, bottom=top+viewport.ClientSize.Height;
+                leftStrip=cutLeft>0?Rectangle.FromLTRB(target.Left,top,target.Left+cutLeft,bottom):Rectangle.Empty;
+                rightStrip=cutRight>0?Rectangle.FromLTRB(target.Right-cutRight,top,target.Right,bottom):Rectangle.Empty;
+                stripsFor=index;
+            }
             bool moved=!Native.GetWindowRect(h,out outer) || outer.Left!=target.X || outer.Top!=target.Y || outer.Right-outer.Left!=target.Width || outer.Bottom-outer.Top!=target.Height;
             if(moved) Native.SetWindowPos(h,IntPtr.Zero,target.X,target.Y,target.Width,target.Height,0x0014);
             if(moved || frameChanged) {
-                int clipLeft=saved.DockLeft;
+                int clipLeft=saved.DockLeft-cutLeft;
                 var region=Native.CreateRectRgn(clipLeft,nativeTitle,clipLeft+viewport.Width,contentHeight);
                 if(Native.SetWindowRgn(h,region,true)==0) Native.DeleteObject(region);
             }
@@ -1336,6 +1428,9 @@ namespace MessengerDock {
             bool attached=clients[selected]!=null, pending=deadlines[selected]>DateTime.Now;
             bool showVault=IsVaultClient(selected) && !IsClientClosed(selected);
             if(vault!=null) {vault.Visible=showVault;if(showVault)vault.BringToFront();}
+            bool showNotes=IsNotesClient(selected) && !IsClientClosed(selected);
+            if(notes!=null) {notes.Visible=showNotes;if(showNotes)notes.BringToFront();}
+            showVault|=showNotes; // both are drawn by the dock itself, with no desktop client to connect
             empty.Visible=false;UpdateRecovery(attached,pending,showVault);
             empty.Text=pending?"Connecting to "+names[selected]+"...":"Open "+names[selected]+" inside Messenger Dock\n\nRight-click the title bar and choose Connect to use your desktop client.";
             connectItem.Text="Connect "+names[selected]; connectItem.Enabled=!attached&&!pending; connectItem.Visible=!showVault && !attached && !IsClientClosed(selected);
@@ -1372,7 +1467,7 @@ namespace MessengerDock {
             if(keyboardHook!=IntPtr.Zero) { Native.UnhookWindowsHookEx(keyboardHook); keyboardHook=IntPtr.Zero; }
         }
         protected override void Dispose(bool disposing) {
-            if(disposing){tabAnimation.Dispose();if(tray!=null){tray.Visible=false;if(tray.ContextMenuStrip!=null)tray.ContextMenuStrip.Dispose();tray.Dispose();}}
+            if(disposing){tabAnimation.Dispose();leftEdge.Dispose();rightEdge.Dispose();if(tray!=null){tray.Visible=false;if(tray.ContextMenuStrip!=null)tray.ContextMenuStrip.Dispose();tray.Dispose();}}
             base.Dispose(disposing);
         }
         [StructLayout(LayoutKind.Sequential)]
