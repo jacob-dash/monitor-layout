@@ -1,0 +1,13 @@
+# Runs the same checks as Check.cmd on every push and pull request. Windows, because the helpers are.
+name: check
+on: [push, pull_request]
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install pyflakes
+      - run: python tools/check.py
