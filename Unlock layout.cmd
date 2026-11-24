@@ -1,3 +1,4 @@
 @echo off
 cd /d "%~dp0"
-"C:\Users\root\Anaconda3\python.exe" "%~dp0screen_layout.py" unlock
+call "%~dp0_python.cmd"
+"%PY%" "%~dp0screen_layout.py" unlock

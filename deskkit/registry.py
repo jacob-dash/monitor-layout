@@ -1,0 +1,50 @@
+"""Every port, every claimed key and every name the helpers find each other by. Look here before taking a new
+one, and add it here when you do: tests/test_registry.py fails when two entries collide.
+
+Programs outside this folder that take part (Nova in Desktop\\waifu, NewsMap, the SteelSeries key mappings) are
+listed too, since a clash with them is just as real. They cannot import this file; it records what they use.
+"""
+
+# Local web servers, all on 127.0.0.1.
+PORTS = {
+    'nova': 8777,          # Nova's page and API (Desktop\\waifu, "port" in her config.json)
+    'stream_wall': 8791,   # stream_wall.py: /wall and the control page
+    'market_wall': 8792,   # market_wall.py: /wall and the control page
+    'pause_key': 8797,     # media_pause_key.py: the Fill Browser Video add-on waits here (extensions only)
+}
+
+# Mutex names: a helper holds its name while it runs (deskkit.app).
+MUTEX = {
+    'market_wall': 'Local\\PepsiMarketWall',
+    'market_wall_site': 'Local\\PepsiWallSite',
+    'stream_wall': 'Local\\PepsiStreamWall',
+    'market_ticker': 'Local\\PepsiLeftMonitorMarketTape',
+    'taskbar_stats': 'Local\\PepsiTaskbarStats',
+    'layout_lock': 'Local\\PepsiLeftMonitorLayoutLock',
+    'taskbar_buttons': 'Local\\PepsiLeftMonitorTaskbarButtons',
+    'pause_key': 'Local\\PepsiPauseMediaKey',
+    'nova_mic_button': 'Local\\PepsiNovaMicButton',
+    'privacy': 'Local\\Pepsi.MonitorPrivacy',   # MessengerDock/MonitorPrivacy.exe (C#)
+}
+
+# Window titles other programs look windows up by. The layout lock (left-monitor.json) and the black-out keys
+# find the walls by exactly these, so no other window of ours may carry them.
+TITLES = {
+    'market_wall': 'Market Wall',
+    'market_wall_site': 'Wall Site',
+    'stream_wall': 'Stream Wall',
+}
+
+# Keys and buttons taken system-wide, and by whom. A key listed here does not reach other programs while its
+# owner runs. Nothing in this folder may claim a key that is not listed; add it first.
+KEYS = {
+    'Pause': 'media_pause_key.py: play or pause the current media',
+    'Scroll Lock': 'MonitorPrivacy.exe: black out Messenger Dock',
+    'Home': 'MonitorPrivacy.exe: black out the Stream Wall (M2 in SteelSeries GG)',
+    'End': 'MonitorPrivacy.exe: black out the Market Wall (M5)',
+    'Delete': 'MonitorPrivacy.exe: black out every monitor (M4)',
+    'F24': "Nova: her mic key, pressed for you by Mouse Button 5",
+    'Mouse Button 5': "nova_mic_button.py: Nova's mic on and off, while she runs",
+    'Mouse Button 4': 'librewolf_mute.pyw (home folder): mute LibreWolf',
+    'Alt+Shift+V': 'Fill Browser Video add-on: fill the window with the video (in the browser only)',
+}

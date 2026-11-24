@@ -1,3 +1,4 @@
 @echo off
 cd /d "%~dp0"
-start "" "C:\Users\root\Anaconda3\pythonw.exe" "%~dp0taskbar_stats.py"
+call "%~dp0_python.cmd"
+start "" "%PYW%" "%~dp0taskbar_stats.py"

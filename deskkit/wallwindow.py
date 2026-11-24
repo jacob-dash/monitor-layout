@@ -1,0 +1,71 @@
+"""The borderless browser windows (WebView2 through pywebview) that the walls and the site window live in.
+
+These functions take a pywebview window, or the handle of one, and put right what such a window gets wrong by
+itself. They are safe to call from the helper's own thread, and do nothing while the window is not up yet.
+"""
+import ctypes as c
+import ctypes.wintypes
+
+# Start-up arguments for the browser inside, set in WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS before pywebview is
+# imported. Sound and video start without a click; the microphone is given without a prompt at every start.
+AUTOPLAY = '--autoplay-policy=no-user-gesture-required'
+MICROPHONE = '--use-fake-ui-for-media-stream'
+
+_user = c.windll.user32
+_user.FindWindowExW.restype = c.c_void_p
+_user.FindWindowExW.argtypes = [c.c_void_p, c.c_void_p, c.c_wchar_p, c.c_wchar_p]
+_user.GetWindowRect.argtypes = [c.c_void_p, c.POINTER(c.wintypes.RECT)]
+_user.SetWindowPos.argtypes = [c.c_void_p, c.c_void_p, c.c_int, c.c_int, c.c_int, c.c_int, c.c_uint]
+_user.GetWindowLongPtrW.restype = _user.SetWindowLongPtrW.restype = c.c_ssize_t
+_user.GetWindowLongPtrW.argtypes = [c.c_void_p, c.c_int]
+_user.SetWindowLongPtrW.argtypes = [c.c_void_p, c.c_int, c.c_ssize_t]
+_user.ShowWindow.argtypes = [c.c_void_p, c.c_int]
+
+NOMOVE, NOZORDER, NOACTIVATE = 0x0002, 0x0004, 0x0010
+
+
+def handle(window):
+    """The Windows handle of a pywebview window, or None while it is not up (or is closing)."""
+    try:
+        return window.native.Handle.ToInt64()
+    except Exception:
+        return None
+
+
+def size(target):
+    """Width and height of a window in screen pixels, or None."""
+    box = c.wintypes.RECT()
+    if not (target and _user.GetWindowRect(target, c.byref(box))):
+        return None
+    return box.right-box.left, box.bottom-box.top
+
+
+def fill(window):
+    """Keep the page as large as its window. At some starts the browser inside is left the size the window's
+    inside had before its border was taken off, 22 pixels short on the right and 56 at the bottom, and it only
+    catches up when the window next changes size. So when the two differ, the window is made one pixel
+    smaller and put back, which is such a change. Returns True when it had to."""
+    form = handle(window)
+    if not form:
+        return False
+    browser = _user.FindWindowExW(_user.FindWindowExW(form, None, None, None), None, 'Chrome_WidgetWin_0', None)
+    outer, inner = size(form), size(browser)
+    if not (outer and inner) or (abs(outer[0]-inner[0]) <= 2 and abs(outer[1]-inner[1]) <= 2):
+        return False
+    for less in (1, 0):
+        _user.SetWindowPos(form, None, 0, 0, outer[0]-less, outer[1]-less, NOMOVE | NOZORDER | NOACTIVATE)
+    return True
+
+
+def as_tool_window(target):
+    """No button on the taskbar and no place in Alt+Tab. The style only takes while the window is hidden."""
+    _user.ShowWindow(target, 0)
+    _user.SetWindowLongPtrW(target, -20, (_user.GetWindowLongPtrW(target, -20) | 0x80) & ~0x40000)  # extended style: tool window, not app window
+    _user.ShowWindow(target, 4)  # shown again without taking the keyboard
+
+
+def square(target):
+    """Windows 11 gives a borderless window rounded corners and a hairline frame; take both away, so the page
+    meets the panels around it squarely. (33: corner preference, 1 = square. 34: border colour, 0xFFFFFFFE = none.)"""
+    for attribute, value in ((33, 1), (34, 0xFFFFFFFE)):
+        c.windll.dwmapi.DwmSetWindowAttribute(c.c_void_p(target), attribute, c.byref(c.c_uint(value)), 4)
