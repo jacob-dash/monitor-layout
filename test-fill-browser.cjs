@@ -84,4 +84,48 @@ popup.command('toggle');assert(nativeMenu.classList.contains('pepsi-window-playe
 popup.api.exit();assert.strictEqual(nativeMenu.parentNode,menuHome,'Restore native settings portal');popup.dom.window.close();
 assert(!css.includes('body * { visibility:hidden'),'Do not blanket-hide player controls');
 assert(!/target\s+\*\s*\{\s*visibility/.test(css),'Native auto-hide must control player descendants');
+// Pause-key helper link: a key press from the helper reaches the page's video
+// through background.js and mediakeys.js, pausing when playing and resuming when paused.
+(async()=>{
+ const vm=require('vm');
+ const dom=new JSDOM('<html><body><video id="ghost"></video><video id="main"></video></body></html>',{url:'https://beta.0neko.cc/watch/1/2',runScripts:'outside-only',pretendToBeVisual:true});
+ const w=dom.window,v=w.document.querySelector('#main'),ghost=w.document.querySelector('#ghost');
+ w.setInterval=()=>0;
+ v.getBoundingClientRect=()=>({width:1000,height:600,left:0,top:0});
+ ghost.getBoundingClientRect=()=>({width:0,height:0,left:0,top:0});
+ // A hidden player that always claims to be playing must not attract the key.
+ Object.defineProperty(ghost,'paused',{get:()=>false});let ghostPaused=false;ghost.pause=()=>ghostPaused=true;
+ let paused=true;Object.defineProperty(v,'paused',{get:()=>paused});
+ const fire=type=>v.dispatchEvent(new w.Event(type));
+ v.play=()=>{paused=false;fire('play');return Promise.resolve();};v.pause=()=>{paused=true;fire('pause');};
+ // Background script with a stand-in helper: next() resolves on a "key press".
+ let connectListener,waiting=[],results=[],logs=[];
+ const key=()=>new Promise(resolve=>{results.push(resolve);waiting.shift()({id:1,command:'toggle'});});
+ const sandbox={setTimeout,console,browser:{action:{onClicked:{addListener(){}}},
+  runtime:{onMessage:{addListener(){}},onConnect:{addListener:f=>connectListener=f}}},
+  fetch:(url,init)=>{const body=JSON.parse(init.body);
+   if(url.endsWith('/next'))return new Promise(resolve=>waiting.push(value=>resolve({json:async()=>value})));
+   if(url.endsWith('/result'))results.shift()(body.handled);
+   if(url.endsWith('/log'))logs.push(body.text);
+   return Promise.resolve({json:async()=>({})});}};
+ vm.runInNewContext(fs.readFileSync(path.join(p,'background.js'),'utf8'),sandbox);
+ const settle=()=>new Promise(resolve=>setTimeout(resolve,5));
+ w.browser={runtime:{connect:()=>{
+  const pageListeners=[],backListeners=[];
+  connectListener({name:'fill-browser-media',postMessage:m=>pageListeners.forEach(f=>f(m)),
+   onMessage:{addListener:f=>backListeners.push(f)},onDisconnect:{addListener(){}}});
+  return {postMessage:m=>backListeners.forEach(f=>f(m)),onMessage:{addListener:f=>pageListeners.push(f)},onDisconnect:{addListener(){}}};
+ }}};
+ w.eval(fs.readFileSync(path.join(p,'mediakeys.js'),'utf8'));
+ assert.strictEqual(waiting.length,0,'No helper link before a video has played');
+ v.play();await settle();assert.strictEqual(waiting.length,1,'Playing video opens the helper link');
+ assert.strictEqual(await key(),true);assert(paused,'Key pauses the playing video');
+ await settle();assert.strictEqual(await key(),true);assert(!paused,'Key resumes the paused video');
+ await settle();assert.strictEqual(await key(),true);assert(paused,'Key pauses again');
+ assert(!ghostPaused,'Hidden player is left alone');assert(logs.length,'Add-on reports what it did to the helper log');
+ Object.defineProperty(w.document,'visibilityState',{get:()=>'hidden'});w.document.dispatchEvent(new w.Event('visibilitychange'));
+ await settle();assert.strictEqual(await key(),false,'A paused video in a background tab is left to the media key');assert(paused);
+ dom.window.close();
+})().then(()=>{
 console.log('PASS: four player types; control containers and click handlers; offset correction; pause/seek retention; manual exit; Escape; cleanup; fullscreen button interception, F shortcut, no expansion on playback, and YouTube navigation.');
+}).catch(error=>{console.error(error);process.exit(1);});
