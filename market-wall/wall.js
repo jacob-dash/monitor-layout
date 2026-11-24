@@ -1,0 +1,338 @@
+// The Market Wall's page: tiles, strip, movers, live prices, and the two buttons (Nova, the site).
+// Served by market_wall.py with wall.html and wall.css; the data comes from its /api.
+const grid = document.getElementById('grid');
+// /wall?preview is a look at this page that changes nothing: it does not load Nova's page (two of her pages
+// would both listen), does not follow or set the view, and does not tell the server where the tiles are.
+// For checking a change in a second window while the real wall is in use.
+const PREVIEW = new URLSearchParams(location.search).has('preview');
+const esc = (text) => String(text ?? '').replace(/[&<>"]/g, (ch) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[ch]));
+function money(value, currency) {
+  const digits = Math.abs(value) < 10 ? (Math.abs(value) < 1 ? 4 : 3) : Math.abs(value) >= 10000 ? 0 : 2;
+  const text = value.toLocaleString('en-US', {minimumFractionDigits: digits, maximumFractionDigits: digits});
+  return currency === 'USD' || !currency ? text : `${text}<small>${esc(currency)}</small>`;
+}
+// Yahoo's markers for indices (^), futures (=F) and currencies (=X) are dropped from the label.
+const short = (symbol) => symbol.replace(/^\^/, '').replace(/=[FX]$/, '');
+// Axis numbers: no decimals for five-figure prices, so the labels stay inside the axis.
+const axisNum = (value) => Math.abs(value) >= 10000 ? Math.round(value).toLocaleString('en-US') : plain(value);
+const compact = (value) => value >= 1e9 ? `${(value / 1e9).toFixed(1)}B` : value >= 1e6 ? `${(value / 1e6).toFixed(1)}M` : value >= 1e3 ? `${Math.round(value / 1e3)}K` : String(Math.round(value));
+// Candles fill the top of the plot, volume the band below; heights are percentages of the plot.
+const PRICE_TOP = 3, PRICE_BOTTOM = 80, VOLUME_TOP = 84;
+function scale(tile) {
+  const candles = tile.candles || [];
+  const low = Math.min(tile.start, ...candles.map((c) => c[2])), high = Math.max(tile.start, ...candles.map((c) => c[1]));
+  return {low, high, y: (v) => PRICE_TOP + (1 - (v - low) / (high - low || 1)) * (PRICE_BOTTOM - PRICE_TOP)};
+}
+function graphics(tile) {
+  const candles = tile.candles || [];
+  if (!candles.length) return '<div class="g"></div>';
+  const {low, high, y} = scale(tile);
+  const step = 100 / candles.length, body = step * 0.72;
+  // Volume is scaled to its 90th percentile, so one opening or closing spike doesn't flatten every other bar.
+  const sorted = candles.map((c) => c[5] || 0).filter(Boolean).sort((a, b) => a - b);
+  const peak = Math.max(1, sorted[Math.floor(sorted.length * 0.9)] || 0);
+  let marks = '', volume = '';
+  candles.forEach(([open, top, bottom, close, , traded], i) => {
+    const x = i * step + step / 2, colour = close >= open ? 'var(--up)' : 'var(--down)';
+    const a = y(Math.max(open, close)), b = y(Math.min(open, close));
+    marks += `<line x1="${x.toFixed(2)}" x2="${x.toFixed(2)}" y1="${y(top).toFixed(2)}" y2="${y(bottom).toFixed(2)}" stroke="${colour}" stroke-width="1.5"/>` +
+             `<rect x="${(x - body / 2).toFixed(2)}" y="${a.toFixed(2)}" width="${body.toFixed(2)}" height="${Math.max(b - a, 0.5).toFixed(2)}" fill="${colour}"/>`;
+    if (traded) { const h = Math.min(1, traded / peak) * (100 - VOLUME_TOP); volume += `<rect x="${(x - body / 2).toFixed(2)}" y="${(100 - h).toFixed(2)}" width="${body.toFixed(2)}" height="${h.toFixed(2)}" fill="${colour}" opacity=".3"/>`; }
+  });
+  // Faint guides at the range's high, middle and low; the dashed line is what the change is measured against.
+  const guides = [high, (high + low) / 2, low].map((v) => `<line x1="0" x2="100" y1="${y(v).toFixed(2)}" y2="${y(v).toFixed(2)}" stroke="#ece8e1" stroke-width="1" opacity=".09"/>`).join('');
+  // On a day chart that reaches back into yesterday, a faint line marks where today's session opened.
+  const opened = tile.session ? candles.findIndex((c) => c[4] >= tile.session) : -1;
+  const divider = opened > 0 ? `<line x1="${(opened * step).toFixed(2)}" x2="${(opened * step).toFixed(2)}" y1="0" y2="100" stroke="#ece8e1" stroke-width="1" stroke-dasharray="2 3" opacity=".22" vector-effect="non-scaling-stroke"/>` : '';
+  const svg = `<svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">${guides}${divider}` +
+    `<line x1="0" x2="100" y1="${y(tile.start).toFixed(2)}" y2="${y(tile.start).toFixed(2)}" stroke="#8a847a" stroke-width="1" stroke-dasharray="3 4" opacity=".75"/>${volume}${marks}</svg>`;
+  // Price axis: the last price always; the reference line, the high and the low when there is room for them.
+  const placed = [], ticks = [];
+  const add = (value, cls, text) => { const top = y(value); if (placed.some((t) => Math.abs(t - top) < 11)) return; placed.push(top); ticks.push(`<span class="tick ${cls}" style="top:${top.toFixed(2)}%">${text}</span>`); };
+  add(tile.price, 'last ' + (tile.change >= 0 ? 'up' : 'down'), axisNum(tile.price));
+  add(tile.start, 'prev', axisNum(tile.start));
+  add(high, '', axisNum(high));
+  add(low, '', axisNum(low));
+  // The newest candle is stamped with the latest trade's time; label it where its bar starts instead.
+  const stamp = (i) => i < candles.length - 1 || candles.length < 3 ? candles[i][4] : 2 * candles[i - 1][4] - candles[i - 2][4];
+  const at = (i) => tickTime(stamp(Math.min(candles.length - 1, i)), tile.range);
+  const times = candles.length > 2 ? `<span>${at(0)}</span><span>${at(Math.floor(candles.length / 2))}</span><span>${at(candles.length - 1)}</span>` : '';
+  return `<div class="g"><div class="plot">${svg}</div><div class="axis">${ticks.join('')}</div><div class="times">${times}</div></div>`;
+}
+let ranges = [];
+// What each range button means, spelled out on every tile.
+const SPAN = {'6H': '6 hours', '12H': '12 hours', '1D': '1 day', '5D': '5 days', '1M': '1 month', '3M': '3 months', '6M': '6 months', '1Y': '1 year', '2Y': '2 years', '5Y': '5 years', '10Y': '10 years', 'MAX': 'All time'};
+const plain = (value) => value.toLocaleString('en-US', {minimumFractionDigits: Math.abs(value) < 10 ? 3 : 2, maximumFractionDigits: Math.abs(value) < 1 ? 4 : Math.abs(value) < 10 ? 3 : 2});
+// The label under the pointer: time of day for the short ranges, the date for the rest.
+// The day chart can include yesterday's session; its times carry the weekday so they aren't read as today's.
+function dayTime(date) {
+  return date.toLocaleString('en-US', date.toDateString() === new Date().toDateString() ?
+    {hour: 'numeric', minute: '2-digit'} : {weekday: 'short', hour: 'numeric', minute: '2-digit'});
+}
+function when(seconds, range) {
+  const date = new Date(seconds * 1000);
+  if (range === '1D' || range === '6H' || range === '12H') return dayTime(date);
+  if (range === '5D' || range === '1M') return date.toLocaleString('en-US', {month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'});
+  if (range === '10Y' || range === 'MAX') return date.toLocaleDateString('en-US', {month: 'short', year: 'numeric'});
+  return date.toLocaleDateString('en-US', {month: 'short', day: 'numeric', year: 'numeric'});
+}
+// Labels along the time axis: short enough for one line, and only the date beyond one day, so the label under
+// the newest (still forming) candle doesn't change with every trade.
+function tickTime(seconds, range) {
+  const date = new Date(seconds * 1000);
+  if (range === '1D' || range === '6H' || range === '12H') return dayTime(date);
+  if (['2Y', '5Y', '10Y', 'MAX'].includes(range)) return date.toLocaleDateString('en-US', {month: 'short', year: 'numeric'});
+  return date.toLocaleDateString('en-US', {month: 'short', day: 'numeric'});
+}
+const tiles = new Map();   // symbol -> the tile's data, kept so a streamed price can redraw it
+const changeText = (tile) => `${tile.change >= 0 ? '▲' : '▼'} ${Math.abs(tile.change).toFixed(2)}%` +
+  (tile.day_start ? `<span class="abs">${tile.price >= tile.day_start ? '+' : '−'}${Math.abs(tile.price - tile.day_start).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: tile.price < 1 ? 4 : 2})}</span>` : '');
+function render(data) {
+  const count = data.tiles.length;
+  ranges = data.ranges;
+  document.getElementById('empty')?.remove();
+  tiles.clear();
+  if (!count) { grid.style.gridTemplateColumns = grid.style.gridTemplateRows = '1fr'; grid.innerHTML = '<div id="empty">No symbols yet. Add some from the Markets tab of NewsMap\'s Desktop panel.</div>'; return; }
+  // As square a grid as the count allows on a 16:9 tile: 1, 2, 3, 4, 5, then 6 columns.
+  const columns = count <= 1 ? 1 : count <= 4 ? 2 : count <= 9 ? 3 : count <= 16 ? 4 : count <= 20 ? 5 : 6;
+  grid.style.gridTemplateColumns = `repeat(${columns}, 1fr)`;
+  grid.style.gridTemplateRows = `repeat(${Math.ceil(count / columns)}, 1fr)`;
+  grid.innerHTML = data.tiles.map((tile) => {
+    if (tile.error) return `<div class="tile" data-symbol="${esc(tile.symbol)}"><div class="in"><div class="row"><span class="symbol">${esc(short(tile.symbol))}</span></div><div class="note">No data right now</div></div></div>`;
+    tiles.set(tile.symbol, tile);
+    return `<div class="tile${tile.open ? ' live' : ''}${tile.stale ? ' stale' : ''}${tile.range !== data.range ? ' changing' : ''}" data-symbol="${esc(tile.symbol)}" title="${esc(tile.name)}${tile.open ? '' : ' · market closed'}${tile.stale ? ' · delayed' : ''}"><div class="in">
+      <div class="row"><span class="symbol">${esc(short(tile.symbol))}</span><span class="price">${money(tile.price, tile.currency)}</span></div>
+      <div class="row"><span class="name">${esc(tile.name)}</span><span class="change ${tile.change >= 0 ? 'up' : 'down'}">${changeText(tile)}</span></div>
+      <div class="chart">${graphics(tile)}<i class="cross"></i><div class="tip"></div><span class="tag">${esc(SPAN[tile.range] || tile.range)}</span></div>
+    </div></div>`;
+  }).join('');
+  if (pointer) readout(document.elementFromPoint(...pointer), pointer[0]);  // keep the read-out under a resting mouse
+}
+const element = (symbol) => [...grid.children].find((el) => el.dataset.symbol === symbol);
+let version = -1, polling = null;
+async function poll(soon) {
+  try { const data = await (await fetch('/api/board' + (peeks?.size ? '?peek=' + encodeURIComponent([...peeks].map(([symbol, peek]) => `${symbol}:${peek.range}`).join(',')) : ''))).json(); version = data.version; render(data); } catch (error) { /* server restarting */ }
+  if (!soon) { clearTimeout(polling); polling = setTimeout(poll, 15000); }
+}
+// A change made on the control page shows at once rather than at the next refresh.
+setInterval(async () => { try { const s = await (await fetch('/api/state')).json(); setSite(s.site); if (s.version !== version) poll(true); if (!PREVIEW && s.version >= seen) show(s.view || 'wall'); } catch (error) {} }, 2000);
+
+// Nova shares this window. Her page is loaded behind the wall as soon as she answers, without being asked
+// for, and stays loaded, so she hears and talks whichever of the two is showing and swapping is instant.
+// Which of the two is up is kept by the server ("view" in the state), so it survives a restart and Nova can
+// put herself up when she starts.
+const NOVA = 'http://127.0.0.1:8777';
+const nova = document.getElementById('nova'), swapNote = document.getElementById('swap-note');
+let view = 'wall', seen = 0;   // seen: the newest state version whose view has been applied
+// The connection to her. Her page reports what she is doing every two seconds (web/app.js in her folder) and
+// looks after its own link to her server: it reconnects, and reloads itself when she has been restarted. So
+// while it reports, it is left alone. While it is silent the wall asks her server whether it is there, and
+// loads the page when she has just come up, or (a few times at most) when a page that should be there is not.
+let page = null, heard = 0, loadedAt = 0, up = false, tries = 0;
+const alive = () => Date.now() - heard < 8000;
+function novaStatus() {
+  const [text, tone, more] =
+    !alive() ? (up && loadedAt ? ['connecting', '', 'her page is loading'] : ['offline', 'off', 'disconnected: she is not running; the wall connects by itself when she starts']) :
+    !page.link ? ['offline', 'off', 'disconnected: her page has lost her; it is reconnecting'] :
+    page.hearing ? ['hearing you', 'on', ''] :
+    page.transcribing ? ['hearing you', 'on', 'working out what you said'] :
+    page.speaking ? ['speaking', 'busy', ''] :
+    page.working ? ['working', 'busy', 'running a task'] :
+    page.busy ? ['thinking', 'busy', ''] :
+    page.mic && page.waiting ? ['needs a click', 'off', 'click her page once so it can use sound'] :
+    page.mic ? ['listening', 'on', ''] :
+    page.stt ? ['mic off', 'off', 'idle, not listening'] : ['idle', '', 'no speech recognition'];
+  document.getElementById('swap').className = tone;
+  document.getElementById('swap').title = `Show Nova (${more && more !== text ? `${text}: ${more}` : text})`;
+}
+async function tendNova() {
+  if (!alive()) {
+    const was = up;
+    try { await fetch(NOVA + '/api/status', {mode: 'no-cors', signal: AbortSignal.timeout(2500)}); up = true; } catch (error) { up = false; }
+    if (up && !alive() && (!was || !loadedAt || (Date.now() - Math.max(heard, loadedAt) > 20000 && tries < 3))) {
+      tries = was && loadedAt ? tries + 1 : 0;
+      loadedAt = Date.now();
+      nova.src = NOVA + '/?wall=' + loadedAt;   // a new address each time, so a page that failed is not kept
+    }
+  }
+  novaStatus();
+}
+addEventListener('message', (event) => {
+  if (event.origin !== NOVA || event.source !== nova.contentWindow || event.data?.nova !== 'status') return;
+  page = event.data; heard = Date.now(); up = true; tries = 0;
+  novaStatus();
+});
+if (!PREVIEW) { setInterval(tendNova, 3000); tendNova(); }
+function put(next) {
+  view = next;
+  siteButton.classList.toggle('on', next === 'site');
+  nova.hidden = next !== 'nova';
+  if (PREVIEW) return;
+  seen = Infinity;   // until the server has the change, an older state must not undo it
+  fetch('/api/action', {method: 'POST', body: JSON.stringify({do: 'view', view: next})})
+    .then((reply) => reply.json()).then((s) => { seen = s.version || 0; }, () => { seen = 0; });
+}
+function show(next, asked) {
+  if (next === view) return;
+  if (next === 'nova' && !(loadedAt && (alive() || up))) {
+    // Her page is not there to show. When the saved view asked for her (a restart, or her own start-up),
+    // leave it asking: the next check tries again. A click says why.
+    if (asked) {
+      swapNote.textContent = 'Nova isn\'t running. Start her with run.bat; the wall connects to her by itself.';
+      swapNote.hidden = false;
+      clearTimeout(swapNote.hide);
+      swapNote.hide = setTimeout(() => { swapNote.hidden = true; }, 5000);
+    }
+    return;
+  }
+  put(next);
+}
+document.getElementById('swap').addEventListener('click', () => show('nova', true));
+// The site button is there while a site is set on the control page. The site is a window of its own that
+// market_wall.py lays over the chart tiles, and only them, while the view is "site": this strip stays in
+// view, so the same button brings the charts back. The page tells the server where its tiles are.
+const siteButton = document.getElementById('site');
+function setSite(site) {
+  const on = !!site?.url;
+  if (on) { let host = site.url; try { host = new URL(site.url).host; } catch (error) {} siteButton.title = view === 'site' ? 'Back to the charts' : `Show ${site.name || 'the site'} over the charts (${host})`; siteButton.setAttribute('aria-label', siteButton.title); }
+  if (siteButton.hidden === !on) return;
+  siteButton.hidden = !on;
+  document.getElementById('strip').style.setProperty('--site', on ? '28px' : '0px');
+}
+siteButton.addEventListener('click', () => show(view === 'site' ? 'wall' : 'site', true));
+function reportTiles() {
+  if (PREVIEW) return;
+  const box = grid.getBoundingClientRect();
+  fetch('/api/area', {method: 'POST', body: JSON.stringify({left: box.left, top: box.top, width: box.width, height: box.height, scale: devicePixelRatio})}).catch(() => {});
+}
+new ResizeObserver(reportTiles).observe(grid);
+setInterval(reportTiles, 10000);   // and again now and then: a restarted server has forgotten
+// The button on Nova's own page asks for the wall back.
+addEventListener('message', (event) => { if (event.origin === NOVA && event.data === 'show-wall') show('wall'); });
+
+// Live prices: the server pushes every trade it hears the moment it arrives. The price, the change and the
+// newest candle are updated in place; nothing waits for a refresh.
+const pending = new Set();
+function paint() {
+  for (const symbol of pending) {
+    const tile = tiles.get(symbol), el = element(symbol);
+    if (!tile || !el) continue;
+    const price = el.querySelector('.price'), change = el.querySelector('.change'), box = el.querySelector('.chart');
+    price.innerHTML = money(tile.price, tile.currency);
+    change.innerHTML = changeText(tile);
+    change.className = 'change ' + (tile.change >= 0 ? 'up' : 'down');
+    box.querySelector('.g').outerHTML = graphics(tile);
+  }
+  pending.clear();
+}
+function listen() {
+  const source = new EventSource('/api/stream');
+  source.onmessage = (event) => {
+    const tick = JSON.parse(event.data), tile = tiles.get(tick.symbol), chip = strip.get(tick.symbol);
+    if (chip) {  // a futures or macro number in the strip
+      chip.price = tick.price;
+      chip.change = chip.day_start ? (tick.price / chip.day_start - 1) * 100 : 0;
+      const el = document.querySelector(`.fut[data-symbol="${CSS.escape(tick.symbol)}"]`);
+      if (el) { el.querySelector('.p').textContent = plain(chip.price); const c = el.querySelector('.c'); c.textContent = signed(chip.change); c.className = 'c ' + (chip.change >= 0 ? 'up' : 'down'); }
+    }
+    if (!tile) return;
+    tile.price = tick.price;
+    tile.change = tile.day_start ? (tick.price / tile.day_start - 1) * 100 : 0;   // always today's change
+    const last = tile.candles?.[tile.candles.length - 1];
+    if (last) { last[3] = tick.price; last[1] = Math.max(last[1], tick.price); last[2] = Math.min(last[2], tick.price); }
+    if (!pending.size) requestAnimationFrame(paint);  // at most one redraw per frame, however fast ticks arrive
+    pending.add(tick.symbol);
+  };
+  source.onerror = () => { source.close(); setTimeout(listen, 2000); };
+}
+
+// The wall shows every symbol on one range. The mouse wheel over a tile is a temporary look at that one
+// symbol on another range (down for longer, up for shorter); a few seconds after the pointer leaves, the
+// tile goes back to the wall's range. Nothing is saved.
+const peeks = new Map();   // symbol -> {range, leave: timer}
+document.addEventListener('wheel', (event) => {
+  if (event.target.closest?.('#side')) return;   // the movers lists scroll normally
+  event.preventDefault();
+  const el = event.target.closest?.('.tile[data-symbol]'), symbol = el?.dataset.symbol, tile = tiles.get(symbol);
+  if (!tile) return;
+  const peek = peeks.get(symbol) || {range: tile.range, leave: null, settle: null};
+  const next = ranges[Math.min(ranges.length - 1, Math.max(0, ranges.indexOf(peek.range) + (event.deltaY > 0 ? 1 : -1)))];
+  if (!next || next === peek.range) return;
+  peek.range = next;
+  peeks.set(symbol, peek);
+  el.classList.add('changing');
+  el.querySelector('.tag').textContent = SPAN[next] || next;
+  clearTimeout(peek.settle);
+  peek.settle = setTimeout(() => poll(true), 200);   // one fetch once the wheel stops turning
+}, {passive: false});
+grid.addEventListener('mouseover', (event) => {
+  // Entering a tile cancels its pending return; leaving one starts it.
+  const symbol = event.target.closest?.('.tile[data-symbol]')?.dataset.symbol;
+  for (const [key, peek] of peeks) {
+    clearTimeout(peek.leave);
+    if (key !== symbol) peek.leave = setTimeout(() => { peeks.delete(key); poll(true); }, 5000);
+  }
+});
+grid.addEventListener('mouseleave', () => {
+  for (const [key, peek] of peeks) { clearTimeout(peek.leave); peek.leave = setTimeout(() => { peeks.delete(key); poll(true); }, 5000); }
+});
+let pointer = null;  // where the mouse last was, so the read-out survives a redraw
+function readout(target, clientX) {
+  const box = target?.closest?.('.chart'), symbol = box?.closest('.tile')?.dataset.symbol, tile = tiles.get(symbol);
+  for (const other of grid.querySelectorAll('.chart.hover')) if (other !== box) other.classList.remove('hover');
+  if (!tile?.candles?.length) return;
+  const area = box.querySelector('.plot').getBoundingClientRect(), count = tile.candles.length;
+  const index = Math.min(count - 1, Math.max(0, Math.floor((clientX - area.left) / area.width * count)));
+  const [open, high, low, close, time, traded] = tile.candles[index];
+  const x = (index + 0.5) / count * area.width, tip = box.querySelector('.tip');
+  box.querySelector('.cross').style.left = `${x}px`;
+  // The candle's high in green and low in red, no letters; the close is coloured by the candle's direction.
+  tip.innerHTML = `<b>${when(time, tile.range)}</b> &nbsp;<b class="${close >= open ? 'up' : 'down'}">${plain(close)}</b><br>` +
+    `<b class="up">${plain(high)}</b> &nbsp;<b class="down">${plain(low)}</b>${traded ? ` &nbsp;<span>Vol ${compact(traded)}</span>` : ''}`;
+  box.classList.add('hover');
+  // Keep the label inside the tile: to the right of the hairline, or to its left near the right edge.
+  const width = tip.offsetWidth;
+  tip.style.left = `${x + 8 + width > area.width ? Math.max(0, x - 8 - width) : x + 8}px`;
+}
+grid.addEventListener('mousemove', (event) => { pointer = [event.clientX, event.clientY]; readout(event.target, event.clientX); });
+grid.addEventListener('mouseleave', () => { pointer = null; for (const box of grid.querySelectorAll('.chart.hover')) box.classList.remove('hover'); });
+// The strip and the movers column. Strip prices also tick live; breadth, sectors and movers refresh every half minute.
+const strip = new Map();
+const signed = (value) => `${value >= 0 ? '+' : '−'}${Math.abs(value).toFixed(2)}%`;
+function renderExtras(data) {
+  strip.clear();
+  for (const item of data.strip) strip.set(item.symbol, item);
+  const futures = data.strip.map((item) => `<div class="fut${item.open ? ' live' : ''}" data-symbol="${esc(item.symbol)}"><div class="l">${esc(item.label)}</div><div class="v"><span class="p">${plain(item.price)}</span><span class="c ${item.change >= 0 ? 'up' : 'down'}">${signed(item.change)}</span></div></div>`).join('');
+  const b = data.breadth;
+  const tint = (change) => `rgba(${change >= 0 ? '127,191,143' : '224,108,108'},${Math.min(0.46, 0.07 + Math.abs(change) / 3 * 0.39).toFixed(2)})`;
+  const sectors = (data.sectors || []).map((s) => `<div class="sec" style="--heat:${tint(s.change)}" title="${esc(s.name)} sector"><span class="l">${esc(s.name)}</span><b>${signed(s.change)}</b></div>`).join('');
+  document.getElementById('strip-data').innerHTML =`<div class="futures">${futures}</div>` +
+    `<div class="breadth"><div class="bcell"><span class="l">S&amp;P 100 breadth</span>${b ? `<span class="v" title="${b.up} of the ${b.of} members are up today, ${b.down} are down"><span class="up">${b.up} up</span><span class="down">${b.down} down</span></span><i class="split"><i style="width:${(b.up / Math.max(1, b.up + b.down) * 100).toFixed(1)}%"></i></i>` : '<span class="wait">waiting for data</span>'}</div><div class="sectors">${sectors}</div></div>`;
+  const list = (key, title, items) => {
+    if (!items?.length) return '';
+    const biggest = Math.max(...items.map((m) => Math.abs(m.change)), 0.01);
+    return `<section class="list"><h3>${title}<small>${items.length}</small></h3><div class="rows" data-list="${key}">` + items.map((m) => {
+      const width = (Math.abs(m.change) / biggest * 100).toFixed(1), tone = m.change >= 0 ? '127,191,143' : '224,108,108';
+      return `<div class="mover" title="${esc(m.name)}" style="background:linear-gradient(to left, rgba(${tone},.13) ${width}%, transparent ${width}%)"><b>${esc(m.symbol)}</b><span>${m.price != null ? plain(m.price) : ''}</span><i class="${m.change >= 0 ? 'up' : 'down'}">${signed(m.change)}</i></div>`;
+    }).join('') + '</div></section>';
+  };
+  // A refresh keeps each list where it was scrolled to.
+  const side = document.getElementById('side');
+  const kept = Object.fromEntries([...side.querySelectorAll('.rows')].map((rows) => [rows.dataset.list, rows.scrollTop]));
+  side.innerHTML = list('gainers', 'Top gainers', data.movers?.gainers) + list('losers', 'Top losers', data.movers?.losers) + list('active', 'Most active', data.movers?.active);
+  for (const rows of side.querySelectorAll('.rows')) rows.scrollTop = kept[rows.dataset.list] || 0;
+}
+// Show a list's scrollbar while it scrolls and for a moment after.
+document.getElementById('side').addEventListener('scroll', (event) => {
+  const rows = event.target;
+  rows.classList.add('scrolling');
+  clearTimeout(rows.hideBar);
+  rows.hideBar = setTimeout(() => rows.classList.remove('scrolling'), 900);
+}, true);
+async function extras() {
+  try { renderExtras(await (await fetch('/api/extras')).json()); } catch (error) { /* keep what is shown */ }
+  setTimeout(extras, 30000);
+}
+poll();
+listen();
+extras();

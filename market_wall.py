@@ -19,7 +19,7 @@ import time
 import urllib.parse
 import urllib.request
 
-from deskkit import app, registry, wallwindow, win
+from deskkit import app, net, registry, store, wallwindow, win
 from deskkit.localserver import LocalHandler
 
 BASE = Path(__file__).resolve().parent
@@ -35,7 +35,6 @@ PORT, MAX_SYMBOLS = registry.PORTS['market_wall'], 24
 # merged down to fit, so a stock's day of 78 five-minute bars is drawn as 39 ten-minute candles.
 DAY_CANDLES, LONG_CANDLES = 48, 48
 SESSION_BARS = 78  # one regular stock session (9:30-16:00) of 5-minute bars
-AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36'
 # Button label -> Yahoo range, sample interval, seconds a fetched series stays fresh.
 HOURS = {'6H': 6, '12H': 12}  # ranges that are the last so many hours of trading, in 5-minute bars
 RANGES = {'6H': ('5d', '5m', 30), '12H': ('5d', '5m', 30), '1D': ('1d', '5m', 30), '5D': ('5d', '30m', 300), '1M': ('1mo', '90m', 900), '3M': ('3mo', '1d', 3600),
@@ -66,10 +65,7 @@ live = {}  # symbol -> (price, time it traded) from the streaming feeds
 listeners = set()  # one queue per open wall page; every tick is pushed to all of them
 sockets = {}  # feed name -> its open websocket, closed to make the feed resubscribe
 
-def fetch(url):
-    request = urllib.request.Request(url, headers={'User-Agent': AGENT})
-    with urllib.request.urlopen(request, timeout=10) as response:
-        return json.load(response)
+fetch = net.get_json  # every feed the wall reads answers in JSON
 
 def coinbase_day(symbol):
     """The last 24 hours of 5-minute bars from Coinbase, oldest first, as (open, high, low, close, time, volume)
@@ -244,7 +240,7 @@ def feed(name, url, subscribe, read, wanted, always=()):
                     read(json.loads(message))
                 except (ValueError, KeyError, TypeError, IndexError):
                     pass  # Not a price message.
-            sockets[name] = websocket.WebSocketApp(url, header=['User-Agent: '+AGENT, 'Origin: https://finance.yahoo.com'],
+            sockets[name] = websocket.WebSocketApp(url, header=['User-Agent: '+net.AGENT, 'Origin: https://finance.yahoo.com'],
                                                    on_open=opened, on_message=received)
             sockets[name].run_forever(ping_interval=30, ping_timeout=10)
         time.sleep(2)
@@ -314,9 +310,7 @@ def search(query):
             for item in found.get('quotes', []) if item.get('symbol')]
 
 def save():
-    temporary = STATE.with_suffix('.tmp')
-    temporary.write_text(json.dumps(state, indent=2), encoding='utf-8')
-    temporary.replace(STATE)
+    store.save_json(STATE, state)
 
 started_site = 0
 def ensure_site():
@@ -335,8 +329,9 @@ def run_site():
     the strip above them, with the button that swaps the two, and the movers beside them stay in view. It is a
     separate program with a browser profile of its own (SITE_DATA): nothing to do with Edge, so Edge never
     opens a tab in it, and its sign-in is kept between starts. Which site, whether it is showing and where the
-    tiles are is read from the wall's own server four times a second. It leaves when the wall stops, when the
-    site is removed, or when the wall has not answered for ten seconds."""
+    tiles are is read from the wall's own server four times a second. A restart of the wall does not touch it:
+    a call in it goes on, and it only steps off the screen until the wall answers again. It leaves when the
+    site is removed, or when the wall has been gone for half a minute."""
     mutex = app.single_instance(registry.MUTEX['market_wall_site'])
     if not mutex:
         return
@@ -386,13 +381,17 @@ def run_site():
     def follow():
         nonlocal address
         placed, dressed, quiet, again, noted = None, False, 0, 0, ''
-        while not STOP.exists() and quiet < 40:
+        while quiet < 120:
             time.sleep(0.25)
             try:
                 now, showing, tiles = wanted()
                 quiet = 0
             except (OSError, ValueError):
                 quiet += 1
+                if quiet == 4 and wallwindow.handle(site):
+                    # The wall has stopped answering (it is restarting, or gone): nothing to lie over.
+                    user.SetWindowPos(wallwindow.handle(site), None, -32000, -32000, 0, 0, 0x0001 | 0x0004 | 0x0010)
+                    placed = None
                 continue
             if not now:
                 break

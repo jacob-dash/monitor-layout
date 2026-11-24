@@ -4,7 +4,6 @@ from concurrent.futures import ThreadPoolExecutor
 from collections import deque
 import ctypes as c
 from ctypes import wintypes as w
-from datetime import datetime, timezone
 import json
 import math
 from pathlib import Path
