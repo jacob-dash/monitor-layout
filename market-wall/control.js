@@ -26,7 +26,7 @@
     $('count').textContent = `${state.symbols.length} of ${state.limit} tiles`;
     $('ranges').replaceChildren(...state.ranges.map((range) => {
       const button = el('button', range === state.range ? 'on' : '', range === '1D' ? 'Intraday' : range);
-      button.title = range === '1D' ? 'Today in 5-minute candles' : `The last ${range}`;
+      button.title = range === '1D' ? 'Today in 5-minute candles' : /H$/.test(range) ? `The last ${parseInt(range)} hours of trading` : `The last ${range}`;
       button.type = 'button';
       button.onclick = () => run({ do: 'range', range });
       return button;
@@ -43,6 +43,8 @@
       row.append(el('span', 'tick', entry.symbol), el('span', 'what', entry.name), drop);
       return row;
     }));
+    // The site fields follow the saved values, except while one of them is being typed in.
+    if (!$('site').contains(document.activeElement)) { $('site-name').value = state.site?.name || ''; $('site-url').value = state.site?.url || ''; }
     for (const row of $('results').children) if (row.dataset.symbol) row.classList.toggle('have', state.symbols.some((entry) => entry.symbol === row.dataset.symbol));
   }
 
@@ -63,6 +65,12 @@
       }));
       render(state);
     } catch (error) { toast(error.message, true); }
+  };
+  $('site').onsubmit = (event) => {
+    event.preventDefault();
+    document.activeElement?.blur();
+    const url = $('site-url').value.trim();
+    run({ do: 'site', name: $('site-name').value.trim(), url }, url ? 'Site saved' : 'Site button removed');
   };
   $('open').onclick = () => run({ do: 'open' }, 'Wall window opened');
 

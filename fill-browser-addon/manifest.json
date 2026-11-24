@@ -1,13 +1,16 @@
 {
   "manifest_version": 3,
   "name": "Fill Browser Video",
-  "version": "1.4.3",
+  "version": "1.4.5",
   "description": "Window-filling video with native controls, remapped fullscreen buttons for 0neko, anilast, YouTube and Twitch.",
   "browser_specific_settings": {
     "gecko": {
       "id": "fill-browser-video@local.pepsi",
       "strict_min_version": "109.0"
     }
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'"
   },
   "permissions": [
     "activeTab",
@@ -62,7 +65,8 @@
       ],
       "js": [
         "player.js",
-        "auto.js"
+        "auto.js",
+        "mediakeys.js"
       ],
       "css": [
         "player.css"

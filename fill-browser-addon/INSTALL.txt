@@ -1,4 +1,4 @@
-FILL BROWSER VIDEO 1.4.3
+FILL BROWSER VIDEO 1.4.5
 
 Click the player's fullscreen button to toggle video filling the current browser
 window. Playback itself does not enter window mode. The usual F shortcut and
@@ -8,6 +8,11 @@ The toolbar button and Alt+Shift+V remain available.
 Supported: 0neko native/Plyr and anixo/JW embeds, anilast's own player, YouTube, Twitch, Video.js.
 Volume, pause, seek and native settings remain available. Move to the top edge
 for browser tabs, address bar and menu. No floating exit button is added.
+
+The Pause-key helper (media_pause_key.py) plays and pauses the page's video
+through this add-on on every supported site: the add-on waits on the helper at
+127.0.0.1:8797 for key presses and acts on the video element itself. A video
+left paused in a background tab is not resumed.
 
 Install the XPI over the previous version and refresh open video pages.
 For new site access, Extensions > Fill Browser Video gear > Always Allow on

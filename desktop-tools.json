@@ -66,6 +66,14 @@
       "stop": "kill"
     },
     {
+      "id": "nova-mic-button",
+      "name": "Nova mic button",
+      "about": "Mouse Button 5 switches Nova's listening on and off while she runs, and is kept from other programs.",
+      "script": "nova_mic_button.py",
+      "match": "nova_mic_button\\.py",
+      "stop": "kill"
+    },
+    {
       "id": "taskbar-stats",
       "name": "Taskbar stats",
       "about": "CPU, GPU, memory, disk and network figures inside the right taskbar.",

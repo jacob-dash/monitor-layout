@@ -16,6 +16,8 @@ PAGES = BASE / 'stream-wall'
 STATE = BASE / 'stream-wall-state.json'
 STOP = BASE / 'stream-wall.stop'
 LOG = BASE / 'stream-wall-error.log'
+EVENTS = BASE / 'stream-wall.log'  # black-out cover changes and how many players the wall page has loaded
+PRIVACY = BASE / 'MessengerDock' / 'MonitorPrivacy.status'
 PORT, SLOTS = 8791, 8
 ORIGINS = {f'http://localhost:{PORT}', f'http://127.0.0.1:{PORT}'}
 AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36'
@@ -39,10 +41,15 @@ capture = None  # set by the repeat watcher once it can photograph the wall wind
 descriptions = {}  # video id -> the start of its description, fetched once
 LOCATE_TRIES, LOCATE_AFTER = 2, 25  # attempts at naming a stream's place; seconds on the wall before a picture is worth taking
 stalled = {}  # video id -> time until which it is kept off the wall for showing a frozen picture
+dead = {}  # video id -> time until which it is kept off the wall for being ended, unavailable or stuck
+DEAD_HOURS, STUCK_LIMIT, STUCK_WINDOW = 12, 4, 600  # at most this many "stuck" removals per window of seconds
+stuck_times = []
 # Sources NewsMap hands over besides what the YouTube search finds: public cameras next to severe events on its
 # map, and launch webcasts. The list is replaced every couple of minutes; a camera stays while it is still on it.
 offers, offers_at, camera_limit = [], 0.0, 2
 OFFER_SECONDS = 600
+covered = False  # a black-out cover (Home, or Delete for every monitor) hides the wall: its page unloads every player
+players = None  # how many players the wall page last said it has loaded
 panel_open = 0.0  # last time the wall page reported its picker panel open (it covers tiles)
 REPEAT_SCORE, REPEAT_HOURS = 0.45, 2
 STILL_CHANGE, STILL_MINUTES = 0.5, 30  # average brightness change per second below which a tile counts as frozen
@@ -162,22 +169,45 @@ def describe(video):
 
 def unlocated():
     """Streams whose place is still unknown and worth another look. Call with the lock held."""
+    if covered:
+        return []  # Nothing is playing under the cover, so there is no picture to read a place from.
     return [(i, slot) for i, slot in enumerate(state['slots'])
             if slot and slot['kind'] == 'youtube' and not slot.get('place') and slot.get('place_tries', 0) < LOCATE_TRIES
             and time.time()-slot.get('since', 0) >= LOCATE_AFTER]
 
-def still_live(video):
+def health(video):
+    """What YouTube's own page says about a video: 'live', 'ended' (a broadcast that is over or offline), 'gone'
+    (unavailable, private or removed), 'video' (an ordinary upload), or None when the page tells nothing."""
     try:
         page = fetch('https://www.youtube.com/watch?v='+video)
     except OSError:
-        return True  # A network hiccup is not a reason to drop a stream.
+        return None  # A network hiccup is not a reason to drop a stream.
+    playable = re.search(r'"playabilityStatus":\{"status":"(\w+)"(?:,"reason":"([^"]*)")?', page)
+    status, reason = playable.groups('') if playable else ('', '')
+    # "Video unavailable", a removed video, a recording that is not available. A sign-in wall is only a dead
+    # video when it says private: YouTube also shows one to visitors it suspects of being a robot.
+    if status in ('ERROR', 'UNPLAYABLE') or (status == 'LOGIN_REQUIRED' and 'private' in reason.lower()):
+        return 'gone'
+    if status == 'LIVE_STREAM_OFFLINE':
+        return 'ended'  # The broadcast is still open but nothing is being sent: the player shows "offline".
     # The page also lists other videos, each with its own live flag; read this video's own broadcast details.
-    if '"status":"LIVE_STREAM_OFFLINE"' in page:
-        return False  # The broadcast is still open but nothing is being sent: the player shows "offline".
     own = re.search(r'"liveBroadcastDetails":\{"isLiveNow":(true|false)', page)
     if own:
-        return own.group(1) == 'true'
-    return '"videoDetails"' not in page  # A full page without broadcast details is not a live stream.
+        return 'live' if own.group(1) == 'true' else 'ended'
+    return 'video' if '"videoDetails"' in page else None
+
+def retire(i, why):
+    """Take a dead stream off the wall and keep it from being picked again. Call with the lock held."""
+    slot = state['slots'][i]
+    dead[slot['id']] = time.time()+DEAD_HOURS*3600
+    if 'unavailable' in why:
+        # It may still be listed as live (embedding switched off, say), so the search would offer it again.
+        state['dismissed'] = (state['dismissed']+[slot['id']])[-300:]
+    state['slots'][i] = None
+    if state['audio'] == i:
+        state['audio'] = None
+    state['version'] += 1
+    note(f"slot {i+1} freed ({why}): {slot['id']} {slot['title']}".encode('ascii', 'replace').decode())
 
 def matches_topic(item):
     if item.get('offered'):
@@ -203,9 +233,10 @@ def candidates():
                       [item for item in offers if item['kind'] == 'camera'][:room])
     for video in [video for video, (until, _) in repeats.items() if until < now]:
         del repeats[video]
-    for video in [video for video, until in stalled.items() if until < now]:
-        del stalled[video]
-    used = {slot['id'] for slot in state['slots'] if slot} | set(state['dismissed']) | set(repeats) | set(stalled)
+    for kept in (stalled, dead):
+        for video in [video for video, until in kept.items() if until < now]:
+            del kept[video]
+    used = {slot['id'] for slot in state['slots'] if slot} | set(state['dismissed']) | set(repeats) | set(stalled) | set(dead)
     return [queue[n] for n in range(max(map(len, queues), default=0)) for queue in queues
             if n < len(queue) and queue[n]['id'] not in used and not is_blocked(queue[n]['channel'], queue[n]['title'])]
 
@@ -255,8 +286,7 @@ def auto_find():
     global pending, starved
     with lock:
         topics, auto = list(state['topics']), state['auto']
-        mine = [(i, slot['id']) for i, slot in enumerate(state['slots'])
-                if slot and slot.get('auto') and slot['kind'] == 'youtube']
+        mine = [(i, slot['id']) for i, slot in enumerate(state['slots']) if slot and slot['kind'] == 'youtube']
         cameras = [(i, slot['id']) for i, slot in enumerate(state['slots'])
                    if slot and slot.get('auto') and slot['kind'] == 'camera']
         current = {item['id'] for item in offers} if time.time()-offers_at < OFFER_SECONDS else None
@@ -282,11 +312,28 @@ def auto_find():
     if not auto:
         pending = None
         return
-    ended = [(i, video) for i, video in mine if not still_live(video)]
+    checked = [(i, video, health(video)) for i, video in mine]
+    ended = []
     if current is not None:
         ended += [(i, camera) for i, camera in cameras if camera not in current]  # its event has gone quiet
     with lock:
         slots = state['slots']
+        for i, video, found_as in checked:
+            slot = slots[i]
+            if not slot or slot['id'] != video:
+                continue
+            if found_as == 'live' and not slot.get('live'):
+                slot['live'] = True
+                ended = ended or [(i, None)]  # nothing to remove; makes the new flag get saved below
+            # An automatic stream leaves as soon as it is not live. One placed by hand may be an ordinary video
+            # or a recording put there on purpose, so it leaves when it is unavailable, or when it was seen
+            # live on the wall and has now ended.
+            if found_as == 'gone':
+                retire(i, 'unavailable on YouTube')
+                ended = ended or [(i, None)]
+            elif found_as in ('ended', 'video') and (slot.get('auto') or slot.get('live')):
+                retire(i, 'no longer live')
+                ended = ended or [(i, None)]
         for i, video in ended:
             if slots[i] and slots[i]['id'] == video and slots[i].get('auto'):
                 slots[i] = None
@@ -395,6 +442,9 @@ def watch_repeats():
     while True:
         time.sleep(5)
         layout_name, before = showing()
+        if covered:
+            seen = None  # Unloaded players show nothing; start over, with time to settle, once the cover lifts.
+            continue
         if before != seen:
             seen, changed_at = before, time.time()
         # Streams need a moment to start playing before they can be compared.
@@ -408,7 +458,7 @@ def watch_repeats():
         usable = True
         for n in range(WATCH_SAMPLES):
             image = photograph()
-            if image is None or time.time()-panel_open < 10 or showing() != (layout_name, before):
+            if image is None or covered or time.time()-panel_open < 10 or showing() != (layout_name, before):
                 usable = False  # Covered, closed or changed mid-way: try again later.
                 break
             for k, i in enumerate(order):
@@ -479,8 +529,48 @@ def dismiss(slot):
 
 def public_state():
     # What the pages see: the saved state plus whether an AI picker is choosing replacements.
-    return dict(state, ai=time.time()-picker_seen < PICKER_ALIVE, choosing=bool(pending),
+    # page: changes when wall.html is edited, which tells the open wall to load the new one.
+    return dict(state, ai=time.time()-picker_seen < PICKER_ALIVE, choosing=bool(pending), covered=covered,
+                page=(PAGES / 'wall.html').stat().st_mtime_ns,
                 repeats=sum(1 for until, _ in list(repeats.values()) if until > time.time()))
+
+def note(text):
+    try:
+        with EVENTS.open('a', encoding='utf-8') as log:
+            log.write(time.strftime('%Y-%m-%d %H:%M:%S ')+text+'\n')
+    except OSError:
+        pass
+
+def watch_cover():
+    """Follow the black-out keys (MessengerDock/MonitorPrivacy.exe). While its cover is over the wall (Home, or
+    Delete for every monitor) nobody can see the streams, so the wall page unloads every player: no decoding, no
+    downloading. It loads them again, at the live edge, when the cover lifts. The helper writes its cover state
+    to MonitorPrivacy.status on every key press; a helper that is not running covers nothing."""
+    global covered
+    kernel = c.WinDLL('kernel32')
+    kernel.OpenMutexW.restype = c.c_void_p
+    kernel.OpenMutexW.argtypes = [c.c_uint32, c.c_int, c.c_wchar_p]
+    kernel.CloseHandle.argtypes = [c.c_void_p]
+    while True:
+        time.sleep(.25)
+        try:
+            text = PRIVACY.read_text(encoding='utf-8')
+        except FileNotFoundError:
+            text = '(Stream Wall) (every monitor)'
+        except OSError:
+            continue  # Being written this instant.
+        if '(Stream Wall)' not in text or '(every monitor)' not in text:
+            continue  # Half written.
+        now = any(line.endswith(': covered') and ('(Stream Wall)' in line or '(every monitor)' in line)
+                  for line in text.splitlines())
+        if now:
+            running = kernel.OpenMutexW(0x00100000, False, 'Local\\Pepsi.MonitorPrivacy')  # SYNCHRONIZE
+            if running:
+                kernel.CloseHandle(running)
+            now = bool(running)
+        if now != covered:
+            covered = now
+            note('cover on: wall page told to unload its players' if now else 'cover off: wall page told to load its players again')
 
 def save():
     temporary = STATE.with_suffix('.tmp')
@@ -508,11 +598,36 @@ def act(request):
     """Apply one change from the control page."""
     do = request.get('do')
     slot = request.get('slot')
-    if do in ('set', 'clear', 'reload', 'swap', 'audio') and slot is not None \
+    if do in ('set', 'clear', 'reload', 'swap', 'audio', 'dead') and slot is not None \
             and not (isinstance(slot, int) and 0 <= slot < SLOTS):
         raise ValueError('Unknown slot.')
     if do == 'open':
         return  # The wall window lives and dies with this program; nothing to open.
+    if do == 'dead':
+        # The wall page saw a player fail: YouTube's "Video unavailable" card, a stream that ended, or a player
+        # that never started playing while its neighbours did.
+        video, why = str(request.get('id', '')), request.get('why')
+        if not isinstance(slot, int) or why not in ('unavailable', 'ended', 'stuck'):
+            raise ValueError('Unknown report.')
+        found_as = health(video) if why == 'ended' and re.fullmatch(r'[\w-]{11}', video) else None  # may use the network
+        with lock:
+            now, current = time.time(), state['slots'][slot]
+            if covered or not current or current['id'] != video or current['kind'] != 'youtube':
+                return
+            if why == 'ended' and found_as == 'live':
+                current['nonce'] += 1  # Still live after all (a break in the broadcast): load the player again.
+                state['version'] += 1
+                note(f'slot {slot+1} reloaded (player stopped but the stream is live): {video}')
+            elif why == 'stuck' and len([at for at in stuck_times if now-at < STUCK_WINDOW]) >= STUCK_LIMIT:
+                return  # Many players stuck at once is a problem here, not with the streams.
+            else:
+                if why == 'stuck':
+                    stuck_times[:] = [at for at in stuck_times if now-at < STUCK_WINDOW]+[now]
+                retire(slot, dict(unavailable='player says unavailable', ended='player says ended',
+                                  stuck='player never started playing')[why])
+            save()
+        wake.set()  # Find a replacement right away.
+        return
     if do == 'places':
         # Where each stream is from, worked out by the picker from its title and channel.
         named = request.get('places')
@@ -681,6 +796,11 @@ class Handler(BaseHTTPRequestHandler):
                 kind = 'text/css' if asset.group(2) == 'css' else 'text/javascript'
                 return self.reply(200, (PAGES / asset.group(1)).read_bytes(), kind+'; charset=utf-8')
             if url.path == '/api/state':
+                loaded = urllib.parse.parse_qs(url.query).get('players', [''])[0]
+                global players
+                if loaded.isdigit() and int(loaded) != players:  # sent by the wall page only
+                    players = int(loaded)
+                    note(f'wall page has {players} player(s) loaded')
                 if 'panel=1' in url.query:
                     global panel_open
                     panel_open = time.time()  # The wall's picker panel is covering tiles right now.
@@ -694,7 +814,7 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == '/api/frame':
                 # One tile as a small picture, for the picker to read on-screen captions and judge the scene.
                 number = urllib.parse.parse_qs(url.query).get('slot', [''])[0]
-                image = capture(grey=False) if capture and number.isdigit() and int(number) < SLOTS else None
+                image = capture(grey=False) if capture and not covered and number.isdigit() and int(number) < SLOTS else None
                 if image is None:
                     return self.reply(503, dict(error='No picture available'))
                 with lock:
@@ -787,6 +907,7 @@ def main():
         threading.Thread(target=server.serve_forever, daemon=True).start()
         threading.Thread(target=auto_loop, daemon=True).start()
         threading.Thread(target=guarded, args=(watch_repeats,), daemon=True).start()
+        threading.Thread(target=guarded, args=(watch_cover,), daemon=True).start()
         if args.no_wall:
             while not STOP.exists():
                 time.sleep(1)
