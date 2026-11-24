@@ -140,7 +140,6 @@ def main():
     if sys.platform != 'win32':
         raise SystemExit('Windows only')
     user = c.WinDLL('user32', use_last_error=True)
-    kernel = c.WinDLL('kernel32', use_last_error=True)
     user.RegisterHotKey.argtypes = [w.HWND, c.c_int, w.UINT, w.UINT]
     user.UnregisterHotKey.argtypes = [w.HWND, c.c_int]
     user.GetMessageW.argtypes = [c.POINTER(w.MSG), w.HWND, w.UINT, w.UINT]

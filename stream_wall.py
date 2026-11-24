@@ -11,7 +11,7 @@ import time
 import urllib.parse
 import urllib.request
 
-from deskkit import app, registry, wallwindow, win
+from deskkit import app, net, registry, store, wallwindow, win
 from deskkit.localserver import LocalHandler
 
 BASE = Path(__file__).resolve().parent
@@ -21,7 +21,6 @@ STOP = BASE / 'stream-wall.stop'
 LOG = BASE / 'stream-wall-error.log'
 EVENTS = BASE / 'stream-wall.log'  # black-out cover changes and how many players the wall page has loaded
 PORT, SLOTS = registry.PORTS['stream_wall'], 8
-AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36'
 
 lock = threading.Lock()
 state = dict(version=1, layout='grid', audio=None, slots=[None]*SLOTS, auto=True, topics=['protest'], dismissed=[],
@@ -57,10 +56,8 @@ STILL_CHANGE, STILL_MINUTES = 0.5, 30  # average brightness change per second be
 WATCH_SAMPLES, WATCH_MAX_LAG, WATCH_EVERY, WATCH_SETTLE = 120, 45, 300, 30
 
 def fetch(url):
-    request = urllib.request.Request(url, headers={'User-Agent': AGENT, 'Accept-Language': 'en-US,en;q=0.8',
-                                                   'Cookie': 'SOCS=CAI; CONSENT=YES+1'})
-    with urllib.request.urlopen(request, timeout=10) as response:
-        return response.read().decode('utf-8', 'replace')
+    """A page's text, asked for in English and with YouTube's consent screen already answered."""
+    return net.get(url, {'Accept-Language': 'en-US,en;q=0.8', 'Cookie': 'SOCS=CAI; CONSENT=YES+1'}).decode('utf-8', 'replace')
 
 def resolve(url, title=''):
     """Turn a pasted link into what the wall needs to embed it."""
@@ -558,10 +555,8 @@ def watch_cover():
             note('cover on: wall page told to unload its players' if now else 'cover off: wall page told to load its players again')
 
 def save():
-    temporary = STATE.with_suffix('.tmp')
     # Feeds taken off as repeats are remembered across restarts too.
-    temporary.write_text(json.dumps(dict(state, repeats=repeats), indent=2), encoding='utf-8')
-    temporary.replace(STATE)
+    store.save_json(STATE, dict(state, repeats=repeats))
 
 def show_wall():
     """The wall as a borderless window of its own (WebView2 through pywebview). A browser app window keeps
