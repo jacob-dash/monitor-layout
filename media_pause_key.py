@@ -13,6 +13,8 @@ import sys
 import threading
 import time
 
+from deskkit import app, registry
+
 PORT = 8797
 LOG = Path(__file__).with_suffix('.log')
 POLL_SECONDS = 25
@@ -139,19 +141,13 @@ def main():
         raise SystemExit('Windows only')
     user = c.WinDLL('user32', use_last_error=True)
     kernel = c.WinDLL('kernel32', use_last_error=True)
-    kernel.CreateMutexW.argtypes = [c.c_void_p, w.BOOL, w.LPCWSTR]
-    kernel.CreateMutexW.restype = w.HANDLE
-    kernel.CloseHandle.argtypes = [w.HANDLE]
     user.RegisterHotKey.argtypes = [w.HWND, c.c_int, w.UINT, w.UINT]
     user.UnregisterHotKey.argtypes = [w.HWND, c.c_int]
     user.GetMessageW.argtypes = [c.POINTER(w.MSG), w.HWND, w.UINT, w.UINT]
     user.GetMessageW.restype = c.c_int
     user.keybd_event.argtypes = [w.BYTE, w.BYTE, w.DWORD, c.c_size_t]
-    mutex = kernel.CreateMutexW(None, False, 'Local\\PepsiPauseMediaKey')
+    mutex = app.single_instance(registry.MUTEX['pause_key'])
     if not mutex:
-        raise c.WinError(c.get_last_error())
-    if c.get_last_error() == 183:
-        kernel.CloseHandle(mutex)
         return
     registered = False
     try:
@@ -188,7 +184,7 @@ def main():
     finally:
         if registered:
             user.UnregisterHotKey(None, 1)
-        kernel.CloseHandle(mutex)
+        app.release(mutex)
 
 
 if __name__ == '__main__':

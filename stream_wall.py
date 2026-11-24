@@ -1,7 +1,7 @@
 """Self-hosted stream wall: eight live streams tiled on the right monitor, with a local control page."""
 import argparse
 import ctypes as c
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
@@ -11,15 +11,16 @@ import time
 import urllib.parse
 import urllib.request
 
+from deskkit import app, registry, wallwindow, win
+from deskkit.localserver import LocalHandler
+
 BASE = Path(__file__).resolve().parent
 PAGES = BASE / 'stream-wall'
 STATE = BASE / 'stream-wall-state.json'
 STOP = BASE / 'stream-wall.stop'
 LOG = BASE / 'stream-wall-error.log'
 EVENTS = BASE / 'stream-wall.log'  # black-out cover changes and how many players the wall page has loaded
-PRIVACY = BASE / 'MessengerDock' / 'MonitorPrivacy.status'
-PORT, SLOTS = 8791, 8
-ORIGINS = {f'http://localhost:{PORT}', f'http://127.0.0.1:{PORT}'}
+PORT, SLOTS = registry.PORTS['stream_wall'], 8
 AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36'
 
 lock = threading.Lock()
@@ -547,27 +548,11 @@ def watch_cover():
     downloading. It loads them again, at the live edge, when the cover lifts. The helper writes its cover state
     to MonitorPrivacy.status on every key press; a helper that is not running covers nothing."""
     global covered
-    kernel = c.WinDLL('kernel32')
-    kernel.OpenMutexW.restype = c.c_void_p
-    kernel.OpenMutexW.argtypes = [c.c_uint32, c.c_int, c.c_wchar_p]
-    kernel.CloseHandle.argtypes = [c.c_void_p]
     while True:
         time.sleep(.25)
-        try:
-            text = PRIVACY.read_text(encoding='utf-8')
-        except FileNotFoundError:
-            text = '(Stream Wall) (every monitor)'
-        except OSError:
-            continue  # Being written this instant.
-        if '(Stream Wall)' not in text or '(every monitor)' not in text:
-            continue  # Half written.
-        now = any(line.endswith(': covered') and ('(Stream Wall)' in line or '(every monitor)' in line)
-                  for line in text.splitlines())
-        if now:
-            running = kernel.OpenMutexW(0x00100000, False, 'Local\\Pepsi.MonitorPrivacy')  # SYNCHRONIZE
-            if running:
-                kernel.CloseHandle(running)
-            now = bool(running)
+        now = win.cover_on('Stream Wall')
+        if now is None:
+            continue  # The file is being written this instant.
         if now != covered:
             covered = now
             note('cover on: wall page told to unload its players' if now else 'cover off: wall page told to load its players again')
@@ -583,13 +568,14 @@ def show_wall():
     drawing its title bar and frame even where they are clipped away; this one has neither, so the tiles sit
     flush against the neighbouring panels and the window can be kept always on top. Runs until it closes."""
     # Streams must start playing by themselves, muted or not, without a click.
-    os.environ['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = '--autoplay-policy=no-user-gesture-required'
+    os.environ['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = wallwindow.AUTOPLAY
     import webview
-    window = webview.create_window('Stream Wall', f'http://localhost:{PORT}/wall', frameless=True, easy_drag=False,
+    window = webview.create_window(registry.TITLES['stream_wall'], f'http://localhost:{PORT}/wall', frameless=True, easy_drag=False,
                                    x=5760, y=0, width=1280, height=1440, background_color='#000000')
     def until_stopped():
         while not STOP.exists():
             time.sleep(1)
+            wallwindow.fill(window)  # the page is sometimes left smaller than its window at a start
         window.destroy()
     # The layout lock (screen_layout.py watch) moves this window into its saved tile.
     webview.start(until_stopped)
@@ -764,37 +750,16 @@ def act(request):
     if do in ('clear', 'clear_all', 'auto', 'topics', 'block', 'unblock'):
         wake.set()  # Refill or re-search right away.
 
-class Handler(BaseHTTPRequestHandler):
-    def log_message(self, *unused):
-        pass
-
-    def reply(self, status, body, kind='application/json'):
-        data = body if isinstance(body, bytes) else json.dumps(body).encode()
-        self.send_response(status)
-        self.send_header('Content-Type', kind)
-        self.send_header('Content-Length', str(len(data)))
-        self.send_header('Cache-Control', 'no-store')
-        self.end_headers()
-        self.wfile.write(data)
-
-    def trusted(self):
-        # Local pages only: refuse other sites' scripts and rebound host names.
-        host = 'http://'+self.headers.get('Host', '')
-        origin = self.headers.get('Origin')
-        return host in ORIGINS and (origin is None or origin in ORIGINS)
+class Handler(LocalHandler):
+    port, pages = PORT, PAGES
 
     def do_GET(self):
         if not self.trusted():
             return self.reply(403, dict(error='Forbidden'))
         url = urllib.parse.urlparse(self.path)
         try:
-            if url.path in ('/', '/wall'):
-                page = PAGES / ('wall.html' if url.path == '/wall' else 'control.html')
-                return self.reply(200, page.read_bytes(), 'text/html; charset=utf-8')
-            asset = re.fullmatch(r'/([\w-]+\.(css|js))', url.path)
-            if asset and (PAGES / asset.group(1)).is_file():
-                kind = 'text/css' if asset.group(2) == 'css' else 'text/javascript'
-                return self.reply(200, (PAGES / asset.group(1)).read_bytes(), kind+'; charset=utf-8')
+            if self.serve_page(url.path):
+                return
             if url.path == '/api/state':
                 loaded = urllib.parse.parse_qs(url.query).get('players', [''])[0]
                 global players
@@ -863,7 +828,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.trusted() or self.path != '/api/action':
             return self.reply(403, dict(error='Forbidden'))
         try:
-            act(json.loads(self.rfile.read(min(int(self.headers.get('Content-Length', 0)), 65536))))
+            act(self.body())
             with lock:
                 self.reply(200, public_state())
         except (OSError, ValueError, TypeError) as error:
@@ -873,8 +838,7 @@ def guarded(work):
     try:
         work()
     except Exception:
-        import traceback
-        LOG.write_text(traceback.format_exc())
+        app.record_crash(LOG)
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -884,10 +848,7 @@ def main():
     if args.stop:
         STOP.touch()
         return
-    kernel = c.WinDLL('kernel32', use_last_error=True)
-    kernel.CreateMutexW.restype = c.c_void_p
-    kernel.CreateMutexW(None, False, 'Local\\PepsiStreamWall')
-    if c.get_last_error() == 183:
+    if not app.single_instance(registry.MUTEX['stream_wall']):
         return
     STOP.unlink(missing_ok=True)
     try:
@@ -916,8 +877,7 @@ def main():
             STOP.touch()  # Closing the window ends the program too.
         server.shutdown()
     except Exception:
-        import traceback
-        LOG.write_text(traceback.format_exc())
+        app.record_crash(LOG)
         raise
 
 if __name__ == '__main__':

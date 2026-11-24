@@ -277,18 +277,16 @@ def main():
     if args.watch_parent:
         watchdog(args.watch_parent, list(map(int, args.monitor.split(','))))
         return
-    import screen_layout as layout
-    layout.bind(layout.k, 'CreateMutexW', [c.c_void_p, w.BOOL, w.LPCWSTR], w.HANDLE)
-    mutex = layout.k.CreateMutexW(None, False, 'Local\\PepsiLeftMonitorMarketTape')
-    if c.get_last_error() == 183:
+    from deskkit import app, registry
+    mutex = app.single_instance(registry.MUTEX['market_ticker'])
+    if not mutex:
         return
     if STOP.exists():
         STOP.unlink()
     try:
         Ticker().run()
     finally:
-        if mutex:
-            layout.k.CloseHandle(mutex)
+        app.release(mutex)
 
 if __name__ == '__main__':
     main()

@@ -98,7 +98,8 @@ class Stats:
     def failed(self, kind, error, trace):
         # pythonw has no console; record the failure and keep ticking.
         import traceback
-        LOG.write_text(''.join(traceback.format_exception(kind, error, trace)))
+        from deskkit import app
+        app.record_crash(LOG, ''.join(traceback.format_exception(kind, error, trace)))
         self.root.after(5000, self.tick)
 
     def poll_gpu(self):
@@ -278,10 +279,9 @@ def main():
     if args.stop:
         STOP.touch()
         return
-    import screen_layout as layout
-    layout.bind(layout.k, 'CreateMutexW', [c.c_void_p, w.BOOL, w.LPCWSTR], w.HANDLE)
-    mutex = layout.k.CreateMutexW(None, False, 'Local\\PepsiTaskbarStats')
-    if c.get_last_error() == 183:
+    from deskkit import app, registry
+    mutex = app.single_instance(registry.MUTEX['taskbar_stats'])
+    if not mutex:
         return
     STOP.unlink(missing_ok=True)
     try:
@@ -290,12 +290,10 @@ def main():
                 if Stats().run():
                     break
             except Exception:
-                import traceback
-                LOG.write_text(traceback.format_exc())
+                app.record_crash(LOG)
             time.sleep(3)  # Taskbar missing or Explorer restarting; try again.
     finally:
-        if mutex:
-            layout.k.CloseHandle(mutex)
+        app.release(mutex)
 
 if __name__ == '__main__':
     main()

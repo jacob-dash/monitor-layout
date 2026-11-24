@@ -20,6 +20,8 @@ from pathlib import Path
 import sys
 import time
 
+from deskkit import app, registry
+
 NOVA_KEY = 0x87          # F24: "listen_hotkey" in Nova (plugins/hotkeys.py)
 BUTTON = 2               # XButton2; 1 would be the other side button
 LOG = Path(__file__).with_suffix('.log')
@@ -54,9 +56,6 @@ def main():
         raise SystemExit('Windows only')
     user = c.WinDLL('user32', use_last_error=True)
     kernel = c.WinDLL('kernel32', use_last_error=True)
-    kernel.CreateMutexW.argtypes = [c.c_void_p, w.BOOL, w.LPCWSTR]
-    kernel.CreateMutexW.restype = w.HANDLE
-    kernel.CloseHandle.argtypes = [w.HANDLE]
     kernel.GetModuleHandleW.argtypes = [w.LPCWSTR]
     kernel.GetModuleHandleW.restype = w.HMODULE
     user.SetWindowsHookExW.argtypes = [c.c_int, HOOKPROC, w.HINSTANCE, w.DWORD]
@@ -73,11 +72,8 @@ def main():
     user.GetAsyncKeyState.restype = c.c_short
     user.keybd_event.argtypes = [w.BYTE, w.BYTE, w.DWORD, c.c_size_t]
 
-    mutex = kernel.CreateMutexW(None, False, 'Local\\PepsiNovaMicButton')
+    mutex = app.single_instance(registry.MUTEX['nova_mic_button'])
     if not mutex:
-        raise c.WinError(c.get_last_error())
-    if c.get_last_error() == 183:
-        kernel.CloseHandle(mutex)
         return
 
     thread = kernel.GetCurrentThreadId()
@@ -126,7 +122,7 @@ def main():
                 user.keybd_event(NOVA_KEY, 0, 0x0002, 0)   # and up
     finally:
         user.UnhookWindowsHookEx(hook)
-        kernel.CloseHandle(mutex)
+        app.release(mutex)
 
 
 if __name__ == '__main__':
