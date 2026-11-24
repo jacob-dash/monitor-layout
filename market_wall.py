@@ -4,7 +4,7 @@ import base64
 from concurrent.futures import ThreadPoolExecutor
 import ctypes as c
 import ctypes.wintypes
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import ThreadingHTTPServer
 import json
 import math
 import os
@@ -19,6 +19,9 @@ import time
 import urllib.parse
 import urllib.request
 
+from deskkit import app, registry, wallwindow, win
+from deskkit.localserver import LocalHandler
+
 BASE = Path(__file__).resolve().parent
 PAGES = BASE / 'market-wall'
 STATE = BASE / 'market-wall-state.json'
@@ -26,15 +29,12 @@ STOP = BASE / 'market-wall.stop'
 LOG = BASE / 'market-wall-error.log'
 SITE_LOG = BASE / 'market-wall-site-error.log'
 SITE_DATA = Path(os.environ.get('LOCALAPPDATA') or BASE) / 'PepsiWallSite'  # the site window's own browser profile (its sign-in)
-SITE_MUTEX = 'Local\\PepsiWallSite'
-PRIVACY = BASE / 'MessengerDock' / 'MonitorPrivacy.status'
 area = {}  # where the chart tiles are inside the wall's window, as its page last reported it (CSS pixels and their scale)
-PORT, MAX_SYMBOLS = 8792, 24
+PORT, MAX_SYMBOLS = registry.PORTS['market_wall'], 24
 # Most candles a tile draws. Few enough that each is wide enough to read from across the desk: bars are
 # merged down to fit, so a stock's day of 78 five-minute bars is drawn as 39 ten-minute candles.
 DAY_CANDLES, LONG_CANDLES = 48, 48
 SESSION_BARS = 78  # one regular stock session (9:30-16:00) of 5-minute bars
-ORIGINS = {f'http://localhost:{PORT}', f'http://127.0.0.1:{PORT}'}
 AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36'
 # Button label -> Yahoo range, sample interval, seconds a fetched series stays fresh.
 HOURS = {'6H': 6, '12H': 12}  # ranges that are the last so many hours of trading, in 5-minute bars
@@ -83,6 +83,15 @@ def coinbase_day(symbol):
     except (OSError, ValueError, TypeError):
         return None
 
+def merge(bars, limit):
+    """Merge neighbouring bars so a tile never has to draw more than `limit` candles. A bar is (open, high, low,
+    close, time, volume); a candle is the same six as a list: the first bar's open, the highest high, the
+    lowest low, the last bar's close, the time the first bar began, and the volume of them all."""
+    size = max(1, math.ceil(len(bars)/limit))
+    return [[round(group[0][0], 4), round(max(bar[1] for bar in group), 4), round(min(bar[2] for bar in group), 4),
+             round(group[-1][3], 4), group[0][4], int(sum(bar[5] for bar in group))]
+            for group in (bars[n:n+size] for n in range(0, len(bars), size))]
+
 def series(symbol, span):
     """Price and candles for one symbol over one range, from Yahoo's chart feed."""
     period, interval, fresh = RANGES[span]
@@ -120,12 +129,7 @@ def series(symbol, span):
         regular = (meta.get('currentTradingPeriod') or {}).get('regular') or {}
         if session:
             bars = bars[-(hours*12 if hours else SESSION_BARS):]
-        # Merge neighbouring bars so a tile never has to draw more candles than fit.
-        size = max(1, math.ceil(len(bars)/limit))
-        # Each candle: open, high, low, close, the time its first bar began, and the volume traded in it.
-        candles = [[round(group[0][0], 4), round(max(bar[1] for bar in group), 4), round(min(bar[2] for bar in group), 4),
-                    round(group[-1][3], 4), group[0][4], int(sum(bar[5] for bar in group))]
-                   for group in (bars[n:n+size] for n in range(0, len(bars), size))]
+        candles = merge(bars, limit)
         price = float(meta['regularMarketPrice'])
         # A day is measured against yesterday's close; longer ranges against where they started.
         # Crypto's rolling day is measured against the price 24 hours ago.
@@ -314,46 +318,13 @@ def save():
     temporary.write_text(json.dumps(state, indent=2), encoding='utf-8')
     temporary.replace(STATE)
 
-def fill(window):
-    """Keep the page as large as its window. At some starts the browser inside is left the size the window's
-    inside had before its border was taken off, 22 pixels short on the right and 56 at the bottom, and it only
-    catches up when the window next changes size. So when the two differ, the window is made one pixel
-    smaller and put back, which is such a change."""
-    user, rect = c.windll.user32, c.wintypes.RECT
-    user.FindWindowExW.restype = c.c_void_p
-    user.FindWindowExW.argtypes = [c.c_void_p, c.c_void_p, c.c_wchar_p, c.c_wchar_p]
-    user.GetWindowRect.argtypes = [c.c_void_p, c.POINTER(rect)]
-    user.SetWindowPos.argtypes = [c.c_void_p, c.c_void_p, c.c_int, c.c_int, c.c_int, c.c_int, c.c_uint]
-    try:
-        form = window.native.Handle.ToInt64()
-    except Exception:
-        return  # the window is not up yet, or is closing
-    browser = user.FindWindowExW(user.FindWindowExW(form, None, None, None), None, 'Chrome_WidgetWin_0', None)
-    outer, inner = rect(), rect()
-    if not browser or not user.GetWindowRect(form, c.byref(outer)) or not user.GetWindowRect(browser, c.byref(inner)):
-        return
-    width, height = outer.right-outer.left, outer.bottom-outer.top
-    if abs(width-(inner.right-inner.left)) > 2 or abs(height-(inner.bottom-inner.top)) > 2:
-        for less in (1, 0):
-            user.SetWindowPos(form, None, 0, 0, width-less, height-less, 0x0002 | 0x0004 | 0x0010)  # size only: no move, reorder or focus
-
-def held(name):
-    """Whether a program on this PC holds the named mutex, which is how the helpers say they are running."""
-    kernel = c.WinDLL('kernel32')
-    kernel.OpenMutexW.restype = c.c_void_p
-    kernel.CloseHandle.argtypes = [c.c_void_p]
-    handle = kernel.OpenMutexW(0x00100000, False, name)  # SYNCHRONIZE
-    if handle:
-        kernel.CloseHandle(handle)
-    return bool(handle)
-
 started_site = 0
 def ensure_site():
     """Start the site window's own program (this script with --site) while a site is set and it is not running."""
     global started_site
     with lock:
         wanted = bool((state.get('site') or {}).get('url'))
-    if wanted and time.time()-started_site > 5 and not held(SITE_MUTEX):
+    if wanted and time.time()-started_site > 5 and not app.running(registry.MUTEX['market_wall_site']):
         started_site = time.time()
         subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '--site'], cwd=BASE)
 
@@ -366,10 +337,8 @@ def run_site():
     opens a tab in it, and its sign-in is kept between starts. Which site, whether it is showing and where the
     tiles are is read from the wall's own server four times a second. It leaves when the wall stops, when the
     site is removed, or when the wall has not answered for ten seconds."""
-    kernel = c.WinDLL('kernel32', use_last_error=True)
-    kernel.CreateMutexW.restype = c.c_void_p
-    mutex = kernel.CreateMutexW(None, False, SITE_MUTEX)
-    if c.get_last_error() == 183:
+    mutex = app.single_instance(registry.MUTEX['market_wall_site'])
+    if not mutex:
         return
     def wanted():
         with urllib.request.urlopen(f'http://localhost:{PORT}/api/state', timeout=3) as reply:
@@ -382,35 +351,17 @@ def run_site():
     if not address:
         return
     # A calling tool needs the microphone: allow it without a prompt at every start, and sound without a click.
-    os.environ['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = '--use-fake-ui-for-media-stream --autoplay-policy=no-user-gesture-required'
+    os.environ['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = f'{wallwindow.MICROPHONE} {wallwindow.AUTOPLAY}'
     import webview
     webview.settings['OPEN_EXTERNAL_LINKS_IN_BROWSER'] = False  # sign-in pages and links stay in this window
     # Not titled "Market Wall": the layout lock and the black-out keys find the wall by that title.
-    site = webview.create_window('Wall Site', address, frameless=True, easy_drag=False, on_top=True,
+    site = webview.create_window(registry.TITLES['market_wall_site'], address, frameless=True, easy_drag=False, on_top=True,
                                  x=-20000, y=-20000, width=1280, height=720, background_color='#1b1a18')
     user, rect = c.windll.user32, c.wintypes.RECT
     user.FindWindowW.restype = c.c_void_p
     user.FindWindowW.argtypes = [c.c_wchar_p, c.c_wchar_p]
     user.GetWindowRect.argtypes = [c.c_void_p, c.POINTER(rect)]
     user.SetWindowPos.argtypes = [c.c_void_p, c.c_void_p, c.c_int, c.c_int, c.c_int, c.c_int, c.c_uint]
-    user.GetWindowLongPtrW.restype = user.SetWindowLongPtrW.restype = c.c_ssize_t
-    user.GetWindowLongPtrW.argtypes = [c.c_void_p, c.c_int]
-    user.SetWindowLongPtrW.argtypes = [c.c_void_p, c.c_int, c.c_ssize_t]
-    user.ShowWindow.argtypes = [c.c_void_p, c.c_int]
-    def handle(window):
-        try:
-            return window.native.Handle.ToInt64()
-        except Exception:
-            return None
-    def covered():
-        # The black-out keys (End for the wall, Delete for every monitor) must cover this window too: it
-        # steps off the screen while they are on. A helper that is not running covers nothing.
-        try:
-            lines = PRIVACY.read_text(encoding='utf-8', errors='replace').splitlines()
-        except OSError:
-            return False
-        return (any(line.endswith(': covered') and ('(Market Wall)' in line or '(every monitor)' in line) for line in lines)
-                and held('Local\\Pepsi.MonitorPrivacy'))
     granted = []
     def permit(sender, request):
         from Microsoft.Web.WebView2.Core import CoreWebView2PermissionState
@@ -448,7 +399,7 @@ def run_site():
             if now != address:
                 address = now
                 site.load_url(address)
-            page, wall = handle(site), user.FindWindowW(None, 'Market Wall')
+            page, wall = wallwindow.handle(site), user.FindWindowW(None, registry.TITLES['market_wall'])
             if not page:
                 continue
             if granted != [address]:
@@ -459,22 +410,15 @@ def run_site():
                     problem = f'{type(error).__name__}: {error}'  # usually only that the window is not up yet
                     if problem != noted:
                         noted = problem
-                        SITE_LOG.write_text(time.strftime('%Y-%m-%d %H:%M:%S ') + 'Could not set permissions yet: ' + problem + '\n', encoding='utf-8')
+                        app.record_crash(SITE_LOG, 'Could not set permissions yet: ' + problem + '\n')
                 if granted == [address]:
                     again = time.time()+1.5  # once the first load has settled
             elif again and time.time() > again:
                 again = 0
                 site.load_url(address)
             if not dressed:
-                # A tool window: no button on the taskbar and no place in Alt+Tab, like the wall itself.
-                user.ShowWindow(page, 0)
-                user.SetWindowLongPtrW(page, -20, (user.GetWindowLongPtrW(page, -20) | 0x80) & ~0x40000)
-                user.ShowWindow(page, 4)
-                # Windows 11 gives a borderless window rounded corners and a hairline frame; the page gets neither, so
-                # it meets the panels around it squarely, as the wall does. (33: corner preference, 1 = square.
-                # 34: border colour, 0xFFFFFFFE = none.)
-                for attribute, value in ((33, 1), (34, 0xFFFFFFFE)):
-                    c.windll.dwmapi.DwmSetWindowAttribute(c.c_void_p(page), attribute, c.byref(c.c_uint(value)), 4)
+                wallwindow.as_tool_window(page)  # no taskbar button, like the wall itself
+                wallwindow.square(page)
                 dressed = True
             where = rect()
             if not (wall and user.GetWindowRect(wall, c.byref(where))):
@@ -486,7 +430,9 @@ def run_site():
                 scale = tiles['scale']
                 left, top = min(round(tiles['left']*scale), box[2]-100), min(round(tiles['top']*scale), box[3]-100)
                 box = (box[0]+left, box[1]+top, min(round(tiles['width']*scale), box[2]-left), min(round(tiles['height']*scale), box[3]-top))
-            place = (showing and not covered(), box)
+            # The black-out keys (End for the wall, Delete for every monitor) must cover this window too: it
+            # steps off the screen while they are on.
+            place = (showing and not win.cover_on('Market Wall'), box)
             if place != placed:
                 placed = place
                 left, top, width, height = box
@@ -495,29 +441,28 @@ def run_site():
                 else:
                     # Parked at the same size, so the page inside does not lay itself out again at every swap.
                     user.SetWindowPos(page, None, -32000, -32000, width, height, 0x0004 | 0x0010)
-            fill(site)
+            wallwindow.fill(site)
         try:
             site.destroy()
         except Exception:
             pass
     SITE_DATA.mkdir(parents=True, exist_ok=True)
     webview.start(follow, private_mode=False, storage_path=str(SITE_DATA))
-    kernel.CloseHandle.argtypes = [c.c_void_p]
-    kernel.CloseHandle(mutex)
+    app.release(mutex)
 
 def show_wall():
     """The wall as a borderless window of its own (WebView2 through pywebview): no title bar to hide,
     so its tiles can sit flush against the panels around it. Runs until the window closes."""
     # Nova's page, shown inside the wall, listens and speaks: let it use the microphone without a prompt at
     # every start, and play sound without waiting for a click.
-    os.environ['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = '--use-fake-ui-for-media-stream --autoplay-policy=no-user-gesture-required'
+    os.environ['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = f'{wallwindow.MICROPHONE} {wallwindow.AUTOPLAY}'
     import webview
-    window = webview.create_window('Market Wall', f'http://localhost:{PORT}/wall', frameless=True, easy_drag=False,
+    window = webview.create_window(registry.TITLES['market_wall'], f'http://localhost:{PORT}/wall', frameless=True, easy_drag=False,
                                    x=3840, y=0, width=1280, height=720, background_color='#1b1a18')
     def until_stopped():
         while not STOP.exists():
             time.sleep(1)
-            fill(window)
+            wallwindow.fill(window)
             ensure_site()
         window.destroy()
     # The layout lock (screen_layout.py watch) moves this window into its saved tile.
@@ -567,37 +512,16 @@ def act(request):
     if do in ('add', 'remove'):
         resubscribe()
 
-class Handler(BaseHTTPRequestHandler):
-    def log_message(self, *unused):
-        pass
-
-    def reply(self, status, body, kind='application/json'):
-        data = body if isinstance(body, bytes) else json.dumps(body).encode()
-        self.send_response(status)
-        self.send_header('Content-Type', kind)
-        self.send_header('Content-Length', str(len(data)))
-        self.send_header('Cache-Control', 'no-store')
-        self.end_headers()
-        self.wfile.write(data)
-
-    def trusted(self):
-        # Local pages only: refuse other sites' scripts and rebound host names.
-        host = 'http://'+self.headers.get('Host', '')
-        origin = self.headers.get('Origin')
-        return host in ORIGINS and (origin is None or origin in ORIGINS)
+class Handler(LocalHandler):
+    port, pages = PORT, PAGES
 
     def do_GET(self):
         if not self.trusted():
             return self.reply(403, dict(error='Forbidden'))
         url = urllib.parse.urlparse(self.path)
         try:
-            if url.path in ('/', '/wall'):
-                page = PAGES / ('wall.html' if url.path == '/wall' else 'control.html')
-                return self.reply(200, page.read_bytes(), 'text/html; charset=utf-8')
-            asset = re.fullmatch(r'/([\w-]+\.(css|js))', url.path)
-            if asset and (PAGES / asset.group(1)).is_file():
-                kind = 'text/css' if asset.group(2) == 'css' else 'text/javascript'
-                return self.reply(200, (PAGES / asset.group(1)).read_bytes(), kind+'; charset=utf-8')
+            if self.serve_page(url.path):
+                return
             if url.path == '/api/board':
                 return self.reply(200, board(urllib.parse.parse_qs(url.query).get('peek', [''])[0]))
             if url.path == '/api/extras':
@@ -641,14 +565,14 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if self.path == '/api/area':
                 # The wall's page says where its chart tiles are, which is the part the site window covers.
-                told = json.loads(self.rfile.read(min(int(self.headers.get('Content-Length', 0)), 4096)))
+                told = self.body(4096)
                 box = {key: float(told[key]) for key in ('left', 'top', 'width', 'height', 'scale')}
                 if not (box['width'] > 50 and box['height'] > 50 and 0.5 <= box['scale'] <= 5 and box['left'] >= 0 and box['top'] >= 0):
                     raise ValueError('Not a usable area.')
                 area.clear()
                 area.update(box)
                 return self.reply(200, dict(ok=True))
-            act(json.loads(self.rfile.read(min(int(self.headers.get('Content-Length', 0)), 65536))))
+            act(self.body())
             with lock:
                 self.reply(200, dict(state, ranges=list(RANGES), limit=MAX_SYMBOLS))
         except (OSError, ValueError, TypeError) as error:
@@ -667,15 +591,11 @@ def main():
         try:
             run_site()
         except Exception:
-            import traceback
-            SITE_LOG.write_text(traceback.format_exc(), encoding='utf-8')
+            app.record_crash(SITE_LOG)
             raise
         return
-    kernel = c.WinDLL('kernel32', use_last_error=True)
-    kernel.CreateMutexW.restype = c.c_void_p
-    kernel.CloseHandle.argtypes = [c.c_void_p]
-    mutex = kernel.CreateMutexW(None, False, 'Local\\PepsiMarketWall')
-    if c.get_last_error() == 183:
+    mutex = app.single_instance(registry.MUTEX['market_wall'])
+    if not mutex:
         return
     STOP.unlink(missing_ok=True)
     try:
@@ -716,13 +636,12 @@ def main():
         server.shutdown()
         server.server_close()
     except Exception:
-        import traceback
-        LOG.write_text(traceback.format_exc())
+        app.record_crash(LOG)
         raise
     if not STOP.exists():
         # The window went away without being asked to (the layout lock ties it to Messenger Dock, and it
         # closes with the dock): start afresh.
-        kernel.CloseHandle(mutex)
+        app.release(mutex)
         subprocess.Popen([sys.executable, str(Path(__file__).resolve())], cwd=BASE)
 
 if __name__ == '__main__':

@@ -13,6 +13,8 @@
 !/start-menu/
 !/media_pause_key.py
 !/nova_mic_button.py
+!/deskkit/
+!/tests/
 !/market-ticker.json
 !/left-monitor.json
 !/desktop-tools.json

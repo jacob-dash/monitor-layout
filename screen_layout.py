@@ -10,6 +10,8 @@ import sys
 import time
 import uuid
 
+from deskkit import app, registry
+
 if sys.platform != 'win32':
     raise SystemExit('This tool requires Windows.')
 u = c.WinDLL('user32', use_last_error=True)
@@ -504,9 +506,8 @@ def main():
             print(message)
         return
     if args.command == 'watch-taskbar':
-        bind(k, 'CreateMutexW', [c.c_void_p, w.BOOL, w.LPCWSTR], w.HANDLE)
-        mutex = k.CreateMutexW(None, False, 'Local\\PepsiLeftMonitorTaskbarButtons')
-        if c.get_last_error() == 183:
+        mutex = app.single_instance(registry.MUTEX['taskbar_buttons'])
+        if not mutex:
             return
         eventproc = c.WINFUNCTYPE(None, w.HANDLE, w.DWORD, w.HWND, w.LONG, w.LONG, w.DWORD, w.DWORD)
         bind(u, 'SetWinEventHook', [w.DWORD, w.DWORD, w.HMODULE, eventproc, w.DWORD, w.DWORD, w.DWORD], w.HANDLE)
@@ -551,8 +552,7 @@ def main():
         finally:
             if hook:
                 u.UnhookWinEvent(hook)
-            if mutex:
-                k.CloseHandle(mutex)
+            app.release(mutex)
     if args.command in ('clean-borders', 'restore-borders'):
         clean_borders(profile, args.profile, undo=args.command == 'restore-borders')
         return
@@ -561,9 +561,8 @@ def main():
             print(msg)
         print('Preview complete.' if args.dry_run else 'Layout restored for matched windows. See any skips/errors above.')
         return
-    bind(k, 'CreateMutexW', [c.c_void_p, w.BOOL, w.LPCWSTR], w.HANDLE)
-    lock_mutex = k.CreateMutexW(None, False, 'Local\\PepsiLeftMonitorLayoutLock')
-    if c.get_last_error() == 183:
+    lock_mutex = app.single_instance(registry.MUTEX['layout_lock'])
+    if not lock_mutex:
         return
     lock_stop.unlink(missing_ok=True)
     print('Layout locked. Run Unlock layout.cmd to stop.', flush=True)

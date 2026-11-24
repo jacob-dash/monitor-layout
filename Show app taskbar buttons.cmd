@@ -1,3 +1,4 @@
 @echo off
 cd /d "%~dp0"
-python screen_layout.py show-taskbar-buttons
+call "%~dp0_python.cmd"
+"%PY%" screen_layout.py show-taskbar-buttons
