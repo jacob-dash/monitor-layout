@@ -16,20 +16,23 @@
   .tile img, .tile video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
   .tile .empty { position: absolute; inset: 0; display: grid; place-items: center; background: #1b1a18;
                  color: #33312d; font: 600 64px "Segoe UI", sans-serif; }
-  .tile .badge { position: absolute; left: 8px; bottom: 8px; max-width: 80%; padding: 3px 9px; border-radius: 4px;
+  .tile .badge { position: absolute; left: 8px; bottom: 8px; z-index: 2; max-width: 80%; padding: 3px 9px; border-radius: 4px;
                  background: #1b1a18d9; color: #ece8e1; font: 600 13px "Segoe UI", sans-serif;
                  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
                  opacity: 0; transition: opacity .15s; pointer-events: none; }
   .tile:hover .badge { opacity: 1; }
   /* Where the stream is from: small, quiet, always there. */
-  .tile .place { position: absolute; left: 8px; top: 8px; max-width: 70%; padding: 2px 8px; border-radius: 4px;
+  .tile .place { position: absolute; left: 8px; top: 8px; z-index: 2; max-width: 70%; padding: 2px 8px; border-radius: 4px;
                  background: rgba(27, 26, 24, .62); color: rgba(236, 232, 225, .88); font: 500 12px "Segoe UI", sans-serif;
                  letter-spacing: .02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
   .tile .place:empty { display: none; }
-  /* Local time, bottom right of the whole wall: the taskbar clock is hidden while a game is fullscreen. */
-  #clock { position: fixed; right: 8px; bottom: 8px; z-index: 10; padding: 3px 10px; border-radius: 4px;
-           background: rgba(27, 26, 24, .72); color: #ece8e1; font: 600 16px "Segoe UI", sans-serif;
-           letter-spacing: .02em; font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none; }
+  /* World clock in the bottom right corner of the wall, so over the bottom-right tile in either layout, in the
+     look of the place label. It sits above the player (z-index) and lets clicks through to it. EST is US Eastern,
+     which is also the time on this PC: the taskbar clock is hidden while a game is fullscreen. */
+  #clock { position: fixed; right: 8px; bottom: 8px; z-index: 10; display: flex; gap: 10px; padding: 2px 8px;
+           border-radius: 4px; background: rgba(27, 26, 24, .62); color: rgba(236, 232, 225, .88);
+           font: 500 12px "Segoe UI", sans-serif; letter-spacing: .02em; font-variant-numeric: tabular-nums;
+           white-space: nowrap; pointer-events: none; }
   .tile.audio::after { content: ""; position: absolute; inset: 0; box-shadow: inset 0 0 0 2px #d97757; pointer-events: none; }
   /* Focus: slot 1 takes the top half; slots 2-5 share the bottom half. */
   body.focus .tile:first-child { grid-column: span 2; grid-row: span 2; }
@@ -45,13 +48,20 @@ for (let i = 0; i < 8; i++) {
   document.body.append(el);
   tiles.push({el, key: null});
 }
+// The world clock. Named zones, so US Eastern follows daylight saving by itself (the label stays EST).
+const ZONES = [['UTC', 'UTC'], ['EST', 'America/New_York'], ['TBS', 'Asia/Tbilisi']].map(([label, timeZone]) =>
+  [label, new Intl.DateTimeFormat('en-GB', {timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23'})]);
 // Added after the tiles so the :first-child / :nth-child layout rules still count the same.
 const clock = document.createElement('div');
 clock.id = 'clock';
 document.body.append(clock);
 function tick() {
   const now = new Date();
-  clock.textContent = now.toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'});
+  const text = ZONES.map(([label, format]) => `${label} ${format.format(now)}`);
+  if (text.join() !== clock.dataset.shown) {
+    clock.dataset.shown = text.join();
+    clock.replaceChildren(...text.map((part) => Object.assign(document.createElement('span'), {textContent: part})));
+  }
   setTimeout(tick, 1000 - now.getMilliseconds());  // checked every second, so the minute changes on time
 }
 tick();
@@ -95,7 +105,11 @@ function render(state) {
     const youtube = Boolean(slot) && slot.kind === 'youtube';
     // A tile is rebuilt only when its own stream or reload count changes;
     // YouTube switches sound in place, other players need a reload for it.
-    const key = slot && shown ? JSON.stringify([slot.kind, slot.id, slot.nonce, youtube ? null : audio]) : '';
+    // Under the black-out cover (the Home key, or Delete for every monitor) nobody can see the wall, so every
+    // player is taken out: nothing is decoded or downloaded. When the cover lifts the keys differ again and each
+    // tile is rebuilt as usual, with sound on the tile that had it.
+    const key = state.covered ? 'covered'
+      : slot && shown ? JSON.stringify([slot.kind, slot.id, slot.nonce, youtube ? null : audio]) : '';
     const place = tile.el.querySelector('.place');
     if (place && slot) place.textContent = slot.place || '';   // arrives a moment after the stream does
     tile.el.classList.toggle('audio', Boolean(slot) && audio);
@@ -106,9 +120,12 @@ function render(state) {
     tile.audio = audio; tile.youtube = youtube; tile.seq = state.sound_seq;
     if (key === tile.key) { if (told) sound(tile); return; }
     tile.key = key;
-    tile.born = Date.now();
+    tile.born = tile.idle = Date.now();
+    tile.id = youtube && key && !state.covered ? slot.id : null;  // the stream whose player is watched below
+    tile.heard = tile.played = false; tile.told = 0;
     clearInterval(tile.timer);
     tile.el.replaceChildren();
+    if (state.covered) return;
     if (!key) {
       const empty = document.createElement('div');
       empty.className = 'empty';
@@ -124,7 +141,7 @@ function render(state) {
       frame.src = source(slot, !audio);
     }
     // The player's own controls are not ready the instant the frame loads, so say it a few times early on.
-    frame.onload = () => [300, 1500, 4000].forEach((delay) => setTimeout(() => { if (tile.key === key) sound(tile); }, delay));
+    frame.onload = () => [300, 1500, 4000].forEach((delay) => setTimeout(() => { if (tile.key === key) { sound(tile); listen(tile); } }, delay));
     const badge = document.createElement('div');
     badge.className = 'badge';
     badge.textContent = `${i + 1} · ${slot.title}`;
@@ -134,10 +151,67 @@ function render(state) {
     tile.el.append(frame, badge, where);
   });
 }
-let latest = null;
+// Dead players. A stream that ends, or turns into YouTube's "Video unavailable" card, is reported to the server,
+// which frees the slot and finds another stream. Each YouTube player is asked to report its state; three things
+// count as dead: the player says the video cannot be played, the video ends, or the player has not been playing
+// for a long time while a neighbour plays fine (a stream stuck on "offline" or loading). A stuck player is
+// loaded again once before it is reported.
+const STUCK_AFTER = 90e3, retried = new Set();
+function listen(tile) {
+  const frame = tile.el.querySelector('iframe');
+  if (!frame || !tile.id || tile.heard) return;
+  const say = (message) => frame.contentWindow.postMessage(
+    JSON.stringify({...message, id: 'wall', channel: 'widget'}), 'https://www.youtube.com');
+  say({event: 'listening'});
+  for (const name of ['onError', 'onStateChange']) say({event: 'command', func: 'addEventListener', args: [name]});
+}
+function report(tile, why) {
+  if (!tile.id || !latest || latest.covered || Date.now() - tile.told < 60e3) return;
+  tile.told = Date.now();
+  fetch('/api/action', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                        body: JSON.stringify({do: 'dead', slot: tiles.indexOf(tile), id: tile.id, why})}).catch(() => {});
+}
+addEventListener('message', (event) => {
+  if (event.origin !== 'https://www.youtube.com') return;
+  const tile = tiles.find((each) => { const frame = each.el.querySelector('iframe'); return frame && frame.contentWindow === event.source; });
+  if (!tile || !tile.id) return;
+  let data;
+  try { data = JSON.parse(event.data); } catch (error) { return; }
+  tile.heard = true;
+  const info = data.info && typeof data.info === 'object' ? data.info : {};
+  const playing = data.event === 'onStateChange' ? data.info : info.playerState;
+  if (playing === 1 || playing === 2) {  // playing, or paused by hand
+    tile.played = true; tile.idle = null; retried.delete(tile.id);
+  } else if (playing !== undefined && tile.idle === null) tile.idle = Date.now();
+  if ((data.event === 'onError' && [100, 101, 150].includes(data.info)) || (info.videoData && info.videoData.isPlayable === false))
+    report(tile, 'unavailable');
+  else if (playing === 0) report(tile, 'ended');
+});
+setInterval(() => {
+  if (!latest || latest.covered || !navigator.onLine) return;
+  for (const tile of tiles) {
+    if (!tile.id || tile.idle === null || Date.now() - tile.idle < STUCK_AFTER) continue;
+    if (!tile.heard) listen(tile);
+    // Only when another player is playing: if none is, the trouble is the connection, not this stream.
+    if (!tiles.some((other) => other !== tile && other.id && other.played && other.idle === null)) continue;
+    if (retried.has(tile.id)) { report(tile, 'stuck'); continue; }
+    retried.add(tile.id);
+    tile.key = null;  // load the player again first
+    render(latest);
+  }
+}, 10e3);
+let latest = null, page = null;
 async function poll() {
-  try { render(latest = await (await fetch('/api/state')).json()); } catch (error) { /* server restarting */ }
-  setTimeout(poll, 1500);
+  try {
+    // The count of loaded players goes along, so the server's log shows them going and coming back.
+    const loaded = document.querySelectorAll('.tile iframe, .tile img, .tile video').length;
+    const state = await (await fetch('/api/state?players=' + loaded)).json();
+    // An edited wall page shows up by itself instead of waiting for the next restart of the wall.
+    if (page !== null && state.page !== page) return location.reload();
+    page = state.page;
+    render(latest = state);
+  } catch (error) { /* server restarting */ }
+  setTimeout(poll, latest && latest.covered ? 300 : 1500);  // asked more often under the cover, to come back fast
 }
 poll();
 // Live players (YouTube's above all) keep growing in memory for as long as they run: left alone for two
@@ -147,7 +221,7 @@ poll();
 const REFRESH_AFTER = 2 * 3600e3, REFRESH_AUDIO_AFTER = 6 * 3600e3, REFRESH_GAP = 15 * 60e3;
 let lastRefresh = Date.now();
 setInterval(() => {
-  if (!latest || Date.now() - lastRefresh < REFRESH_GAP) return;
+  if (!latest || latest.covered || Date.now() - lastRefresh < REFRESH_GAP) return;
   const due = tiles.filter((tile) => tile.key && Date.now() - tile.born > (tile.audio ? REFRESH_AUDIO_AFTER : REFRESH_AFTER))
                    .sort((a, b) => a.born - b.born)[0];
   if (!due) return;

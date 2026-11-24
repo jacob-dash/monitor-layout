@@ -58,3 +58,7 @@ ul { list-style: none; margin: 0; padding: 0; }
          transition: opacity .18s, transform .18s; max-width: min(92vw, 480px); z-index: 10; }
 #toast.show { opacity: 1; transform: translate(-50%, 0); }
 #toast.error { border-color: color-mix(in srgb, var(--down) 60%, transparent); color: var(--down); }
+/* The site button's two fields share the search box's frame: a short name, then the address. */
+.site { margin-top: 2px; }
+.site #site-name { flex: 0 0 120px; min-width: 0; }
+.site #site-url { flex: 1; min-width: 0; }

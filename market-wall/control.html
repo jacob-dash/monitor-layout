@@ -27,6 +27,13 @@
   <h2>On the wall</h2>
   <ul class="symbols" id="symbols"></ul>
   <p class="hint">Every tile uses the view chosen at the top: Intraday is today in 5-minute candles, the others look further back. The percentage on a tile is always today's change. Scrolling over a tile on the wall peeks at a longer range for that one symbol and returns by itself.</p>
+  <h2>Site button</h2>
+  <form id="site" class="search site">
+    <input id="site-name" placeholder="Name" maxlength="20" autocomplete="off" aria-label="Name of the site">
+    <input id="site-url" placeholder="https://..." autocomplete="off" spellcheck="false" aria-label="Address of the site">
+    <button type="submit" class="primary">Save</button>
+  </form>
+  <p class="hint">One web site, a work tool for example, shown over the chart tiles in a window of its own with no browser bar; the strip above and the movers stay in view. The small button left of Nova on the wall opens it and, pressed again, brings the charts back. It keeps its own sign-in and is not part of Edge. Change the address here at any time; leave it empty to remove the button.</p>
   <p class="hint">Drag a row to change the order. The wall fits up to twenty-four tiles and arranges them by itself.</p>
 </main>
 <div id="toast" role="status" aria-live="polite"></div>
