@@ -3,3 +3,4 @@ psutil
 numpy
 websocket-client
 pywebview
+yt-dlp

@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Fill Browser Video",
-  "version": "1.4.5",
-  "description": "Window-filling video with native controls, remapped fullscreen buttons for 0neko, anilast, YouTube and Twitch.",
+  "version": "1.4.15",
+  "description": "Window-filling video with native controls, remapped fullscreen buttons for 0neko, anilast, 1anime, miruro, YouTube and Twitch.",
   "browser_specific_settings": {
     "gecko": {
       "id": "fill-browser-video@local.pepsi",
@@ -44,6 +44,14 @@
     "https://*.anixo.buzz/*",
     "https://anilast.xyz/*",
     "https://*.anilast.xyz/*",
+    "https://1anime.app/*",
+    "https://*.1anime.app/*",
+    "https://flixcloud.cc/*",
+    "https://*.flixcloud.cc/*",
+    "https://miruro.cx/*",
+    "https://*.miruro.cx/*",
+    "https://strm.cx/*",
+    "https://*.strm.cx/*",
     "https://youtube.com/*",
     "https://*.youtube.com/*",
     "https://twitch.tv/*",
@@ -58,6 +66,14 @@
         "https://*.anixo.buzz/*",
         "https://anilast.xyz/*",
         "https://*.anilast.xyz/*",
+        "https://1anime.app/*",
+        "https://*.1anime.app/*",
+        "https://flixcloud.cc/*",
+        "https://*.flixcloud.cc/*",
+        "https://miruro.cx/*",
+        "https://*.miruro.cx/*",
+        "https://strm.cx/*",
+        "https://*.strm.cx/*",
         "https://youtube.com/*",
         "https://*.youtube.com/*",
         "https://twitch.tv/*",
@@ -73,6 +89,15 @@
       ],
       "all_frames": true,
       "match_about_blank": true,
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "file:///C:/Users/root/animdl/animdl/core/cli/helpers/players/librewolf-player.html"
+      ],
+      "js": [
+        "mediakeys.js"
+      ],
       "run_at": "document_idle"
     }
   ],

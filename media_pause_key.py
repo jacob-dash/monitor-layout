@@ -1,14 +1,19 @@
-"""Map the physical Pause key to play/pause, without changing focus.
+"""Map the physical Pause key to play/pause in LibreWolf only, without changing focus.
 
-A video open in LibreWolf is toggled through the Fill Browser Video add-on, which
-asks this helper for key presses over a local connection and acts on the video
-element itself. Anything else gets the Windows play/pause media key.
+The key is taken system-wide, so no other window ever sees it. A video open in
+LibreWolf is toggled through the Fill Browser Video add-on, which asks this
+helper for key presses over a local connection and acts on the video element
+itself. Otherwise LibreWolf's own Windows media session is told to pause (if it
+is playing) or play. No media key is sent: Windows would hand that to whichever
+app it considers current (the Stream Wall, Discord, Spotify...), and when
+LibreWolf has nothing to play, nothing else is touched.
 """
 import ctypes as c
 from ctypes import wintypes as w
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import subprocess
 import sys
 import threading
 import time
@@ -86,6 +91,108 @@ class Bridge:
                 self.command = None
 
 
+# Runs in one long-lived hidden PowerShell so a press does not wait for it to
+# start. It reads a line per press and answers with one line of JSON.
+SESSION_SCRIPT = r"""
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$asTask = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' } | Select-Object -First 1
+function Await($op, $type) { $t = $asTask.MakeGenericMethod($type).Invoke($null, @($op)); if (-not $t.Wait(3000)) { throw 'timeout' }; $t.Result }
+$mgrType = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType = WindowsRuntime]
+$mgr = Await ($mgrType::RequestAsync()) $mgrType
+# LibreWolf's media id is its install hash; its Start menu entry for private windows carries it.
+$id = Get-StartApps | Where-Object { $_.AppID -like '*;PrivateBrowsingAUMID' -and $_.Name -like 'LibreWolf*' } | ForEach-Object { $_.AppID.Split(';')[0] } | Select-Object -First 1
+if (-not $id) { [Console]::Out.WriteLine('{"error":"LibreWolf media id not found"}'); [Console]::Out.Flush(); exit 1 }
+$match = '^' + [regex]::Escape($id) + '($|;)'
+[Console]::Out.WriteLine((ConvertTo-Json -Compress @{ ready = $id })); [Console]::Out.Flush()
+while ($null -ne ($line = [Console]::In.ReadLine())) {
+  try {
+    $mine = @($mgr.GetSessions() | Where-Object { $_.SourceAppUserModelId -match $match })
+    $playing = @($mine | Where-Object { [string]$_.GetPlaybackInfo().PlaybackStatus -eq 'Playing' })
+    $did = $false; $action = 'none'
+    if ($line -eq 'status') {
+      $action = 'status'
+    } elseif ($playing.Count) {
+      $action = 'pause'
+      foreach ($s in $playing) { if (Await ($s.TryPauseAsync()) ([bool])) { $did = $true } }
+    } elseif ($mine.Count) {
+      $action = 'play'
+      $did = Await ($mine[0].TryPlayAsync()) ([bool])
+    }
+    $out = @{ action = $action; did = [bool]$did; sessions = $mine.Count; playing = $playing.Count }
+  } catch { $out = @{ error = [string]$_ } }
+  [Console]::Out.WriteLine((ConvertTo-Json -Compress $out)); [Console]::Out.Flush()
+}
+"""
+
+
+class LibreWolfSession:
+    """Plays or pauses LibreWolf's Windows media session and nothing else."""
+
+    def __init__(self):
+        self.proc = None
+        self.lock = threading.Lock()
+
+    def _start(self):
+        self.proc = subprocess.Popen(
+            ['powershell', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+             '-Command', SESSION_SCRIPT],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, encoding='utf-8', bufsize=1, creationflags=0x08000000)  # no window
+        ready = self._read(30)
+        if not ready or 'ready' not in ready:
+            self._stop()
+            raise RuntimeError(f'media session worker did not start: {ready}')
+        log(f"LibreWolf media session worker ready (id {ready['ready']})")
+
+    def _stop(self):
+        if self.proc:
+            try:
+                self.proc.kill()
+            except OSError:
+                pass
+        self.proc = None
+
+    def _read(self, timeout):
+        box = []
+        reader = threading.Thread(target=lambda: box.append(self.proc.stdout.readline()), daemon=True)
+        reader.start()
+        reader.join(timeout)
+        if not box or not box[0]:
+            return None
+        try:
+            return json.loads(box[0])
+        except ValueError:
+            return {'error': box[0].strip()[:300]}
+
+    def warm(self):
+        with self.lock:
+            try:
+                if self.proc is None or self.proc.poll() is not None:
+                    self._start()
+            except Exception as error:
+                log(f'LibreWolf media session worker: {error}')
+
+    def send(self, command='toggle'):
+        """The worker's answer, e.g. {'action': 'pause', 'did': True}, or {'error': ...}."""
+        with self.lock:
+            for attempt in (1, 2):
+                try:
+                    if self.proc is None or self.proc.poll() is not None:
+                        self._start()
+                    self.proc.stdin.write(command + '\n')
+                    self.proc.stdin.flush()
+                    answer = self._read(5)
+                    if answer is not None:
+                        return answer
+                    self._stop()            # hung; a fresh one is started on the next try
+                except Exception as error:
+                    self._stop()
+                    if attempt == 2:
+                        return {'error': str(error)}
+            return {'error': 'no answer'}
+
+
 def serve(bridge, port=PORT):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = 'HTTP/1.1'
@@ -144,7 +251,6 @@ def main():
     user.UnregisterHotKey.argtypes = [w.HWND, c.c_int]
     user.GetMessageW.argtypes = [c.POINTER(w.MSG), w.HWND, w.UINT, w.UINT]
     user.GetMessageW.restype = c.c_int
-    user.keybd_event.argtypes = [w.BYTE, w.BYTE, w.DWORD, c.c_size_t]
     mutex = app.single_instance(registry.MUTEX['pause_key'])
     if not mutex:
         return
@@ -160,8 +266,10 @@ def main():
             log(f'started; listening for the add-on on 127.0.0.1:{PORT}')
         except OSError as error:
             bridge = None
-            log(f'started without the add-on link (port {PORT}: {error}); media key only')
-        Path(__file__).with_suffix('.status').write_text('Pause media hotkey registered\n')
+            log(f'started without the add-on link (port {PORT}: {error}); media session only')
+        session = LibreWolfSession()
+        threading.Thread(target=session.warm, daemon=True).start()
+        Path(__file__).with_suffix('.status').write_text('Pause hotkey registered (LibreWolf only)\n')
         message = w.MSG()
         while True:
             result = user.GetMessageW(c.byref(message), None, 0, 0)
@@ -174,12 +282,17 @@ def main():
                 if handled:
                     log('Pause: add-on toggled the browser video')
                     continue
-                log('Pause: media key (' + ('add-on not connected' if handled is None
-                                            else 'add-on has no video to toggle') + ')')
-                # Let Windows route this to its current media session. No window
-                # activation, browser keystrokes, or playback-state guessing.
-                user.keybd_event(0xB3, 0, 0, 0)
-                user.keybd_event(0xB3, 0, 0x0002, 0)
+                # Never the media key: Windows would pick the app. Only LibreWolf's
+                # own session; with none, no other window is touched.
+                why = 'add-on not connected' if handled is None else 'add-on has no video to toggle'
+                answer = session.send('toggle')
+                if answer.get('error'):
+                    log(f"Pause: {why}; LibreWolf media session failed: {answer['error']}")
+                elif answer.get('action') == 'none':
+                    log(f'Pause: {why}; LibreWolf has no media session, nothing else touched')
+                else:
+                    log(f"Pause: {why}; LibreWolf media session {answer['action']}"
+                        f"{'' if answer.get('did') else ' (refused)'}")
     finally:
         if registered:
             user.UnregisterHotKey(None, 1)
