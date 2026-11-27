@@ -20,20 +20,22 @@ const compact = (value) => value >= 1e9 ? `${(value / 1e9).toFixed(1)}B` : value
 const PRICE_TOP = 3, PRICE_BOTTOM = 80, VOLUME_TOP = 84;
 function scale(tile) {
   const candles = tile.candles || [];
-  const low = Math.min(tile.start, ...candles.map((c) => c[2])), high = Math.max(tile.start, ...candles.map((c) => c[1]));
+  // The price is part of the scale too: a trade newer than the candles must not land outside the plot.
+  const low = Math.min(tile.start, tile.price, ...candles.map((c) => c[2])), high = Math.max(tile.start, tile.price, ...candles.map((c) => c[1]));
   return {low, high, y: (v) => PRICE_TOP + (1 - (v - low) / (high - low || 1)) * (PRICE_BOTTOM - PRICE_TOP)};
 }
 function graphics(tile) {
   const candles = tile.candles || [];
   if (!candles.length) return '<div class="g"></div>';
   const {low, high, y} = scale(tile);
-  const step = 100 / candles.length, body = step * 0.72;
+  // Inset the bars so the first/last wick never touches the tile edge.
+  const step = 96 / candles.length, body = step * 0.68;
   // Volume is scaled to its 90th percentile, so one opening or closing spike doesn't flatten every other bar.
   const sorted = candles.map((c) => c[5] || 0).filter(Boolean).sort((a, b) => a - b);
   const peak = Math.max(1, sorted[Math.floor(sorted.length * 0.9)] || 0);
   let marks = '', volume = '';
   candles.forEach(([open, top, bottom, close, , traded], i) => {
-    const x = i * step + step / 2, colour = close >= open ? 'var(--up)' : 'var(--down)';
+    const x = 2 + i * step + step / 2, colour = close >= open ? 'var(--up)' : 'var(--down)';
     const a = y(Math.max(open, close)), b = y(Math.min(open, close));
     marks += `<line x1="${x.toFixed(2)}" x2="${x.toFixed(2)}" y1="${y(top).toFixed(2)}" y2="${y(bottom).toFixed(2)}" stroke="${colour}" stroke-width="1.5"/>` +
              `<rect x="${(x - body / 2).toFixed(2)}" y="${a.toFixed(2)}" width="${body.toFixed(2)}" height="${Math.max(b - a, 0.5).toFixed(2)}" fill="${colour}"/>`;
@@ -43,12 +45,16 @@ function graphics(tile) {
   const guides = [high, (high + low) / 2, low].map((v) => `<line x1="0" x2="100" y1="${y(v).toFixed(2)}" y2="${y(v).toFixed(2)}" stroke="#ece8e1" stroke-width="1" opacity=".09"/>`).join('');
   // On a day chart that reaches back into yesterday, a faint line marks where today's session opened.
   const opened = tile.session ? candles.findIndex((c) => c[4] >= tile.session) : -1;
-  const divider = opened > 0 ? `<line x1="${(opened * step).toFixed(2)}" x2="${(opened * step).toFixed(2)}" y1="0" y2="100" stroke="#ece8e1" stroke-width="1" stroke-dasharray="2 3" opacity=".22" vector-effect="non-scaling-stroke"/>` : '';
+  const divider = opened > 0 ? `<line x1="${(2 + opened * step).toFixed(2)}" x2="${(2 + opened * step).toFixed(2)}" y1="0" y2="100" stroke="#ece8e1" stroke-width="1" stroke-dasharray="2 3" opacity=".22" vector-effect="non-scaling-stroke"/>` : '';
   const svg = `<svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">${guides}${divider}` +
     `<line x1="0" x2="100" y1="${y(tile.start).toFixed(2)}" y2="${y(tile.start).toFixed(2)}" stroke="#8a847a" stroke-width="1" stroke-dasharray="3 4" opacity=".75"/>${volume}${marks}</svg>`;
   // Price axis: the last price always; the reference line, the high and the low when there is room for them.
   const placed = [], ticks = [];
-  const add = (value, cls, text) => { const top = y(value); if (placed.some((t) => Math.abs(t - top) < 11)) return; placed.push(top); ticks.push(`<span class="tick ${cls}" style="top:${top.toFixed(2)}%">${text}</span>`); };
+  const rows = getComputedStyle(grid).gridTemplateRows.split(' ').length;
+  const axisHeight = element(tile.symbol)?.querySelector('.axis')?.clientHeight || grid.clientHeight / rows * .6;
+  // Reserve actual text height, including the last-price pill, even on short dense tiles.
+  const clearance = 2200 / Math.max(35, axisHeight);
+  const add = (value, cls, text) => { const top = y(value); if (placed.some((t) => Math.abs(t - top) < clearance)) return; placed.push(top); ticks.push(`<span class="tick ${cls}" style="top:clamp(.85em, ${top.toFixed(2)}%, 100% - .85em)">${text}</span>`); };
   add(tile.price, 'last ' + (tile.change >= 0 ? 'up' : 'down'), axisNum(tile.price));
   add(tile.start, 'prev', axisNum(tile.start));
   add(high, '', axisNum(high));
@@ -101,7 +107,7 @@ function render(data) {
     if (tile.error) return `<div class="tile" data-symbol="${esc(tile.symbol)}"><div class="in"><div class="row"><span class="symbol">${esc(short(tile.symbol))}</span></div><div class="note">No data right now</div></div></div>`;
     tiles.set(tile.symbol, tile);
     return `<div class="tile${tile.open ? ' live' : ''}${tile.stale ? ' stale' : ''}${tile.range !== data.range ? ' changing' : ''}" data-symbol="${esc(tile.symbol)}" title="${esc(tile.name)}${tile.open ? '' : ' · market closed'}${tile.stale ? ' · delayed' : ''}"><div class="in">
-      <div class="row"><span class="symbol">${esc(short(tile.symbol))}</span><span class="price">${money(tile.price, tile.currency)}</span></div>
+      <div class="row"><span class="symbol">${esc(short(tile.symbol))}</span><span class="period" title="${esc(SPAN[tile.range] || tile.range)} chart">${esc(tile.range)}</span><span class="price">${money(tile.price, tile.currency)}</span></div>
       <div class="row"><span class="name">${esc(tile.name)}</span><span class="change ${tile.change >= 0 ? 'up' : 'down'}">${changeText(tile)}</span></div>
       <div class="chart">${graphics(tile)}<i class="cross"></i><div class="tip"></div><span class="tag">${esc(SPAN[tile.range] || tile.range)}</span></div>
     </div></div>`;
@@ -115,7 +121,7 @@ async function poll(soon) {
   if (!soon) { clearTimeout(polling); polling = setTimeout(poll, 15000); }
 }
 // A change made on the control page shows at once rather than at the next refresh.
-setInterval(async () => { try { const s = await (await fetch('/api/state')).json(); setSite(s.site); if (s.version !== version) poll(true); if (!PREVIEW && s.version >= seen) show(s.view || 'wall'); } catch (error) {} }, 2000);
+setInterval(async () => { try { const s = await (await fetch('/api/state')).json(); setSite(s.site); setLive(s.obs); if (s.version !== version) poll(true); if (!PREVIEW && s.version >= seen) show(s.view || 'wall'); } catch (error) {} }, 2000);
 
 // Nova shares this window. Her page is loaded behind the wall as soon as she answers, without being asked
 // for, and stays loaded, so she hears and talks whichever of the two is showing and swapping is instant.
@@ -123,6 +129,7 @@ setInterval(async () => { try { const s = await (await fetch('/api/state')).json
 // put herself up when she starts.
 const NOVA = 'http://127.0.0.1:8777';
 const nova = document.getElementById('nova'), swapNote = document.getElementById('swap-note');
+let live = '';   // what OBS is doing ("streaming", "recording"), for its button
 let view = 'wall', seen = 0;   // seen: the newest state version whose view has been applied
 // The connection to her. Her page reports what she is doing every two seconds (web/app.js in her folder) and
 // looks after its own link to her server: it reconnects, and reloads itself when she has been restarted. So
@@ -130,6 +137,20 @@ let view = 'wall', seen = 0;   // seen: the newest state version whose view has 
 // loads the page when she has just come up, or (a few times at most) when a page that should be there is not.
 let page = null, heard = 0, loadedAt = 0, up = false, tries = 0;
 const alive = () => Date.now() - heard < 8000;
+// Her page grows over a long uptime (it had reached 1.3 GB after half a day behind the charts). So once it
+// has been up for a few hours it is loaded afresh, but only while she is hidden and has been quiet for a
+// while: not hearing, speaking, thinking, working or waiting on you. Nothing she keeps lives in the page.
+const FRESHEN_AFTER = 3 * 3600e3, QUIET_FOR = 10 * 60e3;
+let lastActive = 0;
+const doingSomething = (p) => p && (p.hearing || p.transcribing || p.speaking || p.busy || p.working || p.asking || p.queued);
+// Tell her page whether she is the one showing: behind the charts it stops drawing her.
+const tellNova = () => { try { nova.contentWindow?.postMessage({wall: 'view', shown: view === 'nova'}, NOVA); } catch (error) {} };
+function freshen() {
+  if (view === 'nova' || !alive() || !loadedAt || Date.now() - loadedAt < FRESHEN_AFTER || Date.now() - lastActive < QUIET_FOR) return false;
+  loadedAt = Date.now(); tries = 0;
+  nova.src = NOVA + '/?wall=' + loadedAt;
+  return true;
+}
 function novaStatus() {
   const [text, tone, more] =
     !alive() ? (up && loadedAt ? ['connecting', '', 'her page is loading'] : ['offline', 'off', 'disconnected: she is not running; the wall connects by itself when she starts']) :
@@ -154,19 +175,26 @@ async function tendNova() {
       loadedAt = Date.now();
       nova.src = NOVA + '/?wall=' + loadedAt;   // a new address each time, so a page that failed is not kept
     }
-  }
+  } else freshen();
   novaStatus();
 }
 addEventListener('message', (event) => {
   if (event.origin !== NOVA || event.source !== nova.contentWindow || event.data?.nova !== 'status') return;
   page = event.data; heard = Date.now(); up = true; tries = 0;
+  if (doingSomething(page)) lastActive = heard;
+  tellNova();   // every report gets the answer, so a page that has just loaded learns it at once
   novaStatus();
 });
 if (!PREVIEW) { setInterval(tendNova, 3000); tendNova(); }
 function put(next) {
   view = next;
   siteButton.classList.toggle('on', next === 'site');
+  for (const [name, app] of Object.entries(APPS)) {
+    app.button.classList.toggle('on', next === name);
+    app.button.title = (name === 'obs' && live ? `OBS is ${live}. ` : '') + (next === name ? 'Back to the charts' : `Show ${app.label} over the charts (starts it if it is not running)`);
+  }
   nova.hidden = next !== 'nova';
+  tellNova();
   if (PREVIEW) return;
   seen = Infinity;   // until the server has the change, an older state must not undo it
   fetch('/api/action', {method: 'POST', body: JSON.stringify({do: 'view', view: next})})
@@ -192,6 +220,8 @@ document.getElementById('swap').addEventListener('click', () => show('nova', tru
 // market_wall.py lays over the chart tiles, and only them, while the view is "site": this strip stays in
 // view, so the same button brings the charts back. The page tells the server where its tiles are.
 const siteButton = document.getElementById('site');
+// Programs shown over the charts in their own window, by view name: its button and what to call it.
+const APPS = {exodus: {button: document.getElementById('wallet'), label: 'Exodus'}, obs: {button: document.getElementById('obs'), label: 'OBS'}};
 function setSite(site) {
   const on = !!site?.url;
   if (on) { let host = site.url; try { host = new URL(site.url).host; } catch (error) {} siteButton.title = view === 'site' ? 'Back to the charts' : `Show ${site.name || 'the site'} over the charts (${host})`; siteButton.setAttribute('aria-label', siteButton.title); }
@@ -207,6 +237,33 @@ function reportTiles() {
 }
 new ResizeObserver(reportTiles).observe(grid);
 setInterval(reportTiles, 10000);   // and again now and then: a restarted server has forgotten
+// OBS's button turns green while OBS is streaming or recording (the server reads that from OBS's own log),
+// and its note says which, so being live is never a surprise.
+function setLive(doing) {
+  const now = (doing || []).join(' and ');
+  if (now === live) return;
+  live = now;
+  APPS.obs.button.classList.toggle('live', !!live);
+  APPS.obs.button.title = (live ? `OBS is ${live}. ` : '') + APPS.obs.button.title.replace(/^OBS is [a-z ]+\. /, '');
+}
+// An app's button (the wallet for Exodus, the lens for OBS) shows it over the chart tiles, the way the site
+// button shows the site: market_wall.py starts the app if it is not running and lays its window over the
+// tiles while the view carries its name; pressed again, it brings the charts back. Only the window is moved:
+// nothing in it is read. A failure is said in the note under the strip for a few seconds.
+for (const [name, app] of Object.entries(APPS)) app.button.addEventListener('click', async () => {
+  if (PREVIEW) return;
+  if (view === name) return show('wall', true);
+  let problem = '';
+  try {
+    const reply = await fetch('/api/action', {method: 'POST', body: JSON.stringify({do: name})});
+    if (!reply.ok) problem = (await reply.json().catch(() => ({}))).error || `${app.label} could not be opened.`;
+  } catch (error) { problem = 'The wall is restarting. Try the button again in a moment.'; }
+  if (!problem) return show(name, true);
+  swapNote.textContent = problem;
+  swapNote.hidden = false;
+  clearTimeout(swapNote.hide);
+  swapNote.hide = setTimeout(() => { swapNote.hidden = true; }, 5000);
+});
 // The button on Nova's own page asks for the wall back.
 addEventListener('message', (event) => { if (event.origin === NOVA && event.data === 'show-wall') show('wall'); });
 
@@ -282,9 +339,9 @@ function readout(target, clientX) {
   for (const other of grid.querySelectorAll('.chart.hover')) if (other !== box) other.classList.remove('hover');
   if (!tile?.candles?.length) return;
   const area = box.querySelector('.plot').getBoundingClientRect(), count = tile.candles.length;
-  const index = Math.min(count - 1, Math.max(0, Math.floor((clientX - area.left) / area.width * count)));
+  const index = Math.min(count - 1, Math.max(0, Math.floor(((clientX - area.left) / area.width - .02) / .96 * count)));
   const [open, high, low, close, time, traded] = tile.candles[index];
-  const x = (index + 0.5) / count * area.width, tip = box.querySelector('.tip');
+  const x = (.02 + (index + 0.5) / count * .96) * area.width, tip = box.querySelector('.tip');
   box.querySelector('.cross').style.left = `${x}px`;
   // The candle's high in green and low in red, no letters; the close is coloured by the candle's direction.
   tip.innerHTML = `<b>${when(time, tile.range)}</b> &nbsp;<b class="${close >= open ? 'up' : 'down'}">${plain(close)}</b><br>` +

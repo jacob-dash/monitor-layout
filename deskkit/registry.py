@@ -24,6 +24,7 @@ MUTEX = {
     'taskbar_buttons': 'Local\\PepsiLeftMonitorTaskbarButtons',
     'pause_key': 'Local\\PepsiPauseMediaKey',
     'nova_mic_button': 'Local\\PepsiNovaMicButton',
+    'screen_translate': 'Local\\PepsiScreenTranslate',
     'privacy': 'Local\\Pepsi.MonitorPrivacy',   # MessengerDock/MonitorPrivacy.exe (C#)
 }
 
@@ -42,7 +43,8 @@ KEYS = {
     'Scroll Lock': 'MonitorPrivacy.exe: black out Messenger Dock',
     'Home': 'MonitorPrivacy.exe: black out the Stream Wall (M2 in SteelSeries GG)',
     'End': 'MonitorPrivacy.exe: black out the Market Wall (M5)',
-    'Delete': 'MonitorPrivacy.exe: black out every monitor (M4)',
+    'Page Down': 'MonitorPrivacy.exe: black out every monitor',
+    'Page Up': 'screen_translate.py: select a region to translate',
     'F24': "Nova: her mic key, pressed for you by Mouse Button 5",
     'Mouse Button 5': "nova_mic_button.py: Nova's mic on and off, while she runs",
     'Mouse Button 4': 'librewolf_mute.pyw (home folder): mute LibreWolf',

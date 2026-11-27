@@ -19,7 +19,7 @@ import time
 import urllib.parse
 import urllib.request
 
-from deskkit import app, net, registry, store, wallwindow, win
+from deskkit import app, appwindow, net, registry, store, wallwindow, win
 from deskkit.localserver import LocalHandler
 
 BASE = Path(__file__).resolve().parent
@@ -29,6 +29,19 @@ STOP = BASE / 'market-wall.stop'
 LOG = BASE / 'market-wall-error.log'
 SITE_LOG = BASE / 'market-wall-site-error.log'
 SITE_DATA = Path(os.environ.get('LOCALAPPDATA') or BASE) / 'PepsiWallSite'  # the site window's own browser profile (its sign-in)
+# The Exodus wallet's starter. The wall's wallet button starts it if need be and lays its window over the chart
+# tiles (follow_app, deskkit.appwindow): only the window is moved; nothing in the wallet is read, and its
+# data folder is never opened.
+EXODUS = Path(os.environ.get('LOCALAPPDATA') or BASE) / 'exodus' / 'Exodus.exe'
+OBS = Path(os.environ.get('ProgramW6432') or os.environ.get('ProgramFiles') or BASE) / 'obs-studio' / 'bin' / '64bit' / 'obs64.exe'
+# Programs whose own window the wall shows under its strip, each by a button and a view of the same name.
+# wide: the window takes the movers' column too (Exodus will not go narrower than about 1230 of its own
+# pixels). taskbar: whether it keeps its taskbar button while the wall runs. keys: whether the keyboard is
+# handed to it when it comes up (OBS is shown without it, so typing stays with what you were doing).
+APPS = {
+    'exodus': dict(program=EXODUS, wide=True, taskbar=False, keys=True),
+    'obs': dict(program=OBS, wide=False, taskbar=False, keys=False),
+}
 area = {}  # where the chart tiles are inside the wall's window, as its page last reported it (CSS pixels and their scale)
 PORT, MAX_SYMBOLS = registry.PORTS['market_wall'], 24
 # Most candles a tile draws. Few enough that each is wide enough to read from across the desk: bars are
@@ -248,6 +261,12 @@ def feed(name, url, subscribe, read, wanted, always=()):
 def read_yahoo(message):
     data = fields(base64.b64decode(message['message']))
     symbol = data[1].decode()
+    # Stocks and funds (field 6: 8 and 20) also trade before the open, after the close and overnight, and
+    # Yahoo streams those trades too. Field 7 says which session a trade belongs to (1 is the regular one;
+    # absent means before the open). Only regular trades count: the wall shows the closing price while the
+    # market is closed, the same price its charts and the day's change are drawn from.
+    if data.get(6) in (8, 20) and data.get(7, 0) != 1:
+        return
     if not is_crypto(symbol) or symbol not in live:  # Coinbase is the faster source for the coins it lists.
         stamp = data.get(3, 0)
         tick(symbol, float(data[2]), (stamp >> 1 ^ -(stamp & 1))/1000 or time.time())  # field 3 is a zigzag-encoded time in ms
@@ -312,13 +331,172 @@ def search(query):
 def save():
     store.save_json(STATE, state)
 
+ending = threading.Event()  # set when the wall is ending, however it ends: follow_app gives the windows back
+
+# Exodus, OBS and the site window cost memory and processor time just sitting behind the charts. Once one has
+# not been on the wall for an hour it is closed; its button starts it again. When each last left the wall is
+# kept in the state ("shown": view -> time), so a restart of the wall does not reset the hour. One with no
+# time kept is counted from the wall's start.
+IDLE_CLOSE = 3600
+BEGAN = time.time()
+
+def left_view(before):
+    """Note when a view stopped being shown. Call with the lock held, after the view has changed."""
+    if before and state.get('view') != before:
+        state.setdefault('shown', {})[before] = time.time()
+
+def idle(view):
+    """Whether this view (an app's, or the site) has been off the wall for IDLE_CLOSE or longer."""
+    with lock:
+        if state.get('view') == view:
+            return False
+        return time.time() - (state.get('shown') or {}).get(view, BEGAN) >= IDLE_CLOSE
+
+def put_away(view, held, was):
+    """Close an app that has sat unseen behind the wall for IDLE_CLOSE. Not while OBS is streaming or
+    recording, and not while any window of it is out in front of you by your own doing (not laid over the
+    wall, not parked off the screen, not minimised). The window laid over the wall (held, with its old
+    placement was) gets its place and frame back first, so the app remembers a place on the screen and not
+    the parking spot. True when it was asked to close."""
+    found = appwindow.windows_of(APPS[view]['program'])
+    if not found or (view == 'obs' and obs_doing()):
+        return False
+    if any(window != held and not appwindow.out_of_sight(window) for window in found):
+        return False
+    for window in found:
+        appwindow.close(window, was if window == held else None)
+    return True
+
+def tiles_box(where, tiles):
+    """The chart tiles on the screen as (left, top, width, height): `where` is the wall's window, the same
+    four, and `tiles` is where its page says the tiles are inside it (its pixels and their scale), kept
+    inside the window. Until the page has said, the whole window."""
+    if not tiles:
+        return where
+    scale = tiles['scale']
+    left, top = min(round(tiles['left']*scale), where[2]-100), min(round(tiles['top']*scale), where[3]-100)
+    return where[0]+left, where[1]+top, min(round(tiles['width']*scale), where[2]-left), min(round(tiles['height']*scale), where[3]-top)
+
+def under_strip(where, tiles):
+    """Everything in the wall's window under its strip: the chart tiles and the movers beside them. Exodus
+    will not be made narrower than about 1230 of its own pixels (1844 on this monitor), which is wider than
+    the tiles alone, so its window takes the movers' column as well."""
+    left, top, _, height = tiles_box(where, tiles)
+    return left, top, where[0]+where[2]-left, height
+
+OBS_LOGS = Path(os.environ.get('APPDATA') or BASE) / 'obs-studio' / 'logs'
+obs_read = dict(at=0.0, log=None, doing=[])  # the last look at OBS's log, and its lock
+obs_lock = threading.Lock()
+
+def obs_said(text):
+    """What OBS is doing ("streaming", "recording") by the end of this text of its log: it writes a line
+    when each starts and stops, and when it shuts down."""
+    doing = set()
+    for what, turn in re.findall(r'==== (Streaming|Recording|Shutting) (Start|Stop|down) =', text):
+        if what == 'Shutting':
+            doing.clear()
+        else:
+            (doing.add if turn == 'Start' else doing.discard)(what.lower())
+    return sorted(doing)
+
+def obs_doing():
+    """Whether OBS is streaming or recording right now, for its button on the wall to say so: read from the
+    newest of OBS's own logs, looked at no more than once a second and read again only when it has grown.
+    Nothing while OBS has no window (a log that ends mid-stream after a crash says nothing true)."""
+    with obs_lock:
+        if time.monotonic()-obs_read['at'] < 1:
+            return obs_read['doing']
+        obs_read['at'] = time.monotonic()
+        try:
+            newest = max(OBS_LOGS.glob('*.txt'), default=None) if appwindow.windows_of(OBS) else None  # named by when they began
+            log = (newest, newest.stat().st_size) if newest else None
+            if log != obs_read['log']:
+                obs_read.update(log=log, doing=obs_said(newest.read_text('utf-8', 'ignore')) if newest else [])
+        except OSError:
+            obs_read.update(log=None, doing=[])
+        return obs_read['doing']
+
+def follow_app(view):
+    """Report placement-thread failures instead of silently losing an app button."""
+    try:
+        _follow_app(view)
+    except Exception:
+        app.record_crash(LOG)
+        raise
+
+
+def _follow_app(view):
+    """While the wall's view is this app's (APPS), keep its window laid exactly over its place under the
+    strip, without its title bar and borders and above the wall, the way the site window is; the strip, with
+    the button that brings the charts back, stays in view. When the view changes (or the wall stops) the
+    window is parked out of sight at its current size. Its original placement is restored when the wall
+    stops. It steps off the screen while a black-out cover is
+    on. Only the window is moved: nothing in it is read. If the app has had no window for a minute (it was
+    closed), the view goes back to the charts.
+    An app marked taskbar=False has no button on the taskbar while the wall runs, shown or minimised: its
+    button on the wall is how it is reached. The taskbar button is put back when the wall ends."""
+    program, place, hidden = APPS[view]['program'], under_strip if APPS[view]['wide'] else tiles_box, not APPS[view]['taskbar']
+    held = was = known = None
+    missing, front, turn = 0, False, 0
+    while not ending.wait(0.25):
+        with lock:
+            showing = state.get('view') == view
+        turn += 1
+        if not showing and turn % 8 == 0 and idle(view) and put_away(view, held, was):
+            held = was = known = None
+            front = False
+            with lock:
+                state.setdefault('shown', {})[view] = time.time()  # asked once; if it stays open, ask again in an hour
+            continue
+        if not (showing or held or (hidden and turn % 8 == 0)):
+            continue  # nothing to place: a look every two seconds is enough to keep the taskbar button away
+        found = appwindow.windows_of(program)
+        window = held if held in found else found[0] if found else None
+        if hidden and window and (window != known or turn % 8 == 0):
+            appwindow.taskbar_button(window, False)  # again now and then: Windows puts it back when the window is shown
+        known = window
+        if held and held != window:
+            held = was = None  # that window has closed; there is nothing to give back
+        if not showing:
+            if held:
+                appwindow.step_aside(held)
+                front = False
+            missing = 0
+            continue
+        if not window:
+            missing += 1
+            if missing > 240:
+                with lock:
+                    if state.get('view') == view:
+                        state['view'] = 'wall'
+                        left_view(view)
+                        state['version'] += 1
+                        save()
+            continue
+        missing = 0
+        if held != window:
+            held, was, front = window, appwindow.placement(window), False
+        where = appwindow.outline(appwindow.titled(registry.TITLES['market_wall']))
+        if not (where and area):
+            continue  # the wall's window is not up yet, or its page has not said where the tiles are
+        if win.cover_on('Market Wall'):
+            appwindow.step_aside(window)
+        elif appwindow.lay_over(window, place(where, dict(area))) and not front:
+            # The keyboard goes to it once, when it comes up, unless the app is one that should not take it.
+            front = not APPS[view]['keys'] or appwindow.bring_forward(window) or True
+    if held:
+        appwindow.let_go(held, was)
+    if hidden and known:
+        appwindow.taskbar_button(known, True)
+
 started_site = 0
 def ensure_site():
-    """Start the site window's own program (this script with --site) while a site is set and it is not running."""
+    """Start the site window's own program (this script with --site) while a site is set, it is not running, and it
+    has been on the wall within the last IDLE_CLOSE (or is asked for now)."""
     global started_site
     with lock:
         wanted = bool((state.get('site') or {}).get('url'))
-    if wanted and time.time()-started_site > 5 and not app.running(registry.MUTEX['market_wall_site']):
+    if wanted and not idle('site') and time.time()-started_site > 5 and not app.running(registry.MUTEX['market_wall_site']):
         started_site = time.time()
         subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '--site'], cwd=BASE)
 
@@ -338,7 +516,10 @@ def run_site():
     def wanted():
         with urllib.request.urlopen(f'http://localhost:{PORT}/api/state', timeout=3) as reply:
             saved = json.load(reply)
-        return (saved.get('site') or {}).get('url') or '', saved.get('view') == 'site', saved.get('area') or {}
+        # Asleep (unseen for an hour), the site counts as unset: the window closes, and the wall starts it
+        # again when its button is pressed.
+        awake = saved.get('site_awake', True)
+        return awake and (saved.get('site') or {}).get('url') or '', saved.get('view') == 'site', saved.get('area') or {}
     try:
         address = wanted()[0]
     except (OSError, ValueError):
@@ -380,7 +561,7 @@ def run_site():
         return None
     def follow():
         nonlocal address
-        placed, dressed, quiet, again, noted = None, False, 0, 0, ''
+        placed, dressed, quiet, again, noted, thrifty = None, False, 0, 0, '', None
         while quiet < 120:
             time.sleep(0.25)
             try:
@@ -398,7 +579,7 @@ def run_site():
             if now != address:
                 address = now
                 site.load_url(address)
-            page, wall = wallwindow.handle(site), user.FindWindowW(None, registry.TITLES['market_wall'])
+            page, wall = wallwindow.handle(site), appwindow.titled(registry.TITLES['market_wall'])
             if not page:
                 continue
             if granted != [address]:
@@ -422,14 +603,8 @@ def run_site():
             where = rect()
             if not (wall and user.GetWindowRect(wall, c.byref(where))):
                 continue
-            box = (where.left, where.top, where.right-where.left, where.bottom-where.top)
-            if tiles:
-                # Only the chart tiles, where the wall's page says they are (its pixels times its scale), kept
-                # inside the window. Until the page has said, the whole window.
-                scale = tiles['scale']
-                left, top = min(round(tiles['left']*scale), box[2]-100), min(round(tiles['top']*scale), box[3]-100)
-                box = (box[0]+left, box[1]+top, min(round(tiles['width']*scale), box[2]-left), min(round(tiles['height']*scale), box[3]-top))
-            # The black-out keys (End for the wall, Delete for every monitor) must cover this window too: it
+            box = tiles_box((where.left, where.top, where.right-where.left, where.bottom-where.top), tiles)  # only the chart tiles
+            # The black-out keys (End for the wall, Page Down for every monitor) must cover this window too: it
             # steps off the screen while they are on.
             place = (showing and not win.cover_on('Market Wall'), box)
             if place != placed:
@@ -440,6 +615,9 @@ def run_site():
                 else:
                     # Parked at the same size, so the page inside does not lay itself out again at every swap.
                     user.SetWindowPos(page, None, -32000, -32000, width, height, 0x0004 | 0x0010)
+            # Parked, the site is told to keep as little in memory as it can; shown, it goes back to normal.
+            if thrifty != (not place[0]) and wallwindow.economise(site, not place[0]):
+                thrifty = not place[0]
             wallwindow.fill(site)
         try:
             site.destroy()
@@ -472,8 +650,10 @@ def act(request):
     do = request.get('do')
     if do == 'open':
         return  # The wall window lives and dies with this program; nothing to open.
+    if do in APPS and not appwindow.windows_of(APPS[do]['program']):
+        appwindow.show_or_start(APPS[do]['program'])  # its button on the wall: the app is started; follow_app places its window when it is up
     with lock:
-        symbols = state['symbols']
+        symbols, before = state['symbols'], state.get('view')
         if do == 'add':
             symbol = str(request.get('symbol', '')).strip().upper()
             if not re.fullmatch(r'[A-Z0-9.^=\-]{1,20}', symbol):
@@ -492,7 +672,9 @@ def act(request):
             symbols.insert(end, symbols.pop(start))
         elif do == 'range' and request.get('range') in RANGES:
             state['range'] = request['range']  # one range for the whole wall
-        elif do == 'view' and request.get('view') in ('wall', 'nova', 'site'):
+        elif do in APPS:
+            state['view'] = do  # that app's window over the chart tiles
+        elif do == 'view' and request.get('view') in ('wall', 'nova', 'site', *APPS):
             if request['view'] == 'site' and not (state.get('site') or {}).get('url'):
                 raise ValueError('No site is set. Add its address on the control page.')
             state['view'] = request['view']  # what the window shows: the wall, Nova's page over it, or the site window over it
@@ -506,6 +688,7 @@ def act(request):
                 state['view'] = 'wall'
         else:
             raise ValueError('Unknown action.')
+        left_view(before)
         state['version'] += 1
         save()
     if do in ('add', 'remove'):
@@ -529,7 +712,8 @@ class Handler(LocalHandler):
                 return self.stream()
             if url.path == '/api/state':
                 with lock:
-                    return self.reply(200, dict(state, ranges=list(RANGES), limit=MAX_SYMBOLS, area=dict(area)))
+                    reply = dict(state, ranges=list(RANGES), limit=MAX_SYMBOLS, area=dict(area), obs=obs_doing())
+                return self.reply(200, dict(reply, site_awake=not idle('site')))
             if url.path == '/api/search':
                 query = urllib.parse.parse_qs(url.query).get('q', [''])[0].strip()
                 return self.reply(200, dict(results=search(query) if query else []))
@@ -597,6 +781,7 @@ def main():
     if not mutex:
         return
     STOP.unlink(missing_ok=True)
+    followers = [threading.Thread(target=follow_app, args=(view,), daemon=True) for view in APPS]
     try:
         if STATE.exists():
             saved = json.loads(STATE.read_text(encoding='utf-8'))
@@ -620,6 +805,8 @@ def main():
                     save()
         server = ThreadingHTTPServer(('127.0.0.1', PORT), Handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
+        for follower in followers:
+            follower.start()
         threading.Thread(target=feed, daemon=True, args=(
             'yahoo', 'wss://streamer.finance.yahoo.com/?version=2',
             lambda symbols: [dict(subscribe=symbols)], read_yahoo, lambda symbol: True, [symbol for symbol, _ in STRIP])).start()
@@ -637,6 +824,11 @@ def main():
     except Exception:
         app.record_crash(LOG)
         raise
+    finally:
+        ending.set()
+        for follower in followers:
+            if follower.is_alive():
+                follower.join(5)  # the app windows are given back before the wall ends
     if not STOP.exists():
         # The window went away without being asked to (the layout lock ties it to Messenger Dock, and it
         # closes with the dock): start afresh.

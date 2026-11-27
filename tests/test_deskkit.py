@@ -5,12 +5,72 @@ import sys
 import tempfile
 import unittest
 import uuid
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from deskkit import app, registry, win  # noqa: E402
 from deskkit.localserver import LocalHandler, origins  # noqa: E402
+
+
+class AppWindow(unittest.TestCase):
+    def test_titled_passes_over_explorer_stand_ins(self):
+        # Explorer can hold a window with the same title (a tab proxy) that Windows names first.
+        from deskkit import appwindow
+        windows = {11: 'Windows.Internal.Shell.TabProxyWindow', 12: 'WindowsForms10.Window.8.app.0', 13: 'Other'}
+        order = [11, 12, 13]
+        def next_after(parent, after, cls, title):
+            index = order.index(after) + 1 if after else 0
+            return order[index] if index < len(order) else None
+        def class_of(window, buffer, size):
+            buffer.value = windows[window]
+            return len(buffer.value)
+        with patch.object(appwindow._user, 'FindWindowExW', side_effect=next_after),                 patch.object(appwindow._user, 'GetClassNameW', side_effect=class_of),                 patch.object(appwindow._user, 'IsWindowVisible', side_effect=lambda window: window == 12):
+            self.assertEqual(appwindow.titled('Market Wall'), 12)
+        with patch.object(appwindow._user, 'FindWindowExW', side_effect=lambda *args: 11 if not args[1] else None),                 patch.object(appwindow._user, 'GetClassNameW', side_effect=class_of):
+            self.assertIsNone(appwindow.titled('Market Wall'))
+
+    def test_restore_is_cloaked_until_positioned_even_if_positioning_fails(self):
+        from deskkit import appwindow
+        events = []
+        def attribute(window, key, value, size):
+            events.append((key, value._obj.value))
+            return 0
+        with patch.object(appwindow._user, 'IsIconic', return_value=True), \
+                patch.object(appwindow._dwm, 'DwmSetWindowAttribute', side_effect=attribute), \
+                patch.object(appwindow, '_lay_over', side_effect=lambda *args: events.append('position') or True):
+            self.assertTrue(appwindow.lay_over(1, (100, 100, 800, 600)))
+            self.assertEqual(events, [(13, 1), (3, 1), 'position', (13, 0), (3, 0)])
+        events.clear()
+        with patch.object(appwindow._user, 'IsIconic', return_value=True), \
+                patch.object(appwindow._dwm, 'DwmSetWindowAttribute', side_effect=attribute), \
+                patch.object(appwindow, '_lay_over', side_effect=RuntimeError('position failed')):
+            with self.assertRaises(RuntimeError):
+                appwindow.lay_over(1, (100, 100, 800, 600))
+            self.assertEqual(events[-2:], [(13, 0), (3, 0)])
+
+    def test_a_parked_app_is_not_moved_again(self):
+        from deskkit import appwindow
+        with patch.object(appwindow, 'outline', return_value=(-32000, -32000, 800, 600)), \
+                patch.object(appwindow._user, 'SetWindowPos') as move:
+            appwindow.step_aside(1)
+            move.assert_not_called()
+
+    def test_a_program_is_known_by_its_file_name_inside_its_own_folder(self):
+        from deskkit import appwindow
+        starter = r'C:\Users\me\AppData\Local\exodus\Exodus.exe'
+        self.assertTrue(appwindow.belongs(r'C:\Users\me\AppData\Local\exodus\app-26.10.21\Exodus.exe', starter))
+        self.assertTrue(appwindow.belongs(r'c:\users\me\appdata\local\EXODUS\exodus.exe', starter))
+        self.assertFalse(appwindow.belongs(r'C:\Users\me\Downloads\Exodus.exe', starter))
+        self.assertFalse(appwindow.belongs(r'C:\Users\me\AppData\Local\exodus\Update.exe', starter))
+        self.assertFalse(appwindow.belongs(r'C:\Users\me\AppData\Local\exodus-other\Exodus.exe', starter))
+        self.assertFalse(appwindow.belongs('', starter))
+
+    def test_a_program_that_is_not_installed_is_said_so(self):
+        from deskkit import appwindow
+        with tempfile.TemporaryDirectory() as folder, self.assertRaises(FileNotFoundError):
+            appwindow.show_or_start(Path(folder) / f'{uuid.uuid4().hex}.exe')
 
 
 class Registry(unittest.TestCase):
@@ -93,11 +153,11 @@ class Covers(unittest.TestCase):
         self.assertIsNone(win.cover_on('Market Wall', self.write('End (Market Wall): cov')))
 
     def test_visible_is_not_covered(self):
-        status = self.write('End (Market Wall): visible\nDelete (every monitor): visible\n')
+        status = self.write('End (Market Wall): visible\nPage Down (every monitor): visible\n')
         self.assertIs(win.cover_on('Market Wall', status), False)
 
     def test_a_cover_only_counts_while_the_privacy_helper_runs(self):
-        status = self.write('End (Market Wall): covered\nDelete (every monitor): visible\n')
+        status = self.write('End (Market Wall): covered\nPage Down (every monitor): visible\n')
         self.assertEqual(win.cover_on('Market Wall', status), app.running(registry.MUTEX['privacy']))
 
 

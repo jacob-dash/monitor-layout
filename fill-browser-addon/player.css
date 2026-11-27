@@ -17,7 +17,8 @@ html.pepsi-window-player-root .pepsi-window-player-path {
 }
 /* Firefox can retain an embedded frame's old painted origin despite reporting
    viewport-aligned bounds. Remove only its intermediate ancestor boxes, keeping
-   the live iframe in place so playback and captions are not reloaded. */
+   the live iframe in place so playback and captions are not reloaded. Players
+   that must stay where the site put them (ArtPlayer) get the same treatment. */
 html.pepsi-window-player-root .pepsi-window-player-iframe-path {
   display:contents!important;
 }
@@ -45,6 +46,10 @@ html.pepsi-window-player-root [data-pepsi-window-player] .html5-video-container 
   max-width:none!important; max-height:none!important;
 }
 html.pepsi-window-player-root [data-pepsi-window-player] .jw-aspect {display:none!important;}
+/* 1anime: no rounded frame around the player once it fills the window. */
+html.pepsi-window-player-root [data-pepsi-window-player] .art-shell,
+html.pepsi-window-player-root [data-pepsi-window-player] .art-video-player,
+html.pepsi-window-player-root .art-video-player[data-pepsi-window-player] {border-radius:0!important;}
 html.pepsi-window-player-root [data-pepsi-window-player] .ytp-chrome-bottom {
   left:12px!important; width:calc(100% - 24px)!important; bottom:0!important;
 }

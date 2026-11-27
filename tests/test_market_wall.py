@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -97,12 +98,134 @@ class Actions(unittest.TestCase):
         wall.act(dict(do='view', view='site'))
         self.assertEqual(wall.state['view'], 'site')
 
+    def test_the_wallet_button_starts_exodus_only_when_it_has_no_window(self):
+        asked, kept = [], (wall.appwindow.show_or_start, wall.appwindow.windows_of)
+        self.addCleanup(lambda: (setattr(wall.appwindow, 'show_or_start', kept[0]), setattr(wall.appwindow, 'windows_of', kept[1])))
+        wall.appwindow.show_or_start = asked.append
+        wall.appwindow.windows_of = lambda program: [1]
+        wall.act(dict(do='exodus'))
+        self.assertEqual((asked, wall.state['view']), ([], 'exodus'))
+        wall.act(dict(do='view', view='wall'))
+        wall.appwindow.windows_of = lambda program: []
+        wall.act(dict(do='exodus'))
+        self.assertEqual((asked, wall.state['view']), ([wall.EXODUS], 'exodus'))
+        self.assertEqual(wall.EXODUS.name, 'Exodus.exe')
+
+    def test_the_obs_button_works_the_same_way_and_keeps_the_keyboard_where_it_was(self):
+        asked, kept = [], (wall.appwindow.show_or_start, wall.appwindow.windows_of)
+        self.addCleanup(lambda: (setattr(wall.appwindow, 'show_or_start', kept[0]), setattr(wall.appwindow, 'windows_of', kept[1])))
+        wall.appwindow.show_or_start = asked.append
+        wall.appwindow.windows_of = lambda program: []
+        wall.act(dict(do='obs'))
+        self.assertEqual((asked, wall.state['view']), ([wall.OBS], 'obs'))
+        self.assertEqual(wall.OBS.name, 'obs64.exe')
+        self.assertFalse(wall.APPS['obs']['keys'])
+        wall.act(dict(do='view', view='obs'))  # every app is a view the page may ask for
+
+    def test_obs_log_says_what_it_is_doing(self):
+        start, stop = '12:00:00.000: ==== %s Start ====================\n', '12:00:01.000: ==== %s Stop =====================\n'
+        self.assertEqual(wall.obs_said('12:00:00.000: ==== Startup complete ====\n'), [])
+        self.assertEqual(wall.obs_said(start % 'Streaming'), ['streaming'])
+        self.assertEqual(wall.obs_said(start % 'Streaming' + stop % 'Streaming' + start % 'Recording'), ['recording'])
+        self.assertEqual(wall.obs_said(start % 'Recording' + start % 'Streaming'), ['recording', 'streaming'])
+        self.assertEqual(wall.obs_said(start % 'Streaming' + '12:00:02.000: ==== Shutting down ====\n'), [])
+
+    def test_the_tiles_are_placed_inside_the_walls_window(self):
+        where = (2560, 0, 1920, 1080)
+        self.assertEqual(wall.tiles_box(where, {}), where)  # until the page has said where they are
+        tiles = dict(left=0, top=70.4, width=1080.6, height=649.6, scale=1.5)
+        self.assertEqual(wall.tiles_box(where, tiles), (2560, 106, 1621, 974))
+        self.assertEqual(wall.tiles_box(where, dict(tiles, width=5000))[2], 1920)  # never wider than the window
+        self.assertEqual(wall.under_strip(where, tiles), (2560, 106, 1920, 974))   # Exodus takes the movers' column too
+
+    def test_switching_apps_parks_them_and_restores_only_on_shutdown(self):
+        for view in wall.APPS:
+            turns = iter([view, 'wall', view, 'wall', None])
+            def wait(seconds):
+                next_view = next(turns)
+                wall.state['view'] = next_view
+                return next_view is None
+            with patch.object(wall.ending, 'wait', side_effect=wait), \
+                    patch.dict(wall.area, dict(left=0, top=70, width=1000, height=650, scale=1)), \
+                    patch.object(wall.appwindow, 'windows_of', return_value=[1]), \
+                    patch.object(wall.appwindow, 'placement', return_value='original') as placement, \
+                    patch.object(wall.appwindow, 'titled', return_value=2), \
+                    patch.object(wall.appwindow, 'outline', return_value=(3840, 0, 1280, 720)), \
+                    patch.object(wall.appwindow, 'taskbar_button'), \
+                    patch.object(wall.appwindow, 'bring_forward'), \
+                    patch.object(wall.win, 'cover_on', return_value=False), \
+                    patch.object(wall.appwindow, 'lay_over', return_value=True) as lay, \
+                    patch.object(wall.appwindow, 'step_aside') as park, \
+                    patch.object(wall.appwindow, 'let_go') as release:
+                wall.follow_app(view)
+                placement.assert_called_once_with(1)
+                self.assertEqual(lay.call_count, 2)
+                self.assertEqual(park.call_count, 2)
+                release.assert_called_once_with(1, 'original')
+
     def test_removing_the_site_brings_the_charts_back(self):
         wall.act(dict(do='site', name='Work', url='https://example.com/calls'))
         wall.act(dict(do='view', view='site'))
         wall.act(dict(do='site', name='', url=''))
         self.assertEqual(wall.state['view'], 'wall')
         self.assertEqual(wall.state['site']['url'], '')
+
+
+def streamed(symbol, price, kind, hours=None):
+    """One of Yahoo's pricing messages as it arrives: symbol, price, what it is, which session it traded in."""
+    import base64
+    import struct
+    data = bytes([0x0a, len(symbol)])+symbol.encode()+b'\x15'+struct.pack('<f', price)+bytes([0x30, kind])
+    if hours is not None:
+        data += bytes([0x38, hours])
+    return dict(message=base64.b64encode(data).decode())
+
+
+class Idle(unittest.TestCase):
+    """Exodus, OBS and the site are closed after an hour off the wall, with guards."""
+    setUp = Actions.setUp  # the same throwaway copy of the state
+
+    def test_leaving_a_view_is_noted_and_counts_toward_the_hour(self):
+        wall.state['site'] = dict(name='Work', url='https://example.com')
+        wall.act(dict(do='view', view='site'))
+        self.assertFalse(wall.idle('site'))  # showing
+        wall.act(dict(do='view', view='wall'))
+        self.assertIn('site', wall.state['shown'])
+        self.assertFalse(wall.idle('site'))
+        wall.state['shown']['site'] -= wall.IDLE_CLOSE + 1
+        self.assertTrue(wall.idle('site'))
+
+    def test_put_away_guards(self):
+        closed = []
+        with patch.object(wall.appwindow, 'windows_of', return_value=[5, 6]),                 patch.object(wall.appwindow, 'close', side_effect=lambda window, was=None: closed.append((window, was))),                 patch.object(wall, 'obs_doing', return_value=['recording']),                 patch.object(wall.appwindow, 'out_of_sight', side_effect=lambda window: window == 5):
+            self.assertFalse(wall.put_away('obs', None, None))      # live: left alone
+            self.assertFalse(wall.put_away('exodus', 5, 'was'))     # window 6 is out in front of you
+            self.assertTrue(wall.put_away('exodus', 6, 'was'))      # the one on screen is the wall's own
+        self.assertEqual(closed, [(5, None), (6, 'was')])
+
+
+class Streaming(unittest.TestCase):
+    def setUp(self):
+        self.live = dict(wall.live)
+        wall.live.clear()
+
+    def tearDown(self):
+        wall.live.clear()
+        wall.live.update(self.live)
+
+    def test_a_stock_moves_only_on_regular_trades(self):
+        wall.read_yahoo(streamed('AAPL', 200.0, 8, 1))
+        for hours in (None, 2, 3, 4):   # before the open, after the close, extended, overnight
+            wall.read_yahoo(streamed('AAPL', 250.0, 8, hours))
+        wall.read_yahoo(streamed('SPY', 700.0, 20, 4))
+        self.assertEqual(wall.live['AAPL'][0], 200.0)
+        self.assertNotIn('SPY', wall.live)
+
+    def test_futures_and_coins_always_move(self):
+        wall.read_yahoo(streamed('ES=F', 6000.0, 18))
+        wall.read_yahoo(streamed('DOGE-EUR', 0.5, 41, 1))
+        self.assertEqual(wall.live['ES=F'][0], 6000.0)
+        self.assertEqual(wall.live['DOGE-EUR'][0], 0.5)
 
 
 if __name__ == '__main__':

@@ -4,6 +4,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -43,6 +44,35 @@ class Links(unittest.TestCase):
     def test_words_are_not_a_link(self):
         with self.assertRaises(ValueError):
             wall.resolve('just some words')
+
+
+class VisibleStreams(unittest.TestCase):
+    def test_focus_ignores_hidden_players(self):
+        slots = [dict(id=str(i), nonce=i) for i in range(8)]
+        with patch.dict(wall.state, layout='focus', slots=slots):
+            self.assertEqual(wall.visible_streams(), {i: (str(i), i) for i in range(5)})
+
+    def test_grid_includes_only_filled_players(self):
+        slots = [None] * 8
+        slots[7] = dict(id='last', nonce=2)
+        with patch.dict(wall.state, layout='grid', slots=slots):
+            self.assertEqual(wall.visible_streams(), {7: ('last', 2)})
+
+
+class PlaybackSettings(unittest.TestCase):
+    def test_settings_are_saved_without_losing_streams_or_audio(self):
+        slots = [dict(id=str(i), nonce=i) for i in range(8)]
+        with patch.dict(wall.state, slots=slots, audio=2, version=1), patch.object(wall, 'save') as save:
+            wall.act(dict(do='playback', mode='efficient', quality=720))
+            self.assertIs(wall.state['slots'], slots)
+            self.assertEqual(wall.state['audio'], 2)
+            self.assertEqual((wall.state['playback'], wall.state['quality'], wall.state['version']), ('efficient', 720, 2))
+            save.assert_called_once()
+
+    def test_unknown_quality_or_mode_is_rejected(self):
+        for mode, quality in (('efficient', 9000), ('unknown', 480)):
+            with self.assertRaises(ValueError):
+                wall.act(dict(do='playback', mode=mode, quality=quality))
 
 
 class Saving(unittest.TestCase):

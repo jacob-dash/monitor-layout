@@ -25,6 +25,7 @@ for(const [name,markup,selector,url] of [
  ['YouTube','<div class="html5-video-player"><div class="html5-video-container"><video></video></div><div class="ytp-chrome-bottom"><button id="native-control">Pause</button></div></div>','.html5-video-player','https://www.youtube.com/watch?v=test'],
  ['Twitch','<div class="video-player"><div data-a-target="video-player"><video></video></div><div><button id="native-control">Volume</button></div></div>','.video-player','https://www.twitch.tv/example'],
  ['anilast','<div class="relative overflow-hidden select-none w-full has-controls-visible aspect-video rounded-xl bg-black"><video></video><div><button id="native-control" aria-label="Keyboard Shortcuts (?)">?</button><button aria-label="Fullscreen"><svg></svg></button></div></div>','.aspect-video','https://anilast.xyz/watch/60948/7'],
+ ['1anime','<div class="watch-player-shell relative h-full w-full"><canvas class="v4-ambient"></canvas><div class="art-shell relative h-full w-full overflow-hidden rounded-xl bg-black"><div class="art-video-player"><video class="art-video"></video><div class="art-bottom"><div class="art-controls"><div id="native-control" class="art-control art-control-v4-settings">Settings</div><div class="art-control art-control-fullscreenWeb"><i></i></div><div class="art-control art-control-fullscreen"><i></i></div></div></div></div></div></div>','.watch-player-shell','https://1anime.app/watch/21?ep=3'],
  ['Embedded player','<iframe id="eplayer"></iframe>','iframe','https://0neko.cc/#/watch/1']
 ]){
  const f=fixture(markup,url),target=f.w.document.querySelector(selector),originalParent=target.parentElement;
@@ -37,6 +38,19 @@ for(const [name,markup,selector,url] of [
   b.firstElementChild.dispatchEvent(new f.w.MouseEvent('click',{bubbles:true,cancelable:true}));
   assert(!native,'anilast fullscreen must fill the window, not the screen');assert.strictEqual(f.messages.at(-1).command,'toggle');
  }
+ if(name==='1anime'){
+  // ArtPlayer listens on the buttons and on the video themselves.
+  for(const cls of ['art-control-fullscreen','art-control-fullscreenWeb']){
+   let native=false;const b=f.w.document.querySelector('.'+cls),sent=f.messages.length;b.addEventListener('click',()=>native=true);
+   b.firstElementChild.dispatchEvent(new f.w.MouseEvent('click',{bubbles:true,cancelable:true}));
+   assert(!native,'1anime '+cls+' must fill the window, not the screen');assert.strictEqual(f.messages.length,sent+1);assert.strictEqual(f.messages.at(-1).command,'toggle');
+  }
+  let clicks=0;const sent=f.messages.length,click=type=>f.media.dispatchEvent(new f.w.MouseEvent(type,{bubbles:true,cancelable:true}));
+  f.media.addEventListener('click',()=>clicks++);
+  click('click');click('click');click('dblclick');
+  assert.strictEqual(clicks,1,'1anime: the second quick click must not reach ArtPlayer (it would go fullscreen)');
+  assert.strictEqual(f.messages.length,sent+1,'1anime double click toggles once');assert.strictEqual(f.messages.at(-1).command,'toggle');
+ }
  if(name==='0neko beta'){
   let native=false;const b=f.w.document.querySelector('[aria-label="Enter fullscreen"]');b.onclick=()=>native=true;
   b.firstElementChild.click();assert(!native,'Beta fullscreen must stay in monitor panel');assert.strictEqual(f.messages.at(-1).command,'toggle');
@@ -46,6 +60,10 @@ for(const [name,markup,selector,url] of [
  if(name==='0neko beta'){
   target.className='player'; // React replaces className when controls lose hover/focus.
   assert(target.hasAttribute('data-pepsi-window-player'),'Window sizing survives React control updates');
+ }
+ if(name==='1anime'){
+  assert.strictEqual(target.parentElement,originalParent,'1anime player stays where React and ArtPlayer expect it');
+  assert(originalParent.classList.contains('pepsi-window-player-iframe-path'),'1anime ancestors must not clip the player');
  }
  if(name==='Embedded player')assert(originalParent.classList.contains('pepsi-window-player-iframe-path'),'Remove stale iframe ancestor paint offsets without reloading');
  assert.strictEqual(target.style.getPropertyValue('--fb-left'),'-137px');
@@ -77,7 +95,59 @@ let nativeFullscreen=false;buttons.w.document.querySelector('button').onclick=()
 buttons.w.document.querySelector('button').click();assert(!nativeFullscreen,'Prevent native fullscreen handler');assert.strictEqual(buttons.messages.at(-1).command,'toggle');
 buttons.w.document.dispatchEvent(new buttons.w.KeyboardEvent('keydown',{key:'f',bubbles:true,cancelable:true}));assert.strictEqual(buttons.messages.at(-1).command,'toggle');
 buttons.dom.window.close();
+// ArtPlayer empties its container when it rebuilds; a bare ArtPlayer that vanishes must not leave the page hidden.
+(()=>{
+ const art=fixture('<div id="holder"><div class="art-video-player"><video class="art-video"></video></div></div>','https://example.org/watch');
+ let tick;art.w.setInterval=fn=>{tick=fn;return 1;};art.w.clearInterval=()=>{tick=null;};
+ const player=art.w.document.querySelector('.art-video-player'),holder=player.parentElement;
+ art.command('toggle');assert(art.api.active);assert(player.hasAttribute('data-pepsi-window-player'),'Bare ArtPlayer is the target');
+ assert.strictEqual(player.parentElement,holder,'ArtPlayer is not moved out of its container');
+ holder.innerHTML='';tick();assert(!art.api.active,'Leave window mode when the player is destroyed');
+ assert(!art.w.document.querySelector('.pepsi-window-player-hidden'));assert.strictEqual(tick,null);art.dom.window.close();
+})();
+// 1anime embed from a host the add-on cannot run in: the frame's own fullscreen is undone and the window filled instead.
+(()=>{
+ const embed=fixture('<div class="relative aspect-video"><iframe src="about:blank"></iframe></div>','https://1anime.app/watch/21?ep=3');
+ const doc=embed.w.document;let full=embed.media,exits=0;
+ Object.defineProperty(doc,'fullscreenElement',{get:()=>full,configurable:true});
+ doc.exitFullscreen=()=>{exits++;full=null;return Promise.resolve();};
+ doc.dispatchEvent(new embed.w.Event('fullscreenchange'));
+ assert.strictEqual(exits,1,'Leave real fullscreen');assert(embed.api.active,'Embed fills the window instead');
+ assert(embed.media.hasAttribute('data-pepsi-window-player'));
+ doc.dispatchEvent(new embed.w.Event('fullscreenchange'));assert(embed.api.active,'Leaving fullscreen itself changes nothing');
+ full=embed.media;doc.dispatchEvent(new embed.w.Event('fullscreenchange'));assert(!embed.api.active,'The same button leaves window mode');
+ embed.dom.window.close();
+})();
 const css=fs.readFileSync(path.join(p,'player.css'),'utf8');
+// miruro: the player frame is in a shadow root; its host element fills the window, and real fullscreen is undone.
+(()=>{
+ const f=fixture('<div class="watch-player"><div class="player-wrap"><strmcx-embed></strmcx-embed></div></div><iframe id="comments"></iframe>','https://miruro.cx/watch/abc/show?ep=1');
+ const doc=f.w.document,host=doc.querySelector('strmcx-embed');
+ host.attachShadow({mode:'open'}).innerHTML='<iframe></iframe>';
+ f.media.getBoundingClientRect=()=>({width:777,height:2400,left:0,top:0});
+ host.getBoundingClientRect=()=>({width:809,height:455,left:0,top:0});
+ f.command('toggle');assert(f.api.active,'miruro player is found inside its shadow root');assert(!f.media.hasAttribute('data-pepsi-window-player'),'The taller comment frame is not the player');
+ assert(host.hasAttribute('data-pepsi-window-player'));assert.strictEqual(host.parentElement.className.includes('player-wrap'),true,'Frame host is not moved');
+ assert(host.parentElement.classList.contains('pepsi-window-player-iframe-path'));
+ f.command('toggle');assert(!f.api.active);f.command('toggle');assert(f.api.active);
+ let full=host,exits=0;Object.defineProperty(doc,'fullscreenElement',{get:()=>full,configurable:true});
+ doc.exitFullscreen=()=>{exits++;full=null;return Promise.resolve();};
+ doc.dispatchEvent(new f.w.Event('fullscreenchange'));
+ assert.strictEqual(exits,1,'Leave real fullscreen on miruro');assert(f.api.active,'A press that also reached real fullscreen still fills the window once');
+ f.dom.window.close();
+ const g=fixture('<strmcx-embed></strmcx-embed><iframe id="comments"></iframe>','https://miruro.cx/watch/abc/show?ep=1');
+ const gHost=g.w.document.querySelector('strmcx-embed');gHost.getBoundingClientRect=()=>({width:809,height:455,left:0,top:0});
+ Object.defineProperty(g.w.document,'fullscreenElement',{get:()=>gHost,configurable:true});g.w.document.exitFullscreen=()=>Promise.resolve();
+ g.w.document.dispatchEvent(new g.w.Event('fullscreenchange'));assert(g.api.active);
+ g.command('toggle');assert(g.api.active,'The same press arriving second as a command is ignored');g.dom.window.close();
+ const frame=fixture('<media-player><video></video><media-fullscreen-button class="vds-fullscreen-button"><svg></svg></media-fullscreen-button></media-player>','https://strm.cx/?embed=1');
+ let native=false;const b=frame.w.document.querySelector('media-fullscreen-button');b.addEventListener('click',()=>native=true);
+ b.firstElementChild.dispatchEvent(new frame.w.MouseEvent('click',{bubbles:true,cancelable:true}));
+ assert(!native,'Vidstack fullscreen button must fill the window');
+ let released=false;b.addEventListener('pointerup',()=>released=true);b.dispatchEvent(new frame.w.Event('pointerup',{bubbles:true}));
+ assert(!released,'Vidstack must not see the release that sends it to real fullscreen');assert.strictEqual(frame.messages.at(-1).command,'toggle');
+ frame.dom.window.close();
+})();
 const popup=fixture('<div class="video-player"><video></video></div><div role="menu" aria-label="Video Player Settings"><button>Quality</button></div>','https://www.twitch.tv/example');
 const nativeMenu=popup.w.document.querySelector('[role="menu"]'),menuHome=nativeMenu.parentNode;
 popup.command('toggle');assert(nativeMenu.classList.contains('pepsi-window-player-popup'),'Twitch external settings portal stays above player');assert.strictEqual(nativeMenu.parentNode,menuHome,'Preserve React portal ancestry and delegated events');
@@ -127,5 +197,5 @@ assert(!/target\s+\*\s*\{\s*visibility/.test(css),'Native auto-hide must control
  await settle();assert.strictEqual(await key(),false,'A paused video in a background tab is left to the media key');assert(paused);
  dom.window.close();
 })().then(()=>{
-console.log('PASS: four player types; control containers and click handlers; offset correction; pause/seek retention; manual exit; Escape; cleanup; fullscreen button interception, F shortcut, no expansion on playback, and YouTube navigation.');
+console.log('PASS: player types incl. 1anime/ArtPlayer; control containers and click handlers; offset correction; pause/seek retention; manual exit; Escape; cleanup; fullscreen button interception, F shortcut, no expansion on playback, and YouTube navigation.');
 }).catch(error=>{console.error(error);process.exit(1);});

@@ -44,6 +44,10 @@ def main():
     if node:
         failures = [output for ok, output in (run(node, '--check', str(path)) for path in SCRIPTS) if not ok]
         passed.append(step(f'{len(SCRIPTS)} page scripts parse', not failures, '\n'.join(failures)))
+        if run(node, '-e', "require.resolve('jsdom')")[0]:
+            passed.append(step('Stream Wall player lifecycle', *run(node, str(ROOT / 'tools' / 'test_stream_wall.cjs'))))
+        else:
+            print('skip   Stream Wall player lifecycle: jsdom is not installed')
     else:
         print('skip   page scripts: node is not installed')
 

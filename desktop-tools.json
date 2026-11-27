@@ -60,7 +60,7 @@
     {
       "id": "pause-key",
       "name": "Pause key",
-      "about": "The Pause key toggles whatever media is playing, without changing focus.",
+      "about": "The Pause key plays or pauses video in LibreWolf only, without changing focus.",
       "script": "media_pause_key.py",
       "match": "media_pause_key\\.py",
       "stop": "kill"
@@ -96,7 +96,7 @@
     {
       "id": "privacy-cover",
       "name": "Black-out keys",
-      "about": "Scroll Lock blacks out Messenger Dock, Home the Stream Wall, End the Market Wall, Delete every monitor.",
+      "about": "Scroll Lock blacks out Messenger Dock, Home the Stream Wall, End the Market Wall, Page Down every monitor.",
       "exe": "MessengerDock/MonitorPrivacy.exe",
       "match": "MonitorPrivacy\\.exe",
       "stop": "kill"
@@ -107,6 +107,15 @@
       "about": "Discord, Telegram, mail and passwords in one docked window.",
       "exe": "MessengerDock/MessengerDock.exe",
       "match": "MessengerDock\\.exe"
+    },
+    {
+      "id": "screen-translate",
+      "name": "Screen Translate",
+      "about": "Page Up translates a screen region. Kept running by NewsMap/Nova; settings in its popup.",
+      "script": "screen_translate.py",
+      "match": "screen_translate\\.py",
+      "stop": "kill",
+      "keepRunning": true
     }
   ]
 }

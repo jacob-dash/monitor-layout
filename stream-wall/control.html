@@ -34,6 +34,21 @@
   <section class="wall" aria-label="Slots">
     <div class="slots" id="slots"></div>
     <p class="hint">Click a slot to aim the next stream at it. Drag one onto another to swap. Every stream starts muted.</p>
+    <div class="playback-settings">
+      <label for="playback">Playback</label>
+      <select id="playback">
+        <option value="efficient">Low memory</option>
+        <option value="original">Original players</option>
+      </select>
+      <label for="quality">Picture quality</label>
+      <select id="quality">
+        <option value="360">360p · Smallest</option>
+        <option value="480" selected>480p · Balanced</option>
+        <option value="720">720p · Sharper</option>
+        <option value="1080">1080p · Highest</option>
+      </select>
+    </div>
+    <p class="hint">480p suits small tiles. Higher quality uses more RAM and bandwidth. A stream can use its original player automatically if needed.</p>
   </section>
 
   <section class="finder" aria-label="Find streams">

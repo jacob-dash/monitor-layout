@@ -1,13 +1,21 @@
-FILL BROWSER VIDEO 1.4.5
+FILL BROWSER VIDEO 1.4.15
 
 Click the player's fullscreen button to toggle video filling the current browser
-window. Playback itself does not enter window mode. The usual F shortcut and
+window. AnimDL fills the window by itself, without this add-on. The usual F shortcut and
 video double-click also use window mode on supported players. Escape exits.
 The toolbar button and Alt+Shift+V remain available.
 
-Supported: 0neko native/Plyr and anixo/JW embeds, anilast's own player, YouTube, Twitch, Video.js.
-Volume, pause, seek and native settings remain available. Move to the top edge
-for browser tabs, address bar and menu. No floating exit button is added.
+Supported: 0neko native/Plyr and anixo/JW embeds, anilast's own player, 1anime
+(its own ArtPlayer and its flixcloud embeds), miruro (its strm.cx player frame),
+YouTube, Twitch, Video.js.
+Volume, pause, seek and native settings remain available. Window fill covers the
+tab strip, address bar and sidebar as well as the webpage. Press Ctrl+L to reveal
+the address bar, or Escape to leave window fill. The window keeps its existing
+position and size. No floating exit button is added.
+
+AnimDL has SVG controls, an auto-hiding gradient control bar, subtitle and speed
+menus. Space/K plays or pauses, Left/Right skips 10 seconds, M mutes, and F toggles
+window fill. Local VTT and SRT subtitle files are supported.
 
 The Pause-key helper (media_pause_key.py) plays and pauses the page's video
 through this add-on on every supported site: the add-on waits on the helper at
@@ -15,9 +23,12 @@ through this add-on on every supported site: the add-on waits on the helper at
 left paused in a background tab is not resumed.
 
 Install the XPI over the previous version and refresh open video pages.
-For new site access, Extensions > Fill Browser Video gear > Always Allow on
-this site, then refresh. The browser hover CSS is a separate installed profile
-appearance file; updating the extension does not require restarting LibreWolf.
+An update does not switch on sites added since the last version. After
+installing, click the toolbar button (or press Alt+Shift+V) once on any page
+and choose Allow when the browser asks, then refresh open video pages. The same
+switches are under about:addons > Fill Browser Video > Permissions. The browser
+appearance CSS is a separate installed profile file; changes to that file need a
+LibreWolf restart. Updating only the extension needs a page refresh.
 
 This is a local unsigned extension. Permanent installation requires Mozilla
 signing unless your LibreWolf already permits unsigned extensions.
