@@ -1,13 +1,14 @@
 ﻿using System;
 using System.Drawing;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using KeePassLib;
 using KeePassLib.Cryptography;
 
 namespace MessengerDock {
     public sealed class VaultOptions {
-        public int AutoLockMinutes=5,BackupReminderDays=30;
+        public int AutoLockMinutes=60,BackupReminderDays=30;
         public long LastBackupUtcTicks;
     }
     public sealed class VaultStrength : Control {
@@ -35,19 +36,25 @@ namespace MessengerDock {
         Action vaultSettingsChanged;
         readonly VaultStrength strength=new VaultStrength();
         Label localStatus,gateFoot;
-        VaultButton historyButton;
+        VaultButton historyButton,generatePassword;
         Form historyDialog;
-        public static int EffectiveAutoLockMinutes(VaultOptions options){return new[]{1,5,10,15,30}.Contains(options.AutoLockMinutes)?options.AutoLockMinutes:5;}
+        public static int EffectiveAutoLockMinutes(VaultOptions options){return new[]{1,5,10,15,30,60}.Contains(options.AutoLockMinutes)?options.AutoLockMinutes:60;}
+        // Auto-lock follows Windows' own idle time: no keyboard or mouse input anywhere on the PC.
+        [StructLayout(LayoutKind.Sequential)] struct LastInputInfo {public uint Size;public uint Time;}
+        [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LastInputInfo info);
+        public static TimeSpan SystemIdle(){var info=new LastInputInfo {Size=8};if(!GetLastInputInfo(ref info))return TimeSpan.Zero;return TimeSpan.FromMilliseconds(unchecked((uint)Environment.TickCount-info.Time));}
+        public static bool AfkFor(int minutes){return SystemIdle()>=TimeSpan.FromMinutes(minutes);}
+        public static string AutoLockText(int minutes){return minutes==60?"1 hour":minutes+" minute"+(minutes==1?"":"s");}
         public static bool IsBackupDue(VaultOptions options,DateTime utcNow) {
             if(options.BackupReminderDays<=0)return false;
             if(options.LastBackupUtcTicks<=0||options.LastBackupUtcTicks>DateTime.MaxValue.Ticks)return true;
             return utcNow-new DateTime(options.LastBackupUtcTicks,DateTimeKind.Utc)>=TimeSpan.FromDays(options.BackupReminderDays);
         }
         void ConfigureVaultMenu() {
-            var autoLock=new ToolStripMenuItem("Auto-lock after inactivity");
-            foreach(int value in new[]{1,5,10,15,30}) {
-                int minutes=value;var item=new ToolStripMenuItem(minutes+" minute"+(minutes==1?"":"s")) {Checked=EffectiveAutoLockMinutes(vaultOptions)==minutes};
-                item.Click+=(s,e)=>{vaultOptions.AutoLockMinutes=minutes;lastActivity=DateTime.UtcNow;foreach(ToolStripMenuItem other in autoLock.DropDownItems)other.Checked=other==item;SaveVaultOptions();};autoLock.DropDownItems.Add(item);
+            var autoLock=new ToolStripMenuItem("Auto-lock when away (no keyboard or mouse)");
+            foreach(int value in new[]{1,5,10,15,30,60}) {
+                int minutes=value;var item=new ToolStripMenuItem(AutoLockText(minutes)) {Checked=EffectiveAutoLockMinutes(vaultOptions)==minutes};
+                item.Click+=(s,e)=>{vaultOptions.AutoLockMinutes=minutes;foreach(ToolStripMenuItem other in autoLock.DropDownItems)other.Checked=other==item;SaveVaultOptions();};autoLock.DropDownItems.Add(item);
             }
             var reminders=new ToolStripMenuItem("Encrypted backup reminders");
             foreach(int value in new[]{7,30,90,0}) {
@@ -58,7 +65,7 @@ namespace MessengerDock {
         }
         void SaveVaultOptions(){RefreshVaultStatus();if(vaultSettingsChanged!=null)vaultSettingsChanged();}
         void RefreshVaultStatus() {
-            if(gateFoot!=null)gateFoot.Text="Encrypted on this device\nAuto-locks after "+EffectiveAutoLockMinutes(vaultOptions)+" minutes of inactivity.";
+            if(gateFoot!=null)gateFoot.Text="Encrypted on this device\nAuto-locks after "+AutoLockText(EffectiveAutoLockMinutes(vaultOptions))+" away from keyboard and mouse.";
             if(localStatus==null)return;
             bool due=store.IsOpen&&store.Entries.Any()&&IsBackupDue(vaultOptions,DateTime.UtcNow);
             localStatus.Text=due?"Backup recommended":"Encrypted on this device";localStatus.ForeColor=due?Chrome.Color("#d9a657"):muted;
