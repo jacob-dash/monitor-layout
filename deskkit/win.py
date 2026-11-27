@@ -3,7 +3,7 @@
 The privacy helper writes one line per key to MonitorPrivacy.status on every key press:
 
     End (Market Wall): covered
-    Delete (every monitor): visible
+    Page Down (every monitor): visible
 
 A helper whose window a cover hides reads that file to step aside or stop working underneath.
 """

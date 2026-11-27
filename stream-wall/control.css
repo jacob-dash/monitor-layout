@@ -48,6 +48,11 @@ main { max-width: 1280px; margin: 0 auto; padding: 20px; display: grid; gap: 28p
 @media (max-width: 860px) { main { grid-template-columns: 1fr; gap: 22px; padding: 16px; } .wall { position: static; } .bar { padding: 10px 16px; } }
 h2 { margin: 0; font-size: 12px; font-weight: 600; color: var(--faint); text-transform: uppercase; letter-spacing: .07em; }
 .hint { color: var(--faint); font-size: 12px; margin: 10px 2px 0; }
+.playback-settings { margin-top: 18px; display: grid; grid-template-columns: 1fr 1.5fr; gap: 9px 12px; align-items: center; }
+.playback-settings label { color: var(--muted); font-size: 12px; }
+.playback-settings select { min-width: 0; width: 100%; font: inherit; font-size: 12px; color: var(--text); background: var(--surface);
+  border: 1px solid var(--border); border-radius: 7px; padding: 7px 9px; }
+.playback-settings select:disabled { opacity: .45; }
 
 /* Slots mirror the wall: two columns by four rows. */
 .slots { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }

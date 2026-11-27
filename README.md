@@ -78,7 +78,7 @@ Configure symbols and refresh rates in `market-ticker.json`. The ticker uses New
 
 **Nova.** The heart at the end of the strip is Nova. The wall connects to her by itself: at every start it loads her page (`http://127.0.0.1:8777`) behind the charts as soon as she answers, checks every three seconds while she is not there, and so picks her up when she starts later; her page reconnects on its own when she drops or restarts. The heart's colour is what she is doing: green and filled while she listens, amber while she is busy, red and hollow when her mic is off or she is offline, grey while connecting; the note under the pointer says it in words. Clicking it shows her page over the whole wall, and the button on her page brings the wall back. Her state comes from her page (`tellWall` in her `web/app.js`), which reports to the wall every two seconds.
 
-**Site button.** One web site of your choice (a work tool, say) can be shown over the chart tiles, and only them: the strip and the movers stay in view. The window icon left of the heart swaps it in, turns orange while it is up, and pressed again brings the charts back. The site is a borderless window of its own (`market_wall.py --site`, started by the wall), not part of Edge, so Edge never opens tabs in it; its sign-in is kept in a profile of its own in `%LOCALAPPDATA%\PepsiWallSite`. While the charts are showing it is parked off the screen and goes on running. A restart of the wall does not touch it, so a call in it goes on; it only leaves when the wall has been gone for half a minute or the site is removed. Whatever a page in it asks leave for is allowed without a prompt: notifications (call alerts), microphone, camera, clipboard and the rest, for any site set there. Name and address are set under "Site button" on the control page (saved as `site` in the state file); an empty address removes the button. While a black-out cover is over the wall (End, or Delete) the site steps off the screen. Failures go to `market-wall-site-error.log`.
+**Site button.** One web site of your choice (a work tool, say) can be shown over the chart tiles, and only them: the strip and the movers stay in view. The window icon left of the heart swaps it in, turns orange while it is up, and pressed again brings the charts back. The site is a borderless window of its own (`market_wall.py --site`, started by the wall), not part of Edge, so Edge never opens tabs in it; its sign-in is kept in a profile of its own in `%LOCALAPPDATA%\PepsiWallSite`. While the charts are showing it is parked off the screen and goes on running. A restart of the wall does not touch it, so a call in it goes on; it only leaves when the wall has been gone for half a minute or the site is removed. Whatever a page in it asks leave for is allowed without a prompt: notifications (call alerts), microphone, camera, clipboard and the rest, for any site set there. Name and address are set under "Site button" on the control page (saved as `site` in the state file); an empty address removes the button. While a black-out cover is over the wall (End, or Page Down) the site steps off the screen. Failures go to `market-wall-site-error.log`.
 
 **The window.** In `left-monitor.json` both walls carry `"topmost": true`: Messenger Dock's embedded apps paint about ten pixels past the edge the dock clips them to, and keeping the walls always on top hides that overspill. The cost is that an ordinary window dragged over a wall goes behind it. The right monitor has no taskbar: `"hide_taskbars"` in `left-monitor.json` lists monitor rectangles whose taskbar the layout lock keeps hidden, so the walls and the dock use the full 2160 pixels. Unlocking the layout shows it again, as does `python screen_layout.py show-taskbars`. At some starts the browser inside a wall's window comes up smaller than the window; the walls check for that once a second and correct it (`deskkit.wallwindow.fill`).
 
@@ -87,6 +87,10 @@ Configure symbols and refresh rates in `market-ticker.json`. The ticker uses New
 `pythonw stream_wall.py` runs a self-hosted multi-stream viewer. It serves two local pages on `http://localhost:8791`: `/wall`, a 2×4 grid of up to eight live streams, and `/`, the control page. The wall is a borderless window of its own (WebView2 through `pywebview`, like the market wall), so there is no title bar and no separate browser profile, and the layout lock tiles it into the right half of the right monitor through the `Stream Wall` entry in `left-monitor.json`. Closing the window stops the program.
 
 On the control page, paste a YouTube, Twitch or Kick link, or type words to search live YouTube streams, then click a result to drop it into a slot. Slots can be swapped by dragging, reloaded, removed, and one at a time given sound. "Focus + 4" shows slot 1 large with four below. Choices are saved in `stream-wall-state.json`.
+
+**Low-memory playback.** YouTube live streams normally play directly in video elements through a bundled HLS.js 1.7.4 player, rather than loading a full embedded YouTube site per tile. The default is 480p; the control page offers 360p, 480p, 720p and 1080p, and an Original players option. Audio still switches in place. A source that fails to resolve or play automatically falls back to its original embedded player. Twitch and Kick retain their original players. HLS buffers retain five seconds behind playback and target ten seconds ahead, with a fifteen-second forward limit. Native players do not need the scheduled iframe refresh.
+
+Live feed lookup uses `yt-dlp` in short-lived child processes, at most two at once, with a bounded metadata cache. The local proxy streams media without transcoding, recording, or caching segments. Signed proxy links are restricted to the Google video CDN. Large DVR playlists are reduced to twelve current segments while preserving media/discontinuity sequence numbers and key/map state. HLS.js is vendored in `stream-wall/hls.js`; its license is alongside it, and its SHA-256 is `cfc70cc9e9fc63d071919e087670abc760c8fd1bc889b88588026e4d22193bbe`. The local `/api/player-status` endpoint reports each player's mode, actual resolution, decoded frame count, playback time and forward buffer for diagnosis. `Check.cmd` includes player lifecycle checks when Node and jsdom are available; Python tests cover format selection, playlist trimming, signed links and resolver caching.
 
 The wall window has no taskbar button (`hide_taskbar_button` on its layout entry, kept by `screen_layout.py watch-taskbar`).
 
@@ -100,7 +104,7 @@ The wall window has no taskbar button (`hide_taskbar_button` on its layout entry
 
 The wall has no title bar, gaps or black bars: each player is sized 16:9 to cover its tile (a few pixels are cropped). The wall has no controls of its own: the control page is the Stream Wall tab of NewsMap's Desktop panel, or `http://localhost:8791` directly. Every stream starts muted, and each start of the wall is silent until a slot is given sound.
 
-With "Auto" on (the default), the server searches the saved topics every five minutes, fills empty slots with the most-watched live streams whose title or channel names the topic (one per channel), and replaces automatic streams that have ended. Streams added by hand are never replaced, and removed ones are not picked again. The server only listens on this PC and rejects requests from other sites. Streams still come from the platforms' own embedded players; search reads YouTube's results page and may need updating if YouTube changes it. Stop everything with `python stream_wall.py --stop`. No extra packages are needed. Since 2026-11-20 it starts at sign-in (the `Pepsi Stream Wall` shortcut in the Startup folder).
+With "Auto" on (the default), the server searches the saved topics every five minutes, fills empty slots with the most-watched live streams whose title or channel names the topic (one per channel), and replaces automatic streams that have ended. Streams added by hand are never replaced, and removed ones are not picked again. The server only listens on this PC and rejects requests from other sites. Search reads YouTube's results page and may need updating if YouTube changes it; low-memory playback also depends on current `yt-dlp` support. Stop everything with `python stream_wall.py --stop`. Install dependencies from `requirements.txt`. Since 2026-11-20 it starts at sign-in (the `Pepsi Stream Wall` shortcut in the Startup folder).
 
 ## Browser video
 
@@ -112,7 +116,7 @@ With "Auto" on (the default), the server searches the saved topics every five mi
 
 Run `pythonw nova_mic_button.py` to make **Mouse Button 5** (the front side button, XButton2) switch Nova's listening on and off from any window. It presses Nova's own mic key for you: F24, a key no keyboard has, so no keyboard key is taken (it used to be Insert, an ordinary key again); if her `listen_hotkey` is ever changed, change `NOVA_KEY` at the top of the script to match. While Nova is running the click is kept from every other program, so a browser does not go forward a page; while she is not running the button is an ordinary Forward button again. With Shift, Ctrl, Alt or the Windows key held it is always left alone. It starts at sign-in from the Startup shortcut **Pepsi Nova Mic Button**, prevents duplicate instances, and is listed in NewsMap's Desktop panel.
 
-Run `pythonw media_pause_key.py` to make the physical **Pause** key toggle Windows' current media session, including background browser playback. It does not move focus. If several apps are playing, Windows chooses the current media session. Players must support Windows media controls; the helper does not control arbitrary unsupported web players. The helper registers one global hotkey, ignores key repeats, and prevents duplicate instances. LibreWolf's own handling of the media key can stick on "playing" and then only ever pauses, so videos on the sites the Fill Browser Video add-on supports (1.4.5 and later) are toggled through the add-on instead: while such a video is open the add-on waits on the helper at `127.0.0.1:8797` (extensions only, web pages are refused) and plays or pauses the video element itself. With no such video, or only one paused in a background tab, the media key is sent as before. Its local `.status` file confirms registration and `.log` records each press, what handled it, and startup errors. Sign-in startup is configured separately on this PC.
+Run `pythonw media_pause_key.py` to make the physical **Pause** key play or pause video in LibreWolf, and nothing else. The key is taken system-wide so no other window sees it, and focus does not move. No media key is sent (Windows would hand that to whichever app it calls current, such as the Stream Wall's Edge view, Discord or Spotify): the helper addresses LibreWolf's own Windows media session by its media id (found from its Start menu entry), pausing it if it is playing and playing it otherwise, through one hidden PowerShell it keeps running so presses answer at once. When LibreWolf has nothing playable, the press does nothing. The helper registers one global hotkey, ignores key repeats, and prevents duplicate instances. LibreWolf's own handling of the media key can stick on "playing" and then only ever pauses, so videos on the sites the Fill Browser Video add-on supports (1.4.5 and later) are toggled through the add-on instead: while such a video is open the add-on waits on the helper at `127.0.0.1:8797` (extensions only, web pages are refused) and plays or pauses the video element itself. With no such video, or only one paused in a background tab, LibreWolf's media session is used as above. Its local `.status` file confirms registration and `.log` records each press, what handled it, and startup errors. Sign-in startup is configured separately on this PC.
 
 ## T3 theme
 
@@ -135,13 +139,13 @@ Each key toggles a black cover, whichever app has focus:
 - Scroll Lock: Messenger Dock
 - Home: Stream Wall (mapped to M2 in SteelSeries GG)
 - End: Market Wall (M5)
-- Delete: every monitor (M4)
+- Page Down: every monitor
 
-Home, End and Delete are taken system-wide, so they no longer do their usual
+Home, End and Page Down are taken system-wide, so they no longer do their usual
 jobs in other apps while the helper runs. A cover follows its window when it
 moves or resizes, and hides while the window is minimized or closed. Covers stay
 up when focus moves or you click elsewhere; everything keeps running underneath,
-except the Stream Wall: while a cover is over it (Home, or Delete) its page
+except the Stream Wall: while a cover is over it (Home, or Page Down) its page
 unloads every player, so nothing is decoded or downloaded, and loads them again
 at the live edge when the cover lifts, with sound on the tile that had it (a
 volume set by hand on a tile is not kept). stream_wall.py reads the cover state
@@ -155,3 +159,28 @@ cover, not a Windows lock or a screen-sharing protection feature.
 
 Messenger Dock chrome uses NewsMap's warm charcoal surfaces, cream text and
 terracotta accent. Embedded Discord and Telegram retain their own app themes.
+
+
+## Screen Translate
+
+Run **Start Screen Translate.cmd**. Press **Page Up**, drag a rectangle around text on any monitor,
+and release to translate. **Esc** cancels. A dark popup appears at the selected region with the source
+image and copyable translated text, without a taskbar entry. Drag its header to move it or its lower-right
+corner or any edge to resize it; the header and image adapt to smaller windows. **Esc** or **?** dismisses it and leaves the hotkey running; **Settings ? Quit translator** stops it. Page Down toggles every-monitor blackout;
+Delete works normally again. Hardware macros that emit Delete should be changed to Page Down too.
+
+**Settings** chooses **Local (Ollama)** or **Claude (signed-in CLI)**, the target language (English by
+ default), and models. Settings are saved in `screen-translate.json` (machine-local, ignored by Git).
+Local uses Ollama at 127.0.0.1:11434 with `qwen3-vl:2b` by default; install it with
+`ollama pull qwen3-vl:2b`. Models must support images. Screenshots stay on this PC in local mode.
+Claude uses the installed `claude` CLI and its existing login (`claude auth login`); it sends only
+ the selected crop to Anthropic. Temporary crop files are deleted after the request, and CLI session
+persistence is disabled. There is no automatic provider fallback. The first local request can take
+longer while the model loads. Translation accuracy depends on text clarity and model/language support.
+
+Requires this folder's Python dependencies (`Pillow`) and Tkinter (included with the configured Python).
+NewsMap's Desktop panel can also start/stop Screen Translate. `screen-translate-error.log` records startup
+failures. NewsMap and Nova check every 30 seconds and restart the helper when missing, including after Quit.
+This is controlled by the Screen Translate entry's `keepRunning` flag in `desktop-tools.json`; set it
+ to `false` to stop both apps managing it. NewsMap's Desktop panel disables Stop while it is managed.
+Closing the popup only dismisses it. The helper does not install a separate Windows startup task.

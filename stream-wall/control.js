@@ -41,10 +41,14 @@
   function render(next) {
     state = next;
     const filled = state.slots.filter(Boolean).length;
+    const visible = state.slots.filter((slot, i) => slot && (state.layout === 'grid' || i < 5)).length;
     $('grid').classList.toggle('on', state.layout === 'grid');
     $('focus').classList.toggle('on', state.layout === 'focus');
     $('auto').setAttribute('aria-checked', String(state.auto));
-    const pills = [[`${filled} of 8 playing`, filled ? 'ok' : ''], [state.audio == null ? 'All muted' : `Sound: slot ${state.audio + 1}`, '']];
+    const pills = [[`${visible} playing${filled > visible ? ` · ${filled - visible} parked` : ''}`, visible ? 'ok' : ''], [state.audio == null ? 'All muted' : `Sound: slot ${state.audio + 1}`, '']];
+    $('playback').value = state.playback || 'efficient';
+    $('quality').value = String(state.quality || 480);
+    $('quality').disabled = state.playback === 'original';
     if (state.choosing) pills.push(['AI is choosing a replacement…', 'busy']);
     else if (state.ai) pills.push(['AI picks replacements', 'ok']);
     if (state.repeats) pills.push([`${state.repeats} repeated feed${state.repeats > 1 ? 's' : ''} kept off`, '']);
@@ -233,6 +237,9 @@
   $('grid').onclick = () => run({ do: 'layout', layout: 'grid' });
   $('focus').onclick = () => run({ do: 'layout', layout: 'focus' });
   $('mute').onclick = () => run({ do: 'audio', slot: null }, 'All slots muted');
+  const playback = () => run({do: 'playback', mode: $('playback').value, quality: Number($('quality').value)}, 'Playback settings saved');
+  $('playback').onchange = playback;
+  $('quality').onchange = playback;
   $('open').onclick = () => { document.querySelector('.more').open = false; run({ do: 'open' }, 'Wall window opened'); };
   $('clear').onclick = () => { document.querySelector('.more').open = false; if (confirm('Remove every stream from the wall?')) run({ do: 'clear_all' }, 'Wall cleared'); };
   document.addEventListener('click', (event) => { const more = document.querySelector('.more'); if (more.open && !more.contains(event.target)) more.open = false; });

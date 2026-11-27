@@ -64,6 +64,26 @@ def as_tool_window(target):
     _user.ShowWindow(target, 4)  # shown again without taking the keyboard
 
 
+def economise(window, low):
+    """Ask the browser inside a pywebview window to use as little memory as it can (low=True) or to go back
+    to normal. Meant for a window that is out of sight: its caches are let go and what it keeps may be paged
+    out, at the cost of a slower first moment when it is shown again. Its scripts keep running, so a page
+    that waits for something (a call coming in) still hears it. Returns True once it has taken."""
+    done = []
+    def apply():
+        from Microsoft.Web.WebView2.Core import CoreWebView2MemoryUsageTargetLevel as Level
+        core = window.native.browser.webview.CoreWebView2
+        if core is not None:  # None while the browser inside is still starting
+            core.MemoryUsageTargetLevel = Level.Low if low else Level.Normal
+            done.append(True)
+    try:
+        from System import Func, Type
+        window.native.Invoke(Func[Type](apply))  # on the window's own thread
+    except Exception:
+        return False  # the window is not up yet, or is closing
+    return bool(done)
+
+
 def square(target):
     """Windows 11 gives a borderless window rounded corners and a hairline frame; take both away, so the page
     meets the panels around it squarely. (33: corner preference, 1 = square. 34: border colour, 0xFFFFFFFE = none.)"""

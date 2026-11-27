@@ -14,7 +14,15 @@ async function toggle(tab) {
     await browser.action.setTitle({tabId:tab.id,title:'Fill browser: '+error.message});
   }
 }
-browser.action.onClicked.addListener(toggle);
+// The browser does not switch on sites that an update adds, and without that
+// the fullscreen button, F key and Pause key do nothing there. Ask on a click
+// of the toolbar button (or Alt+Shift+V); nothing is shown once all are allowed.
+browser.action.onClicked.addListener(tab=>{
+  let asked;
+  try{asked=browser.permissions.request({origins:browser.runtime.getManifest().host_permissions});}
+  catch(error){asked=Promise.resolve(false);}
+  asked.catch(()=>false).then(()=>toggle(tab));
+});
 
 // Pause-key helper link. Frames that have played a video (mediakeys.js) keep a
 // port open here; while any exist, wait on the local helper for key presses.

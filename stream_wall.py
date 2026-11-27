@@ -11,7 +11,7 @@ import time
 import urllib.parse
 import urllib.request
 
-from deskkit import app, net, registry, store, wallwindow, win
+from deskkit import app, net, registry, store, streammedia, wallwindow, win
 from deskkit.localserver import LocalHandler
 
 BASE = Path(__file__).resolve().parent
@@ -24,7 +24,7 @@ PORT, SLOTS = registry.PORTS['stream_wall'], 8
 
 lock = threading.Lock()
 state = dict(version=1, layout='grid', audio=None, slots=[None]*SLOTS, auto=True, topics=['protest'], dismissed=[],
-             related={}, blocked=[], sound_seq=0)
+             related={}, blocked=[], sound_seq=0, playback='efficient', quality=480)
 # related: topic -> dict(queries=[extra search phrases], at=when they were suggested)
 # blocked: channel names or title phrases that are never shown
 # sound_seq: counts sound commands from the control page, so the wall applies each one exactly once
@@ -48,8 +48,9 @@ stuck_times = []
 # map, and launch webcasts. The list is replaced every couple of minutes; a camera stays while it is still on it.
 offers, offers_at, camera_limit = [], 0.0, 2
 OFFER_SECONDS = 600
-covered = False  # a black-out cover (Home, or Delete for every monitor) hides the wall: its page unloads every player
+covered = False  # a black-out cover (Home, or Page Down for every monitor) hides the wall: its page unloads every player
 players = None  # how many players the wall page last said it has loaded
+player_status = []  # bounded diagnostic snapshots from the wall, never persisted
 panel_open = 0.0  # last time the wall page reported its picker panel open (it covers tiles)
 REPEAT_SCORE, REPEAT_HOURS = 0.45, 2
 STILL_CHANGE, STILL_MINUTES = 0.5, 30  # average brightness change per second below which a tile counts as frozen
@@ -372,6 +373,12 @@ def tiles(layout):
         return {0: (0, 0, 1, .5), 1: (0, .5, .5, .75), 2: (.5, .5, 1, .75), 3: (0, .75, .5, 1), 4: (.5, .75, 1, 1)}
     return {i: (i % 2/2, i//2/4, i % 2/2+.5, i//2/4+.25) for i in range(SLOTS)}
 
+def visible_streams():
+    """Only loaded tiles can be compared. Call with the lock held."""
+    return {i: (slot['id'], slot['nonce']) for i in tiles(state['layout'])
+            if (slot := state['slots'][i])}
+
+
 def watch_repeats():
     """Outlets often carry the same camera feed. Compare what the tiles actually show and keep one of each.
 
@@ -434,7 +441,7 @@ def watch_repeats():
 
     def showing():
         with lock:
-            return state['layout'], {i: (slot['id'], slot['nonce']) for i, slot in enumerate(state['slots']) if slot}
+            return state['layout'], visible_streams()
 
     last_round, seen = 0.0, None
     while True:
@@ -455,15 +462,19 @@ def watch_repeats():
         patterns = np.zeros((WATCH_SAMPLES, len(order), 13, 23), np.float32)
         usable = True
         for n in range(WATCH_SAMPLES):
-            image = photograph()
-            if image is None or covered or time.time()-panel_open < 10 or showing() != (layout_name, before):
+            if covered or time.time()-panel_open < 10 or showing() != (layout_name, before):
                 usable = False  # Covered, closed or changed mid-way: try again later.
+                break
+            image = photograph()
+            if image is None:
+                usable = False
                 break
             for k, i in enumerate(order):
                 left, top, right, bottom = rects[i]
                 tile = image.crop((int(left*image.width), int(top*image.height), int(right*image.width), int(bottom*image.height)))
                 small = np.asarray(tile.resize((64, 36), Image.BILINEAR), np.float32)[5:31, 9:55]  # centre: no logos or tickers
                 patterns[n, k] = small.reshape(13, 2, 23, 2).mean(axis=(1, 3))
+            image.close()  # Release the full-resolution capture before the sampling sleep.
             time.sleep(max(0, started+n+1-time.time()))
         last_round = time.time()
         if not usable:
@@ -529,7 +540,7 @@ def public_state():
     # What the pages see: the saved state plus whether an AI picker is choosing replacements.
     # page: changes when wall.html is edited, which tells the open wall to load the new one.
     return dict(state, ai=time.time()-picker_seen < PICKER_ALIVE, choosing=bool(pending), covered=covered,
-                page=(PAGES / 'wall.html').stat().st_mtime_ns,
+                page=max((PAGES / name).stat().st_mtime_ns for name in ('wall.html', 'live-player.js')),
                 repeats=sum(1 for until, _ in list(repeats.values()) if until > time.time()))
 
 def note(text):
@@ -541,7 +552,7 @@ def note(text):
 
 def watch_cover():
     """Follow the black-out keys (MessengerDock/MonitorPrivacy.exe). While its cover is over the wall (Home, or
-    Delete for every monitor) nobody can see the streams, so the wall page unloads every player: no decoding, no
+    Page Down for every monitor) nobody can see the streams, so the wall page unloads every player: no decoding, no
     downloading. It loads them again, at the live edge, when the cover lifts. The helper writes its cover state
     to MonitorPrivacy.status on every key press; a helper that is not running covers nothing."""
     global covered
@@ -579,6 +590,14 @@ def act(request):
     """Apply one change from the control page."""
     do = request.get('do')
     slot = request.get('slot')
+    if do == 'playback':
+        mode, quality = request.get('mode'), request.get('quality')
+        if mode not in ('efficient', 'original') or quality not in streammedia.HEIGHTS:
+            raise ValueError('Unknown playback setting.')
+        with lock:
+            state.update(playback=mode, quality=quality, version=state['version'] + 1)
+            save()
+        return
     if do in ('set', 'clear', 'reload', 'swap', 'audio', 'dead') and slot is not None \
             and not (isinstance(slot, int) and 0 <= slot < SLOTS):
         raise ValueError('Unknown slot.')
@@ -749,18 +768,40 @@ class Handler(LocalHandler):
     port, pages = PORT, PAGES
 
     def do_GET(self):
+        global players, player_status
         if not self.trusted():
             return self.reply(403, dict(error='Forbidden'))
         url = urllib.parse.urlparse(self.path)
         try:
             if self.serve_page(url.path):
                 return
+            if url.path == '/api/live':
+                query = urllib.parse.parse_qs(url.query)
+                video, height = query.get('video', [''])[0], int(query.get('height', ['480'])[0])
+                with lock:
+                    visible = {slot['id'] for i, slot in enumerate(state['slots'])
+                               if slot and slot['kind'] == 'youtube' and i in tiles(state['layout'])}
+                    if covered or video not in visible or state['playback'] != 'efficient':
+                        return self.reply(404, dict(error='That stream is not playing.'))
+                if query.get('renew') == ['1']:
+                    streammedia.invalidate(video)
+                manifest = streammedia.master(video, height)
+                return self.reply(200, manifest.encode(), 'application/vnd.apple.mpegurl')
+            if url.path == '/api/media':
+                return streammedia.proxy(self, urllib.parse.parse_qs(url.query))
+            if url.path == '/api/player-status':
+                return self.reply(200, dict(players=player_status))
             if url.path == '/api/state':
-                loaded = urllib.parse.parse_qs(url.query).get('players', [''])[0]
-                global players
+                query = urllib.parse.parse_qs(url.query)
+                loaded = query.get('players', [''])[0]
                 if loaded.isdigit() and int(loaded) != players:  # sent by the wall page only
                     players = int(loaded)
                     note(f'wall page has {players} player(s) loaded')
+                status = query.get('status', [''])[0]
+                if status and len(status) < 4096:
+                    snapshot = json.loads(status)
+                    if isinstance(snapshot, list) and len(snapshot) <= SLOTS:
+                        player_status = snapshot
                 if 'panel=1' in url.query:
                     global panel_open
                     panel_open = time.time()  # The wall's picker panel is covering tiles right now.

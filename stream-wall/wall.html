@@ -38,6 +38,8 @@
   body.focus .tile:first-child { grid-column: span 2; grid-row: span 2; }
   body.focus .tile:nth-child(n+6) { display: none; }
 </style>
+<script src="/hls.js"></script>
+<script src="/live-player.js"></script>
 </head>
 <body>
 <script>
@@ -62,7 +64,7 @@ function tick() {
     clock.dataset.shown = text.join();
     clock.replaceChildren(...text.map((part) => Object.assign(document.createElement('span'), {textContent: part})));
   }
-  setTimeout(tick, 1000 - now.getMilliseconds());  // checked every second, so the minute changes on time
+  setTimeout(tick, 60000 - (now.getSeconds() * 1000 + now.getMilliseconds()));
 }
 tick();
 function source(slot, muted) {
@@ -81,25 +83,99 @@ function camera(slot, tile) {
     const video = document.createElement('video');
     Object.assign(video, {src: fresh(slot.video), poster: slot.image, autoplay: true, loop: true, muted: true, playsInline: true});
     tile.timer = setInterval(() => { video.src = fresh(slot.video); }, Math.max(every, 60000));
+    tile.dispose = () => { video.pause(); video.removeAttribute('src'); video.removeAttribute('poster'); video.load(); };
     return video;
   }
   const picture = document.createElement('img');
   picture.src = fresh(slot.image);
-  tile.timer = setInterval(() => {
-    const next = new Image();
-    next.onload = () => { picture.src = next.src; };
+  // Schedule from completion, so a slow camera never accumulates in-flight images.
+  let next = null, disposed = false;
+  const refresh = () => {
+    if (disposed) return;
+    next = new Image();
+    next.onload = () => {
+      if (disposed) return;
+      picture.src = next.src;
+      done();
+    };
+    const done = () => {
+      next.onload = next.onerror = null;
+      next = null;
+      if (!disposed) tile.timer = setTimeout(refresh, every);
+    };
+    next.onerror = done;
     next.src = fresh(slot.image);
-  }, every);
+  };
+  tile.timer = setTimeout(refresh, every);
+  tile.dispose = () => {
+    disposed = true;
+    if (next) { next.onload = next.onerror = null; next.removeAttribute('src'); next = null; }
+    picture.removeAttribute('src');
+  };
   return picture;
 }
+function dispose(tile) {
+  clearInterval(tile.timer);
+  clearTimeout(tile.timer);
+  for (const timer of tile.startTimers || []) clearTimeout(timer);
+  tile.startTimers = [];
+  if (tile.dispose) tile.dispose();
+  tile.dispose = null;
+  tile.engine = null;
+  const frame = tile.el.querySelector('iframe');
+  if (frame) { frame.onload = null; frame.src = 'about:blank'; }
+  tile.el.replaceChildren();
+}
 function sound(tile) {
+  if (tile.native) tile.native.setMuted(!tile.audio);
   // YouTube remembers its own mute setting, so tell each player explicitly.
   const frame = tile.el.querySelector('iframe');
   if (frame && tile.youtube) frame.contentWindow.postMessage(
     JSON.stringify({event: 'command', func: tile.audio ? 'unMute' : 'mute', args: []}), 'https://www.youtube.com');
 }
+function embedded(slot, tile, key) {
+  const frame = document.createElement('iframe');
+  frame.allow = 'autoplay; encrypted-media; fullscreen; picture-in-picture';
+  frame.allowFullscreen = true;
+  frame.referrerPolicy = 'strict-origin-when-cross-origin';
+  frame.src = source(slot, !tile.audio);
+  frame.onload = () => {
+    for (const timer of tile.startTimers || []) clearTimeout(timer);
+    tile.startTimers = [300, 1500, 4000].map((delay) => setTimeout(() => {
+      if (tile.key === key) { sound(tile); listen(tile); }
+    }, delay));
+  };
+  tile.engine = 'original';
+  return frame;
+}
+function live(slot, tile, key, height) {
+  const player = new StreamPlayer(slot, {muted: !tile.audio, height,
+    onState: (playing) => {
+      if (tile.key !== key || !tile.native) return;
+      tile.heard = true;
+      if (playing === 'playing' || playing === 'paused') {
+        tile.played = true; tile.idle = null; retried.delete(tile.id);
+      } else if (tile.idle === null) tile.idle = Date.now();
+    },
+    onEnded: () => { if (tile.key === key) report(tile, 'ended'); },
+    onFailure: () => {
+      if (tile.key !== key || tile.native !== player) return;
+      // One failed source does not blank the wall or repeatedly resolve a bad URL.
+      player.destroy(); tile.native = null; tile.dispose = null;
+      tile.born = tile.idle = Date.now(); tile.heard = tile.played = false;
+      player.video.replaceWith(embedded(slot, tile, key));
+    },
+  });
+  tile.native = player;
+  tile.engine = 'efficient';
+  tile.dispose = () => { player.destroy(); tile.native = null; };
+  return player.video;
+}
 function render(state) {
   document.body.className = state.layout;
+  // A removed or replaced stream no longer needs a stuck-player retry entry.
+  const active = new Set(state.slots.filter(Boolean).map((slot) => slot.id));
+  for (const id of retried) if (!active.has(id)) retried.delete(id);
   tiles.forEach((tile, i) => {
     const slot = state.slots[i], shown = state.layout === 'grid' || i < 5, audio = state.audio === i;
     const youtube = Boolean(slot) && slot.kind === 'youtube';
@@ -109,7 +185,8 @@ function render(state) {
     // player is taken out: nothing is decoded or downloaded. When the cover lifts the keys differ again and each
     // tile is rebuilt as usual, with sound on the tile that had it.
     const key = state.covered ? 'covered'
-      : slot && shown ? JSON.stringify([slot.kind, slot.id, slot.nonce, youtube ? null : audio]) : '';
+      : slot && shown ? JSON.stringify([slot.kind, slot.id, slot.nonce,
+        youtube ? [state.playback, state.quality] : audio]) : '';
     const place = tile.el.querySelector('.place');
     if (place && slot) place.textContent = slot.place || '';   // arrives a moment after the stream does
     tile.el.classList.toggle('audio', Boolean(slot) && audio);
@@ -123,8 +200,7 @@ function render(state) {
     tile.born = tile.idle = Date.now();
     tile.id = youtube && key && !state.covered ? slot.id : null;  // the stream whose player is watched below
     tile.heard = tile.played = false; tile.told = 0;
-    clearInterval(tile.timer);
-    tile.el.replaceChildren();
+    dispose(tile);
     if (state.covered) return;
     if (!key) {
       const empty = document.createElement('div');
@@ -133,15 +209,9 @@ function render(state) {
       tile.el.append(empty);
       return;
     }
-    const frame = slot.kind === 'camera' ? camera(slot, tile) : document.createElement('iframe');
-    if (slot.kind !== 'camera') {
-      frame.allow = 'autoplay; encrypted-media; fullscreen; picture-in-picture';
-      frame.allowFullscreen = true;
-      frame.referrerPolicy = 'strict-origin-when-cross-origin';
-      frame.src = source(slot, !audio);
-    }
-    // The player's own controls are not ready the instant the frame loads, so say it a few times early on.
-    frame.onload = () => [300, 1500, 4000].forEach((delay) => setTimeout(() => { if (tile.key === key) { sound(tile); listen(tile); } }, delay));
+    const frame = slot.kind === 'camera' ? camera(slot, tile)
+      : youtube && state.playback === 'efficient' && window.StreamPlayer
+        ? live(slot, tile, key, state.quality || 480) : embedded(slot, tile, key);
     const badge = document.createElement('div');
     badge.className = 'badge';
     badge.textContent = `${i + 1} · ${slot.title}`;
@@ -205,7 +275,9 @@ async function poll() {
   try {
     // The count of loaded players goes along, so the server's log shows them going and coming back.
     const loaded = document.querySelectorAll('.tile iframe, .tile img, .tile video').length;
-    const state = await (await fetch('/api/state?players=' + loaded)).json();
+    const status = tiles.map((tile, slot) => ({slot, id: tile.id, engine: tile.engine,
+      ...(tile.native ? tile.native.stats() : {playing: tile.played && tile.idle === null})}));
+    const state = await (await fetch('/api/state?' + new URLSearchParams({players: loaded, status: JSON.stringify(status)}))).json();
     // An edited wall page shows up by itself instead of waiting for the next restart of the wall.
     if (page !== null && state.page !== page) return location.reload();
     page = state.page;
@@ -222,7 +294,7 @@ const REFRESH_AFTER = 2 * 3600e3, REFRESH_AUDIO_AFTER = 6 * 3600e3, REFRESH_GAP 
 let lastRefresh = Date.now();
 setInterval(() => {
   if (!latest || latest.covered || Date.now() - lastRefresh < REFRESH_GAP) return;
-  const due = tiles.filter((tile) => tile.key && Date.now() - tile.born > (tile.audio ? REFRESH_AUDIO_AFTER : REFRESH_AFTER))
+  const due = tiles.filter((tile) => tile.engine === 'original' && Date.now() - tile.born > (tile.audio ? REFRESH_AUDIO_AFTER : REFRESH_AFTER))
                    .sort((a, b) => a.born - b.born)[0];
   if (!due) return;
   due.key = null;  // forces render() to rebuild just this tile
