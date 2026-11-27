@@ -11,7 +11,7 @@ using System.Windows.Forms;
 
 // Black-out keys, independent of Messenger Dock and of whichever app has focus:
 //   Scroll Lock  Messenger Dock          Home  Stream Wall
-//   End          Market Wall             Delete  every monitor
+//   End          Market Wall             Page Down  every monitor
 // Each key toggles its own cover. A cover follows its window while it moves and hides while the window is gone.
 internal sealed class PrivacyCover : Form {
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
@@ -77,7 +77,7 @@ internal sealed class PrivacyKeys : NativeWindow, IDisposable {
         new Zone {Name="Messenger Dock",Key="Scroll Lock",VirtualKey=0x91,Targets=()=>new[]{Targets.Dock()}},
         new Zone {Name="Stream Wall",Key="Home",VirtualKey=0x24,Targets=()=>new[]{Targets.StreamWall()}},
         new Zone {Name="Market Wall",Key="End",VirtualKey=0x23,Targets=()=>new[]{Targets.MarketWall()}},
-        new Zone {Name="every monitor",Key="Delete",VirtualKey=0x2E,Targets=()=>Screen.AllScreens.Select(s=>s.Bounds).ToArray()},
+        new Zone {Name="every monitor",Key="Page Down",VirtualKey=0x22,Targets=()=>Screen.AllScreens.Select(s=>s.Bounds).ToArray()},
     };
     readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer();
     internal PrivacyKeys() {

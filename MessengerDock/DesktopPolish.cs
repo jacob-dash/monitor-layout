@@ -108,18 +108,24 @@ namespace MessengerDock {
             if(showRecovery) {
                 string error;bool failed=connectionErrors.TryGetValue(selected,out error);
                 recoveryTitle.Text=IsClientClosed(selected)?"No client open":pending?"Starting "+ClientLabel(selected):failed?"Couldn't open "+ClientLabel(selected):"Ready when you are";
-                recoveryDetail.Text=IsClientClosed(selected)?"Use + to open a saved account or create a new one.":pending?"Waiting for the desktop window. First-time setup or sign-in can take a little longer.":failed?error:"Open this client here. Your saved account and login are retained.";
+                if(IsBlueDialClient(selected) && !IsClientClosed(selected)) {
+                    recoveryDetail.Text=failed?error:pending?"Waiting for the Phone window.":"Open Phone here for iPhone calls and messages.";
+                } else {
+                    recoveryDetail.Text=IsClientClosed(selected)?"Use + to open a saved account or create a new one.":pending?"Waiting for the desktop window. First-time setup or sign-in can take a little longer.":failed?error:"Open this client here. Your saved account and login are retained.";
+                }
                 retryAction.Text=pending?"Check again":failed?"Retry":"Open client";retryAction.Visible=!IsClientClosed(selected);
                 restartAction.Visible=CanManageAccount(selected)&&!IsClientClosed(selected);recoveryPanel.BringToFront();
             }
             restartItem.Visible=CanManageAccount(selected)&&!IsClientClosed(selected);
         }
-        bool CanManageAccount(int index){return index>=0&&index<profiles.Count&&profiles[index]!=null&&!profiles[index].Removed&&!String.IsNullOrEmpty(profiles[index].InstanceId);}
+        bool CanManageAccount(int index){return IsDiscordClient(index)&&profiles[index]!=null&&!profiles[index].Removed&&!String.IsNullOrEmpty(profiles[index].InstanceId);}
         void CheckConnectionHealth() {
             for(int i=0;i<clients.Count;i++) {
                 if(IsClientClosed(i)||IsVaultClient(i)||IsNotesClient(i))continue;
                 if(clients[i]==null && deadlines[i]!=DateTime.MinValue && deadlines[i]<DateTime.Now) {
-                    connectionErrors[i]=IsMailClient(i)?"Mailspring has not shown its inbox yet. If its account setup window is open, finish adding your account there; this tab picks up the inbox automatically.":"Discord did not provide a usable window in time. Retry, or restart this account. Your login data is retained.";deadlines[i]=DateTime.MinValue;
+                    if(IsBlueDialClient(i))connectionErrors[i]="Phone has not opened its main window. Run Start Phone.cmd from its folder, then choose Retry.";
+                    else connectionErrors[i]=IsMailClient(i)?"Mailspring has not shown its inbox yet. If its account setup window is open, finish adding your account there; this tab picks up the inbox automatically.":"Discord did not provide a usable window in time. Retry, or restart this account. Your login data is retained.";
+                    deadlines[i]=DateTime.MinValue;
                 }
                 DateTime since;
                 if(i!=selected||!CanManageAccount(i)||clients[i]==null||!connectedAt.TryGetValue(i,out since)||DateTime.UtcNow-since<TimeSpan.FromSeconds(45))continue;
