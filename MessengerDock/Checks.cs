@@ -26,7 +26,7 @@ static class Checks {
     [STAThread] static void Main() {
         Native.SetProcessDpiAwarenessContext(new IntPtr(-4));
         Application.EnableVisualStyles();
-        using(var form=new DockForm(new Preferences {PasswordsEnabled=false,MailEnabled=false,NotesEnabled=false,DiscordProfiles=new List<DiscordProfile>{DockForm.InstalledDiscord("Discord","Discord.exe","Personal"),DockForm.InstalledDiscord("DiscordPTB","DiscordPTB.exe","Work")}})) {
+        using(var form=new DockForm(new Preferences {PasswordsEnabled=false,MailEnabled=false,NotesEnabled=false,BlueDialEnabled=false,DiscordProfiles=new List<DiscordProfile>{DockForm.InstalledDiscord("Discord","Discord.exe","Personal"),DockForm.InstalledDiscord("DiscordPTB","DiscordPTB.exe","Work")}})) {
             var header=(HeaderWindow)Field(form,"header");
             try {
                 var bar=(Panel)Field(form,"bar");
@@ -222,6 +222,31 @@ static class Checks {
         try {
             foreach(string version in new[]{"1.0.9","1.0.10"}){string directory=Path.Combine(versionRoot,"app-"+version);Directory.CreateDirectory(directory);File.WriteAllText(Path.Combine(directory,"Discord.exe"),"");}
             isolatedA.Folder=versionRoot;
+            var serein=DockForm.UseSerein(new DiscordProfile {Name="Work",InstanceId="0123456789abcdef0123456789abcdef"});
+            var sereinB=DockForm.UseSerein(new DiscordProfile {Name="Home",InstanceId="fedcba9876543210fedcba9876543210"});
+            Assert(serein.Serein && DockForm.DiscordLabel(serein)=="Discord - Work" && serein.Executable!=sereinB.Executable && serein.DataFolder!=sereinB.DataFolder,"Serein accounts share a program or data folder");
+            Assert(DockForm.SereinAccountName(serein.InstanceId)=="cz.viceverse.s01234" && DockForm.SereinAccountName(sereinB.InstanceId)=="cz.viceverse.sfedcb","Serein accounts share one name, so only one could run");
+            var sereinBytes=System.Text.Encoding.ASCII.GetBytes("head|"+DockForm.SereinName+"|tail");
+            var renamed=System.Text.Encoding.ASCII.GetString(DockForm.RenameSerein(sereinBytes,"cz.viceverse.s01234"));
+            Assert(renamed=="head|cz.viceverse.s01234|tail","Serein copy is renamed incorrectly");
+            bool sereinRefused=false;try{DockForm.RenameSerein(System.Text.Encoding.ASCII.GetBytes(DockForm.SereinName+" "+DockForm.SereinName),"cz.viceverse.s01234");}catch(InvalidDataException){sereinRefused=true;}
+            Assert(sereinRefused,"An unexpected Serein build is patched blindly");
+            sereinRefused=false;try{DockForm.RenameSerein(System.Text.Encoding.ASCII.GetBytes("nothing here"),"cz.viceverse.s01234");}catch(InvalidDataException){sereinRefused=true;}
+            Assert(sereinRefused,"A program without the Serein name is accepted");
+            string sereinRoot=Path.Combine(versionRoot,"serein-check"),sereinProgram=Path.Combine(sereinRoot,"base","serein.exe"),sereinTemplate=Path.Combine(sereinRoot,"template");
+            Directory.CreateDirectory(Path.GetDirectoryName(sereinProgram));File.WriteAllBytes(sereinProgram,sereinBytes);
+            Directory.CreateDirectory(Path.Combine(sereinTemplate,"extensions"));File.WriteAllText(Path.Combine(sereinTemplate,"extensions","look.json"),"look");
+            serein.Folder=Path.Combine(sereinRoot,"a");serein.Executable=Path.Combine(serein.Folder,"serein.exe");serein.DataFolder=Path.Combine(serein.Folder,"data");
+            var sereinLaunch=DockForm.SereinStartInfo(serein,sereinProgram,sereinTemplate);
+            Assert(!sereinLaunch.UseShellExecute && sereinLaunch.FileName==serein.Executable && sereinLaunch.EnvironmentVariables["SEREIN_DATA_DIR"]==serein.DataFolder,"Serein account does not start with its own data folder");
+            Assert(File.ReadAllText(serein.Executable)==renamed && File.ReadAllText(Path.Combine(serein.DataFolder,"extensions","look.json"))=="look","Serein account is missing its own program copy or the dock's look");
+            File.WriteAllText(Path.Combine(serein.DataFolder,"extensions","look.json"),"mine");var firstCopy=File.GetLastWriteTimeUtc(serein.Executable);
+            DockForm.SereinStartInfo(serein,sereinProgram,sereinTemplate);
+            Assert(File.ReadAllText(Path.Combine(serein.DataFolder,"extensions","look.json"))=="mine" && File.GetLastWriteTimeUtc(serein.Executable)==firstCopy,"Starting Serein again resets the account's settings");
+            File.WriteAllBytes(sereinProgram,System.Text.Encoding.ASCII.GetBytes("newer|"+DockForm.SereinName+"|tail"));
+            DockForm.SereinStartInfo(serein,sereinProgram,sereinTemplate);
+            Assert(File.ReadAllText(serein.Executable).StartsWith("newer"),"A Serein update does not reach the account's copy");
+            Assert(DockForm.MatchesProfile(serein,serein.Executable) && !DockForm.MatchesProfile(serein,sereinProgram),"Serein tab matches another account's program");
             var launch=DockForm.IsolatedStartInfo(isolatedA);
             Assert(launch.FileName==Path.Combine(versionRoot,"app-1.0.10","Discord.exe"),"Isolated account launches a stale version");
             Assert(!launch.UseShellExecute && launch.Arguments=="--multi-instance --disable-gpu-compositing --user-data-dir=\""+Path.Combine(DockForm.IsolatedDataRoot(isolatedA),"discord")+"\"","Isolated launcher lost its environment or instance flag");
@@ -252,16 +277,26 @@ static class Checks {
         using(var mailDock=new DockForm(new Preferences {PasswordsEnabled=false,NotesEnabled=false,DiscordProfiles=new List<DiscordProfile>{DockForm.InstalledDiscord("Discord","Discord.exe","Personal")}})) {
             var mailTabs=(List<TabButton>)Field(mailDock,"tabs");
             var mailProfiles=(List<DiscordProfile>)Field(mailDock,"profiles");
-            Assert(mailTabs.Count==3 && mailTabs[2].Text=="Mail" && mailTabs[2].Mail && !mailTabs[0].Mail && !mailTabs[1].Mail,"Mail tab missing or mislabeled");
+            Assert(mailTabs.Count==4 && mailTabs[2].Text=="Mail" && mailTabs[2].Mail && !mailTabs[0].Mail && !mailTabs[1].Mail,"Mail tab missing or mislabeled");
+            Assert(mailTabs[3].BlueDial && mailTabs[3].Text=="Phone" && mailTabs[3].AccessibleName=="Phone" && mailProfiles[3].BlueDial,"Phone tab missing or inserted ahead of an existing tab");
             Assert(mailProfiles[2].Mail && mailProfiles[2].Executable=="mailspring.exe" && mailProfiles[2].Folder.EndsWith("Mailspring",StringComparison.OrdinalIgnoreCase),"Mail tab does not target Mailspring");
             var isDiscord=mailDock.GetType().GetMethod("IsDiscordClient",BindingFlags.Instance|BindingFlags.NonPublic);
             Assert(!(bool)isDiscord.Invoke(mailDock,new object[]{2}) && (bool)isDiscord.Invoke(mailDock,new object[]{0}),"Mail tab is treated as a Discord account");
+            Assert(!(bool)isDiscord.Invoke(mailDock,new object[]{3}),"BlueDial is treated as a Discord account");
             Assert(DockForm.MatchesProfile(mailProfiles[2],Path.Combine(mailProfiles[2].Folder,"app-1.26.2","mailspring.exe")) && !DockForm.MatchesProfile(mailProfiles[2],Path.Combine(mailProfiles[0].Folder,"app-1.0.0","Discord.exe")),"Mail window discovery matches the wrong executable");
             using(var stream=new MemoryStream()) {
-                serializer.Serialize(stream,new Preferences {DiscordProfiles=mailProfiles.Where(p=>p!=null).ToList()}); stream.Position=0;
+                mailProfiles[3].Name="BlueDial"; // Previously saved display name.
+                mailProfiles[3].Closed=true;
+                serializer.Serialize(stream,new Preferences {DiscordProfiles=mailProfiles.Where(p=>p!=null).ToList(),TabOrder=new List<int>{0,3,2,1}}); stream.Position=0;
                 var restored=(Preferences)serializer.Deserialize(stream);
                 Assert(restored.MailEnabled && restored.DiscordProfiles.Count(p=>p.Mail)==1,"Mail tab did not round-trip");
-                using(var reopened=new DockForm(restored)) Assert(((List<DiscordProfile>)Field(reopened,"profiles")).Count(p=>p!=null && p.Mail)==1,"Mail tab was duplicated on restart");
+                using(var reopened=new DockForm(restored)) {
+                    var restoredProfiles=(List<DiscordProfile>)Field(reopened,"profiles");
+                    Assert(restoredProfiles.Count(p=>p!=null && p.Mail)==1,"Mail tab was duplicated on restart");
+                    Assert(restoredProfiles.Count(p=>p!=null && p.BlueDial)==1 && restoredProfiles[3].Name=="Phone" && restoredProfiles[3].Closed,"Legacy phone tab was duplicated, reopened or lost its label");
+                    var reopenedTabs=(List<TabButton>)Field(reopened,"tabs");
+                    Assert(reopenedTabs[3].Text=="Phone" && ((List<int>)Field(reopened,"tabOrder")).Take(4).SequenceEqual(new[]{0,3,2,1}),"Renaming the saved phone tab changed its order");
+                }
             }
         }
         using(var rename=new RenameDialog("Personal",1.5f)) {

@@ -47,6 +47,13 @@ static class VaultChecks {
                 using(var copy=new VaultStore(backup)){copy.Open(master);Assert(copy.Entries.Single().Strings.ReadSafe(PwDefs.PasswordField)==secret+"2","Encrypted backup cannot be opened independently");}
                 vault.ChangeMaster(changedMaster);vault.Lock();Reject(()=>vault.Open(master),"Old master password still opens changed vault");vault.Open(changedMaster);
                 vault.Delete(vault.Entries.Single());vault.Lock();vault.Open(changedMaster);Assert(!vault.Entries.Any(),"Deleted login reappeared");
+                vault.SaveEntry(null,name,user,secret,"","");
+                string setAside=vault.Reset();
+                Assert(!vault.IsOpen && !File.Exists(path) && !File.Exists(path+".bak"),"Reset left the old vault in place");
+                Assert(File.Exists(setAside) && File.Exists(setAside+".bak"),"Reset did not set the old vault aside");
+                vault.Create(master);Assert(!vault.Entries.Any(),"Reset vault still shows old logins");
+                vault.Lock();Reject(()=>vault.Open(changedMaster),"Old master password opens the reset vault");vault.Open(master);
+                using(var old=new VaultStore(setAside)){old.Open(changedMaster);Assert(old.Entries.Count()==1,"Set-aside vault was damaged by reset");}
                 File.AppendAllText(path,"changed");Reject(()=>vault.SaveEntry(null,"New","","secret","",""),"External vault change can be overwritten");
             }
             string organizationPath=System.IO.Path.Combine(directory,"organization.kdbx");
@@ -71,6 +78,60 @@ static class VaultChecks {
                 Assert(!VaultStore.IsFavorite(first) && VaultStore.Tags(first).Length==0,"Favorite and tags cannot be removed");
                 Reject(()=>organized.SaveEntry(first,"Invalid synthetic tags","","password123","","",true,new string('x',49)),"Oversized tags were accepted");
                 Assert(!VaultStore.IsFavorite(first),"Invalid tags partially modified the saved entry");
+            }
+            // SSH key pairs: throwaway keys from Windows OpenSSH, compared with its own fingerprints.
+            string lockedPrivate,lockedPublic,plainPrivate,plainPublic,otherPrivate,otherPublic,rsaPrivate,rsaPublic;
+            const string keyPassphrase="Synthetic key passphrase 551!";
+            SshKey.Generate("ed25519","synthetic-locked@example.invalid",keyPassphrase,out lockedPrivate,out lockedPublic);
+            SshKey.Generate("ed25519","synthetic-plain@example.invalid","",out plainPrivate,out plainPublic);
+            SshKey.Generate("ed25519","synthetic-other@example.invalid","",out otherPrivate,out otherPublic);
+            SshKey.Generate("rsa","synthetic-rsa@example.invalid","",out rsaPrivate,out rsaPublic);
+            Assert(!Directory.GetDirectories(System.IO.Path.GetTempPath(),"MessengerDock-keygen-*").Any(),"Key generation left key files in a temporary folder");
+            var lockedInfo=SshKey.ReadPrivate(lockedPrivate);var plainInfo=SshKey.ReadPrivate(plainPrivate);
+            Assert(lockedInfo.Encrypted && !plainInfo.Encrypted,"Passphrase protection was misread");
+            Assert(SshKey.FromBlob(lockedInfo.PublicBlob,"").Blob.SequenceEqual(SshKey.ParsePublic(lockedPublic).Blob),"Public key not recovered from an encrypted private key");
+            Assert(plainInfo.Comment=="synthetic-plain@example.invalid","Key comment not read from an unencrypted private key");
+            Assert(SshKey.ParsePublic(rsaPublic).Label=="RSA 4096" && SshKey.ParsePublic(plainPublic).Label=="ED25519","Key type or size mislabeled");
+            string exported=System.IO.Path.Combine(directory,"id_synthetic");
+            SshKey.WritePair(exported,plainPrivate,plainPublic);
+            var keygen=new System.Diagnostics.ProcessStartInfo(System.IO.Path.Combine(Environment.SystemDirectory,"OpenSSH","ssh-keygen.exe"),"-l -f \""+exported+"\"") {UseShellExecute=false,RedirectStandardOutput=true,CreateNoWindow=true};
+            string listed;using(var process=System.Diagnostics.Process.Start(keygen)){listed=process.StandardOutput.ReadToEnd();process.WaitForExit();}
+            Assert(listed.Contains(SshKey.ParsePublic(plainPublic).Fingerprint+" "),"Fingerprint differs from ssh-keygen: "+listed);
+            var acl=File.GetAccessControl(exported).GetAccessRules(true,true,typeof(System.Security.Principal.SecurityIdentifier));
+            Assert(File.GetAccessControl(exported).AreAccessRulesProtected && acl.Count==1 && ((System.Security.AccessControl.FileSystemAccessRule)acl[0]).IdentityReference.Equals(System.Security.Principal.WindowsIdentity.GetCurrent().User),"Exported private key is readable by other accounts");
+            Assert(File.ReadAllText(exported+".pub").Trim()==plainPublic.Trim() && !File.ReadAllText(exported).Contains("\r"),"Exported pair changed on disk");
+            string sshPath=System.IO.Path.Combine(directory,"ssh.kdbx");
+            using(var keys=new VaultStore(sshPath)) {
+                keys.Create(master);
+                keys.SaveEntry(null,"Synthetic login","","password123","","");
+                var key=keys.SaveSshKey(null,"Synthetic SSH key",lockedPrivate.Replace("\n","\r\n"),"","id_synthetic",keyPassphrase,"git.example.invalid","",true,"Servers");
+                Assert(SshKey.IsSshKey(key) && key.Binaries.Get("id_synthetic").IsProtected && key.Binaries.Get("id_synthetic.pub")!=null,"SSH key pair not stored as protected attachments");
+                Assert(SshKey.ParsePublic(SshKey.ReadBinary(key,"id_synthetic.pub")).Blob.SequenceEqual(lockedInfo.PublicBlob),"Missing .pub was not rebuilt from the private key");
+                string raw=Encoding.UTF8.GetString(File.ReadAllBytes(sshPath));
+                Assert(!raw.Contains("OPENSSH PRIVATE KEY") && !raw.Contains(lockedPublic.Split(' ')[1].Substring(0,40)) && !raw.Contains(keyPassphrase),"SSH key material leaked as plaintext on disk");
+                keys.Lock();keys.Open(master);key=keys.Entries.Single(SshKey.IsSshKey);
+                Assert(SshKey.ReadBinary(key,"id_synthetic")==SshKey.NormalizePrivate(lockedPrivate) && key.Strings.ReadSafe(PwDefs.PasswordField)==keyPassphrase,"SSH key did not survive encrypted save/reopen");
+                Assert(!VaultHealth.Analyze(keys.Entries.Where(e=>!SshKey.IsSshKey(e))).Keys.Any(SshKey.IsSshKey),"Password health reviews SSH keys");
+                keys.SaveSshKey(key,"Synthetic SSH key","\n"+plainPrivate,plainPublic,"id_renamed","","git.example.invalid","");
+                Assert(key.Binaries.Get("id_synthetic")==null && key.Binaries.Get("id_renamed")!=null && key.History.UCount>0,"Replacing a key left the old attachment or lost history");
+                Reject(()=>keys.SaveSshKey(key,"Synthetic SSH key",plainPrivate,otherPublic,"id_renamed","","",""),"A public key from another pair was accepted");
+                Assert(SshKey.ParsePublic(SshKey.ReadBinary(key,"id_renamed.pub")).Blob.SequenceEqual(plainInfo.PublicBlob),"A rejected save changed the stored key");
+                Reject(()=>keys.SaveSshKey(null,"Broken","not a private key","","","","",""),"Text that isn't a private key was accepted");
+                Reject(()=>keys.SaveSshKey(null,"Broken",plainPrivate,"ssh-ed25519 not-base64","","","",""),"A malformed public key was accepted");
+                Reject(()=>keys.SaveSshKey(null,"",plainPrivate,"","","","",""),"An SSH key without a name was accepted");
+                var rsaParsed=SshKey.ParsePublic(rsaPublic);string rsaBase64=Convert.ToBase64String(rsaParsed.Blob);
+                var ssh2=new StringBuilder("---- BEGIN SSH2 PUBLIC KEY ----\r\nComment: \"rsa-key-synthetic \\\r\nwrapped\"\r\nx-other: ignored\r\n");
+                for(int at=0;at<rsaBase64.Length;at+=64)ssh2.Append(rsaBase64.Substring(at,Math.Min(64,rsaBase64.Length-at))).Append("\r\n");
+                ssh2.Append("---- END SSH2 PUBLIC KEY ----\r\n");
+                var fromSsh2=SshKey.ParsePublic(ssh2.ToString());
+                Assert(fromSsh2!=null && fromSsh2.Blob.SequenceEqual(rsaParsed.Blob) && fromSsh2.Type=="ssh-rsa" && fromSsh2.Comment=="rsa-key-synthetic wrapped","SSH2 public key format wasn't read");
+                Assert(fromSsh2.Line=="ssh-rsa "+rsaBase64+" rsa-key-synthetic wrapped","SSH2 public key didn't convert to the OpenSSH line");
+                Assert(SshKey.ParsePublic("---- BEGIN SSH2 PUBLIC KEY ----\nnot base64!\n---- END SSH2 PUBLIC KEY ----")==null,"A damaged SSH2 public key was accepted");
+                var ssh2Entry=keys.SaveSshKey(null,"SSH2 synthetic",rsaPrivate,ssh2.ToString(),"id_ssh2","","","");
+                Assert(SshKey.ReadBinary(ssh2Entry,"id_ssh2.pub").Trim()==fromSsh2.Line,"SSH2 public key wasn't stored in OpenSSH form");
+                Reject(()=>keys.SaveSshKey(null,"SSH2 mismatch",plainPrivate,ssh2.ToString(),"id_bad","","",""),"An SSH2 public key from another pair was accepted");
+                keys.Delete(ssh2Entry);
+                Assert(keys.Entries.Count()==2,"Rejected SSH keys were partially saved");
             }
             // Authenticated KDBX integrity must reject a corrupted encrypted file.
             var corrupt=File.ReadAllBytes(backup);corrupt[corrupt.Length/2]^=0x5a;string corruptPath=System.IO.Path.Combine(directory,"corrupt.kdbx");File.WriteAllBytes(corruptPath,corrupt);
@@ -150,8 +211,64 @@ static class VaultChecks {
                 Assert(unlockCard.Width>300 && unlockCard.Width<=control.Width,"Unlock card collapsed or overflowed");
                 ((TextBox)Field(control,"master")).Text="wrong password";Call(control,"UnlockOrCreate");Assert(!store.IsOpen,"Unlock button accepted wrong password");
                 ((TextBox)Field(control,"master")).Text=master;Call(control,"UnlockOrCreate");Assert(store.IsOpen && store.Entries.Count()==1 && VaultStore.IsFavorite(store.Entries.First()) && VaultStore.Tags(store.Entries.First()).Contains("Gaming"),"Unlock lost login organization metadata");
+                var privateBox=(TextBox)Field(control,"privateKey");var publicBox=(TextBox)Field(control,"publicKey");var passphraseBox=(TextBox)Field(control,"passphrase");
+                Call(control,"SetFilter","ssh");Assert(grid.Rows.Count==0 && ((Label)Field(control,"emptyList")).Text.Contains("No SSH keys"),"SSH view lists logins");
+                Call(control,"NewEntry");Assert((bool)Field(control,"editingSsh") && ((Label)Field(control,"detailTitle")).Text=="New SSH key","+ in the SSH view doesn't start an SSH key");
+                title.Text="Synthetic SSH key";privateBox.Text=plainPrivate;passphraseBox.Text="";
+                Assert(SshKey.ParsePublic(publicBox.Text).Blob.SequenceEqual(plainInfo.PublicBlob),"Pasting a private key didn't fill in its public key");
+                Assert(!(bool)Field(control,"privateShown") && passphraseBox.UseSystemPasswordChar,"Private key or passphrase visible by default");
+                Call(control,"SaveEntry");Assert(store.Entries.Count(SshKey.IsSshKey)==1 && grid.Rows.Count==1,"Save didn't store the SSH key");
+                foreach(int width in new[]{640,1280}) {
+                    control.Size=new Size(width,760);control.PerformLayout();((Panel)Field(control,"editor")).PerformLayout();
+                    foreach(var input in new[]{publicBox,privateBox,passphraseBox})Assert(input.Width>100 && input.Parent.Width>=input.Right,"SSH field escapes its container: "+input.AccessibleName);
+                }
+                control.Size=new Size(900,760);
+                if(!String.IsNullOrEmpty(preview))using(var bitmap=new Bitmap(control.Width,control.Height)){control.DrawToBitmap(bitmap,control.ClientRectangle);bitmap.Save(System.IO.Path.Combine(preview,"vault-ssh.png"));}
+                Call(control,"SetFilter","all");Assert(grid.Rows.Count==1 && !(bool)Field(control,"editingSsh"),"Logins view lists SSH keys");
+                Assert(!((Dictionary<PwEntry,VaultIssue>)Field(control,"health")).Keys.Any(SshKey.IsSshKey),"Password health reviews SSH keys");
+                Call(control,"SetFilter","ssh");Assert(privateBox.Text==SshKey.NormalizePrivate(plainPrivate),"Selecting the SSH key didn't load it");
+                string dropped=System.IO.Path.Combine(directory,"id_dropped");File.WriteAllText(dropped,otherPrivate);File.WriteAllText(dropped+".pub",otherPublic);
+                string junk=System.IO.Path.Combine(directory,"notes.txt");File.WriteAllText(junk,"not a key");
+                var dropData=new DataObject(DataFormats.FileDrop,new[]{dropped+".pub"});
+                Assert(((string[])typeof(VaultControl).GetMethod("DroppedFiles",BindingFlags.Static|BindingFlags.NonPublic).Invoke(null,new object[]{dropData})).Length==1,"Dropped key file wasn't recognized");
+                Call(control,"ShowDrop",new DragEventArgs(dropData,0,0,0,DragDropEffects.Copy,DragDropEffects.None));
+                Assert((bool)Field(control,"dropAllowed") && ((string)Field(control,"dropText")).Contains("id_dropped"),"Unlocked vault doesn't offer to take the dropped key");
+                Call(control,"HideDrop");
+                Call(control,"DropSshFiles",(object)new[]{junk});
+                Assert(Field(control,"editing")!=null && privateBox.Text==SshKey.NormalizePrivate(plainPrivate),"Dropping a non-key file changed the open entry");
+                Call(control,"DropSshFiles",(object)new[]{dropped+".pub"});
+                Assert(store.Entries.Count(SshKey.IsSshKey)==2 && !(bool)Field(control,"dirty"),"Dropping a key didn't save it straight away");
+                Assert(Field(control,"editing")!=null && (bool)Field(control,"editingSsh") && title.Text=="id_dropped","Dropped key isn't the one shown");
+                Assert(privateBox.Text==SshKey.NormalizePrivate(otherPrivate) && SshKey.ParsePublic(publicBox.Text).Line==SshKey.ParsePublic(otherPublic).Line,"Dropping the .pub didn't bring its private key along");
+                Call(control,"DropSshFiles",(object)new[]{dropped});
+                Assert(store.Entries.Count(SshKey.IsSshKey)==2,"Dropping the same key twice saved a duplicate");
+                string dotSsh=System.IO.Path.Combine(directory,"dot-ssh");Directory.CreateDirectory(dotSsh);
+                File.WriteAllText(System.IO.Path.Combine(dotSsh,"id_rsa"),rsaPrivate);File.WriteAllText(System.IO.Path.Combine(dotSsh,"id_rsa.pub"),rsaPublic);
+                File.WriteAllText(System.IO.Path.Combine(dotSsh,"id_dropped"),otherPrivate);File.WriteAllText(System.IO.Path.Combine(dotSsh,"config"),"Host example\n  User git\n");File.WriteAllText(System.IO.Path.Combine(dotSsh,"known_hosts"),"example.invalid ssh-ed25519 AAAA\n");
+                Call(control,"DropSshFiles",(object)new[]{dotSsh});
+                var stored=store.Entries.Where(SshKey.IsSshKey).Select(e=>e.Strings.ReadSafe(PwDefs.TitleField)).OrderBy(t=>t).ToList();
+                Assert(stored.Count==3 && stored.Contains("id_rsa") && title.Text=="id_rsa","Dropping a whole .ssh folder didn't add just the new key: "+String.Join(",",stored));
+                string ppk=System.IO.Path.Combine(directory,"putty.ppk");File.WriteAllText(ppk,"PuTTY-User-Key-File-3: ssh-ed25519\nEncryption: none\nComment: synthetic\n");File.WriteAllText(System.IO.Path.Combine(directory,"putty.pub"),lockedPublic);
+                Call(control,"DropSshFiles",(object)new[]{ppk});
+                Assert(title.Text=="putty.ppk" && SshKey.ParsePublic(publicBox.Text).Blob.SequenceEqual(SshKey.ParsePublic(lockedPublic).Blob),"A PuTTY key didn't pair with its .pub");
+                Call(control,"LockVault");Assert(privateBox.Text=="" && publicBox.Text=="" && passphraseBox.Text=="","Lock left SSH key material in the editor");
+                Call(control,"ShowDrop",new DragEventArgs(dropData,0,0,0,DragDropEffects.Copy,DragDropEffects.None));
+                Assert(!(bool)Field(control,"dropAllowed"),"Locked vault accepts dropped keys");Call(control,"HideDrop");
+                Func<Control,bool> Shown=c=>(bool)typeof(Control).GetMethod("GetState",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance).Invoke(c,new object[]{2});
+                var resetButton=(Control)Field(control,"gateReset");var cancelButton=(Control)Field(control,"gateCancel");var confirmBox=(TextBox)Field(control,"confirmation");var masterBox=(TextBox)Field(control,"master");
+                Assert(Shown(resetButton) && !Shown(cancelButton),"Unlock screen lacks the forgot-password action");
+                ((Button)resetButton).PerformClick();
+                Assert(Shown(confirmBox.Parent) && Shown(cancelButton) && !Shown(resetButton) && ((Label)Field(control,"gateTitle")).Text=="Start a new vault","Reset screen isn't shown inside the vault");
+                ((Button)cancelButton).PerformClick();
+                Assert(File.Exists(uiPath) && Shown(resetButton) && !Shown(confirmBox.Parent),"Cancelling reset changed the vault or the unlock screen");
+                ((Button)resetButton).PerformClick();masterBox.Text=changedMaster;confirmBox.Text=changedMaster+"x";Call(control,"UnlockOrCreate");
+                Assert(!store.IsOpen && store.Entries.Count()==0 && File.Exists(uiPath) && Directory.GetFiles(directory,"ui*.reset-*").Length==0,"Mismatched reset passwords still reset the vault");
+                masterBox.Text=changedMaster;confirmBox.Text=changedMaster;Call(control,"UnlockOrCreate");
+                Assert(store.IsOpen && !store.Entries.Any() && Directory.GetFiles(directory,"*.reset-*").Length>0,"Reset didn't start a new empty vault");
+                Call(control,"LockVault");Assert(Shown(resetButton) && !Shown(confirmBox.Parent),"Locking after reset didn't return to unlock");
+                masterBox.Text=changedMaster;Call(control,"UnlockOrCreate");Assert(store.IsOpen,"New master password doesn't open the reset vault");
             }
-            using(var dock=new DockForm(new Preferences {PasswordsEnabled=true,MailEnabled=false,NotesEnabled=false,DiscordProfiles=new List<DiscordProfile>{new DiscordProfile {Name="Test",Executable="Missing.exe"}}},System.IO.Path.Combine(directory,"dock.kdbx"))) {
+            using(var dock=new DockForm(new Preferences {PasswordsEnabled=true,MailEnabled=false,NotesEnabled=false,BlueDialEnabled=false,DiscordProfiles=new List<DiscordProfile>{new DiscordProfile {Name="Test",Executable="Missing.exe"}}},System.IO.Path.Combine(directory,"dock.kdbx"))) {
                 var header=(Form)Field(dock,"header");
                 try {
                     var tabs=(List<TabButton>)Field(dock,"tabs");var profiles=(List<DiscordProfile>)Field(dock,"profiles");int index=profiles.FindIndex(p=>p!=null && p.PasswordManager);
@@ -171,7 +288,7 @@ static class VaultChecks {
                     Call(dock,"BuildAddMenu");Assert(((ContextMenuStrip)Field(dock,"addMenu")).Items.Cast<ToolStripItem>().Any(i=>i.Text=="Reopen Passwords"),"Vault tab cannot be reopened");
                 } finally {header.Dispose();}
             }
-            Console.WriteLine("PASS: official KDBX engine and Argon2id settings; no plaintext fields on disk; wrong-password and tamper rejection; encrypted save/reopen, editing history, backups, delete and master-password changes; disk-change protection; secure generation; encrypted favorites and tags persistence, normalization and validation; local weak/reused/missing checks; favorites and tag search filters; clearing UI on lock; modern field bounds and fixed save actions at 640/900/1280px; unlock layout; internal password tab identity, close/reopen, menus and native-client isolation.");
+            Console.WriteLine("PASS: official KDBX engine and Argon2id settings; no plaintext fields on disk; wrong-password and tamper rejection; encrypted save/reopen, editing history, backups, delete and master-password changes; disk-change protection; secure generation; encrypted favorites and tags persistence, normalization and validation; local weak/reused/missing checks; favorites and tag search filters; clearing UI on lock; modern field bounds and fixed save actions at 640/900/1280px; unlock layout; internal password tab identity, close/reopen, menus and native-client isolation; SSH key pairs stored as protected attachments with matching fingerprints, rebuilt public keys, pair-mismatch rejection, owner-only exported private keys, a separate SSH view kept out of password health, and cleared on lock.");
         } finally {
             // Every artifact is synthetic, under this exact test-owned directory.
             string resolved=System.IO.Path.GetFullPath(directory),tempRoot=System.IO.Path.GetFullPath(System.IO.Path.GetTempPath()).TrimEnd(System.IO.Path.DirectorySeparatorChar)+System.IO.Path.DirectorySeparatorChar;

@@ -1,9 +1,16 @@
-﻿MESSENGER DOCK
+MESSENGER DOCK
 
 Run MessengerDock.exe, or Start Messenger Dock.cmd in the Pepsi folder.
 The app brings your installed Discord and Telegram desktop clients into a
 single window with Discord/Telegram tabs and one taskbar button. Your existing sessions,
 messages, calls and app settings stay in the original clients.
+
+The Phone tab connects to the registered Phone app for iPhone calls,
+texts and contacts. While docked it has no separate taskbar or Alt+Tab entry.
+Switch tabs or close the Phone tab to keep using the dock during a call.
+Use + > Reopen Phone to bring back a closed phone tab. Exiting the dock
+restores the standalone phone window. MessengerDock.exe --select phone
+opens the phone tab directly.
 
 The Passwords tab is a built-in local password manager. Create your master
 password there (at least 12 characters); do not enter it in chat. Add logins with
@@ -13,7 +20,7 @@ the official KeePass engine, KDBX format and Argon2id (64 MiB, 3 iterations).
 Passwords are hidden until you choose Show. Copied values clear after 30 seconds
 if the clipboard is unchanged, and opt out of Windows clipboard history/sync.
 The vault locks when you leave its tab, minimize the dock, lock Windows or leave
-it idle for 5 minutes. Save edits before leaving; locking clears unsaved fields.
+it idle for 1 hour. Save edits before leaving; locking clears unsaved fields.
 No vault is created until you set a master password. Your existing Notepad list
 is not read or imported. Move entries using Add login; no browser autofill or
 cloud synchronization is provided.
@@ -104,6 +111,36 @@ not an online breach check or a guarantee of safety. Changing a password in the
 vault does not change the password on the website; update the website too.
 Nothing is sent to an online service for these checks. Browser autofill, passkeys,
 sync, secure sharing, and online breach monitoring are not currently implemented.
+
+Passwords: SSH keys
+-------------------
+SSH keys in the sidebar keeps OpenSSH key pairs, one pair per entry. Use + there,
+then Import key files and pick your private key (id_ed25519); its .pub next to it
+is picked up automatically. Or just drag key files, or your whole .ssh folder, onto the
+Passwords tab: each pair is saved right away and duplicates are skipped. You can also paste a private key, or Generate new key
+with Windows OpenSSH (Ed25519, or RSA 4096 for older servers). The editor shows the
+key type, SHA256 fingerprint and comment, rebuilds a missing public key from the
+private key, and refuses a public key from a different pair. The key passphrase
+is stored as the entry password. Save to .ssh folder writes the pair back out,
+with a private-key file only your Windows account can read, as OpenSSH requires.
+Keys are protected attachments inside the encrypted KDBX file, named like the
+files on disk, so KeePassXC can read them too. Importing doesn't remove the files
+in your .ssh folder; delete them yourself if the vault should be the only copy.
+
+SEREIN (LIGHT DISCORD CLIENT)
+Every Discord account tab runs Serein, a native Discord client, instead of
+the regular desktop app. It uses far less memory. Serein is unofficial and
+not approved by Discord.
+Serein allows one running copy, so the dock gives each account its own copy
+of the program under its own name, plus its own data folder, in
+%LOCALAPPDATA%/MessengerDock/SereinAccounts. The first account uses the
+original in Serein and SereinData. Each tab signs in once.
++ > New Discord account adds another Serein account. New accounts start from
+SereinTemplate: the dock's colours, no second title strip, and no tray icon,
+so closing a tab quits that account.
+To update Serein, replace serein.exe in the Serein folder while the dock is
+closed. The dock remakes each account's copy on its next start.
+serein-theme.py rebuilds the look and the template; see the top of that file.
 
 ISOLATED DISCORD ACCOUNTS
 Choose + > New Discord account to create another full regular desktop
