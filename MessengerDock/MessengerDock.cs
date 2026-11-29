@@ -897,6 +897,9 @@ namespace MessengerDock {
         // that same name. Each account therefore gets its own copy of the
         // program with its own name, and its own data folder.
         public const string SereinName="cz.viceverse.serein";
+        // Serein draws its own 36 DIP title strip (window buttons, back and forward). The dock crops it,
+        // as it crops official Discord's; Serein's native-title-bar setting fights the dock over the frame.
+        public const int SereinTitleDip=36;
         public static string SereinFolder { get { return Path.Combine(Storage.Folder,"Serein"); } }
         public static string SereinDataFolder { get { return Path.Combine(Storage.Folder,"SereinData"); } }
         public static string SereinTemplateFolder { get { return Path.Combine(Storage.Folder,"SereinTemplate"); } }
@@ -1161,7 +1164,7 @@ namespace MessengerDock {
             var saved=new SavedClient {Name=names[index],Handle=h.ToInt64(),ProcessId=pid,Executable=Native.Exe(h),Style=Native.GetStyle(h,-16).ToInt64(),ExStyle=Native.GetStyle(h,-20).ToInt64(),Owner=Native.GetStyle(h,-8).ToInt64(),Placement=p,Region=CaptureRegion(h),WasHidden=!Native.IsWindowVisible(h),WasCloaked=(cloaked&1)!=0};
             // Mailspring uses a standard caption, removed with the frame styles.
             if(IsBlueDialClient(index)) saved.WasHidden=false; // A cold dock launch starts hidden; restore standalone on exit.
-            saved.NativeTitleDip=index==1?24:IsMailClient(index)||IsBlueDialClient(index)||profiles[index].Serein?0:profiles[index].TitleBarHeightDip>0?profiles[index].TitleBarHeightDip:48;
+            saved.NativeTitleDip=index==1?24:IsMailClient(index)||IsBlueDialClient(index)?0:profiles[index].Serein?SereinTitleDip:profiles[index].TitleBarHeightDip>0?profiles[index].TitleBarHeightDip:48;
             saved.CaptureFrame();
             clients[index]=saved; PersistClients();
             try {
@@ -1493,6 +1496,19 @@ namespace MessengerDock {
                     saved.DockTop=Math.Max(0,Math.Min(limit,clientOrigin.Y-outer.Top));
                     saved.DockRight=Math.Max(0,Math.Min(limit,outer.Right-clientOrigin.X-client.Right));
                     saved.DockBottom=Math.Max(0,Math.Min(limit,outer.Bottom-clientOrigin.Y-client.Bottom));
+                }
+            }
+            // Serein can put a Windows caption and frame back after the dock
+            // removes them (its native-title-bar setting does), so measure the
+            // frame it has now on every fit and keep any caption above the clip.
+            if(discord && profiles[index].Serein) {
+                var clientOrigin=new Native.Point();
+                if(Native.GetWindowRect(h,out outer) && Native.GetClientRect(h,out client) && Native.ClientToScreen(h,ref clientOrigin) && client.Right>0 && client.Bottom>0) {
+                    int side=S(20), top=S(72);
+                    saved.DockLeft=Math.Max(0,Math.Min(side,clientOrigin.X-outer.Left));
+                    saved.DockTop=Math.Max(0,Math.Min(top,clientOrigin.Y-outer.Top));
+                    saved.DockRight=Math.Max(0,Math.Min(side,outer.Right-clientOrigin.X-client.Right));
+                    saved.DockBottom=Math.Max(0,Math.Min(side,outer.Bottom-clientOrigin.Y-client.Bottom));
                 }
             }
             // Compensate only for measured native frame insets. Extra overscan

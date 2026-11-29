@@ -3,8 +3,8 @@
     python serein-theme.py             first account (SereinData); run with Serein closed
     python serein-theme.py --template  only rebuild the template; safe while Serein runs
 
-Writes the "Messenger Dock" theme, makes it the active theme, and turns off
-Serein's own title strip so only the dock's tab bar shows. The template in
+Writes the "Messenger Dock" theme, makes it the active theme, and keeps
+Serein's own title strip, which the dock crops so only its tab bar shows. The template in
 SereinTemplate is what the dock copies into each new account's data folder: the
 same look and settings, with no account, messages or drafts in it.
 Also writes dock.serein-extension beside this file, for Settings > Themes > Import.
@@ -61,7 +61,9 @@ def dock_settings(store):
     if row is None:
         sys.exit("Open Serein once and close it, then run this again.")
     settings = json.loads(row[0])
-    settings["hide_title_bar"] = True      # use the native title bar, which the dock removes
+    # Keep Serein's own 36 px strip: the dock crops it. Its native title bar
+    # option makes Serein put the Windows caption back over the dock's tabs.
+    settings["hide_title_bar"] = False
     settings["primary_color"] = None       # let the theme's accent show
     store.execute("UPDATE app_preferences SET value=? WHERE singleton=1", (json.dumps(settings),))
     # No tray icon: closing a tab then quits that account instead of leaving it hidden.
@@ -110,7 +112,7 @@ def main():
         store = sqlite3.connect(database)
         dock_settings(store)
         store.close()
-        print("Dock theme installed and Serein's title strip turned off.")
+        print("Dock theme installed.")
     build_template(database)
     print("Template for new accounts written to " + TEMPLATE)
 
