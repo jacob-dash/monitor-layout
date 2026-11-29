@@ -1,6 +1,6 @@
 # Monitor layout tools
 
-Personal Windows desktop setup: saved portrait-monitor panels, a scrolling market ticker, window-filling browser video, a NewsMap color theme for T3 Code, and Messenger Dock source.
+Personal Windows desktop setup: saved portrait-monitor panels, a scrolling market ticker, window-filling browser video, a NewsMap color theme for T3 Code, and Messenger Dock: one window for Discord (on Serein, a custom Discord client written in Rust), BlueDial, Mailspring and a home-built password manager.
 
 ## Shared library, registry and tests
 
@@ -128,7 +128,16 @@ t3 theme set ./newsmap-theme.json --id newsmap
 
 ## Messenger Dock
 
-See `MessengerDock/README.txt` for features and build instructions. Source, build/check scripts, and third-party notices are included. Generated executables and third-party binaries are excluded; obtain any required dependencies separately.
+Messenger Dock (`MessengerDock/`, C# WinForms) gathers the desktop apps I talk and work through into one window, with one taskbar button and a tab per app. Each app keeps running as its own program, signed in as before. The dock places its window inside the tab and crops its title bar, so only the dock's tab bar shows. It was made to hold:
+
+- **Discord, on Serein.** Every Discord account tab runs [Serein](https://github.com/ViceVerse-cz/Serein), a custom Discord client written in Rust, in place of the official Electron app. It uses far less memory and starts quickly. Serein runs one copy at a time, so the dock gives each account its own renamed copy and data folder, and several accounts stay open side by side. `MessengerDock/serein-theme.py` gives Serein the dock's colours and builds the template new accounts start from. Serein is unofficial and not approved by Discord.
+- **BlueDial**, my own Bluetooth connector for my phone: calls, texts and contacts from the PC. It docks in the Phone tab and has no taskbar or Alt+Tab entry of its own while docked.
+- **Mailspring**, the desktop mail client, in the Mail tab, with a matching dark theme (`MessengerDock/mailspring-theme`, installed by `install-mail.ps1`).
+- **Passwords**, a password manager built into the dock. Its vault is a standard encrypted KeePass file (KDBX with Argon2id, through the bundled KeePass engine), so KeePass and KeePassXC can open it too. It stores SSH keys, keeps encrypted backups and password history, clears copied values from the clipboard, and locks when you leave the tab, lock Windows or step away for an hour.
+
+Telegram and a Notes tab (NewsMap's notes) dock the same way.
+
+See `MessengerDock/README.txt` for every feature and the build instructions. Source, build/check scripts, and third-party notices are included. Generated executables and third-party binaries are excluded; obtain any required dependencies separately.
 
 Screenshots, logs, credentials, vault files, unrelated addon copies, and local backups are excluded from this repository.
 
@@ -158,7 +167,7 @@ cover state; MonitorPrivacy.log records failures. This is a desktop privacy
 cover, not a Windows lock or a screen-sharing protection feature.
 
 Messenger Dock chrome uses NewsMap's warm charcoal surfaces, cream text and
-terracotta accent. Embedded Discord and Telegram retain their own app themes.
+terracotta accent. Serein and Mailspring are themed to match; Telegram keeps its own theme.
 
 
 ## Screen Translate
