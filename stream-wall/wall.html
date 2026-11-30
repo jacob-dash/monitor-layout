@@ -13,6 +13,8 @@
      are cropped instead of leaving black bars. */
   .tile iframe { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); border: 0;
                  width: max(100cqw, 177.78cqh); height: max(100cqh, 56.25cqw); }
+  /* A web page (a dashboard) is laid out at a desktop width and scaled down to the tile, so all of it shows. */
+  .tile iframe.page { left: 0; top: 0; transform-origin: 0 0; }
   .tile img, .tile video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
   .tile .empty { position: absolute; inset: 0; display: grid; place-items: center; background: #1b1a18;
                  color: #33312d; font: 600 64px "Segoe UI", sans-serif; }
@@ -146,7 +148,23 @@ function embedded(slot, tile, key) {
     }, delay));
   };
   tile.engine = 'original';
+  if (slot.kind === 'page') fit(frame, tile);
   return frame;
+}
+// Pages narrower than this switch to their phone layout, so a small tile shows the page at this width, shrunk.
+const PAGE_WIDTH = 960;
+function fit(frame, tile) {
+  frame.className = 'page';
+  const size = () => {
+    const width = tile.el.clientWidth, height = tile.el.clientHeight;
+    if (!width || !height) return;
+    const scale = Math.min(1, width / PAGE_WIDTH);
+    Object.assign(frame.style, {width: `${width / scale}px`, height: `${height / scale}px`, transform: `scale(${scale})`});
+  };
+  const watcher = new ResizeObserver(size);
+  watcher.observe(tile.el);
+  size();
+  tile.dispose = () => watcher.disconnect();
 }
 function live(slot, tile, key, height) {
   const player = new StreamPlayer(slot, {muted: !tile.audio, height,
@@ -188,7 +206,7 @@ function render(state) {
       : slot && shown ? JSON.stringify([slot.kind, slot.id, slot.nonce,
         youtube ? [state.playback, state.quality] : audio]) : '';
     const place = tile.el.querySelector('.place');
-    if (place && slot) place.textContent = slot.place || '';   // arrives a moment after the stream does
+    if (place && slot) place.textContent = slot.kind === 'page' ? '' : slot.place || '';   // arrives a moment after the stream does
     tile.el.classList.toggle('audio', Boolean(slot) && audio);
     // Sound is set when a stream starts and whenever the control page sends a sound command (a slot's Sound
     // button, Mute all). Between those the player is left alone, so a volume or mute set by hand on a tile
@@ -217,7 +235,7 @@ function render(state) {
     badge.textContent = `${i + 1} · ${slot.title}`;
     const where = document.createElement('div');
     where.className = 'place';
-    where.textContent = slot.place || '';
+    where.textContent = slot.kind === 'page' ? '' : slot.place || '';  // a dashboard is not somewhere
     tile.el.append(frame, badge, where);
   });
 }

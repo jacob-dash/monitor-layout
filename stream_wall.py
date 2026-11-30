@@ -55,6 +55,14 @@ panel_open = 0.0  # last time the wall page reported its picker panel open (it c
 REPEAT_SCORE, REPEAT_HOURS = 0.45, 2
 STILL_CHANGE, STILL_MINUTES = 0.5, 30  # average brightness change per second below which a tile counts as frozen
 WATCH_SAMPLES, WATCH_MAX_LAG, WATCH_EVERY, WATCH_SETTLE = 120, 45, 300, 30
+# Local pages offered under "Dashboards" on the control page. They go on a slot like any pasted page: shown whole
+# (scaled to the tile, not cropped), without a place label, and never taken off by the automatic finder.
+NOVA = f"http://127.0.0.1:{registry.PORTS['nova']}"
+DASHBOARDS = [
+    dict(title='App Monitor', url=NOVA+'/dashboard', by='Nova', about='Service health and response times'),
+    dict(title='Morning Brief', url=NOVA+'/brief', by='Nova', about='Markets and news brief'),
+    dict(title='Research', url=NOVA+'/research', by='Nova', about='Open investigations'),
+]
 
 def fetch(url):
     """A page's text, asked for in English and with YouTube's consent screen already answered."""
@@ -93,7 +101,7 @@ def resolve(url, title=''):
     if host in ('twitch.tv', 'kick.com') and parts and re.fullmatch(r'\w+', parts[0]):
         kind = host.split('.')[0]
         return dict(kind=kind, id=parts[0].lower(), title=title or f'{parts[0]} ({kind.title()})', url=f'https://{host}/{parts[0]}')
-    if not parsed.netloc or '.' not in parsed.netloc:
+    if not parsed.netloc or ('.' not in parsed.netloc and parsed.hostname != 'localhost'):
         raise ValueError('That does not look like a link.')
     return dict(kind='page', id=url, title=title or parsed.netloc, url=url)
 
@@ -539,7 +547,7 @@ def dismiss(slot):
 def public_state():
     # What the pages see: the saved state plus whether an AI picker is choosing replacements.
     # page: changes when wall.html is edited, which tells the open wall to load the new one.
-    return dict(state, ai=time.time()-picker_seen < PICKER_ALIVE, choosing=bool(pending), covered=covered,
+    return dict(state, dashboards=DASHBOARDS, ai=time.time()-picker_seen < PICKER_ALIVE, choosing=bool(pending), covered=covered,
                 page=max((PAGES / name).stat().st_mtime_ns for name in ('wall.html', 'live-player.js')),
                 repeats=sum(1 for until, _ in list(repeats.values()) if until > time.time()))
 
