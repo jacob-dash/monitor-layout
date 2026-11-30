@@ -28,7 +28,7 @@ STATE = BASE / 'market-wall-state.json'
 STOP = BASE / 'market-wall.stop'
 LOG = BASE / 'market-wall-error.log'
 SITE_LOG = BASE / 'market-wall-site-error.log'
-SITE_DATA = Path(os.environ.get('LOCALAPPDATA') or BASE) / 'PepsiWallSite'  # the site window's own browser profile (its sign-in)
+SITE_DATA = wallwindow.DATA  # the browser profile the walls share, with the site window's sign-in
 # The Exodus wallet's starter. The wall's wallet button starts it if need be and lays its window over the chart
 # tiles (follow_app, deskkit.appwindow): only the window is moved; nothing in the wallet is read, and its
 # data folder is never opened.
@@ -436,7 +436,7 @@ def _follow_app(view):
     An app marked taskbar=False has no button on the taskbar while the wall runs, shown or minimised: its
     button on the wall is how it is reached. The taskbar button is put back when the wall ends."""
     program, place, hidden = APPS[view]['program'], under_strip if APPS[view]['wide'] else tiles_box, not APPS[view]['taskbar']
-    held = was = known = None
+    held = was = known = least = None   # least: the smallest height the held window will take, once seen
     missing, front, turn = 0, False, 0
     while not ending.wait(0.25):
         with lock:
@@ -475,15 +475,25 @@ def _follow_app(view):
             continue
         missing = 0
         if held != window:
-            held, was, front = window, appwindow.placement(window), False
+            held, was, front, least = window, appwindow.placement(window), False, None
         where = appwindow.outline(appwindow.titled(registry.TITLES['market_wall']))
         if not (where and area):
             continue  # the wall's window is not up yet, or its page has not said where the tiles are
+        box = place(where, dict(area))
+        # A window that will not be made as short as the box (Exodus has a smallest size of its own) is not cut
+        # at the wall's foot: some apps paint past a cut, over whatever is below the wall (Messenger Dock). It
+        # is moved up instead, over the wall's own strip, so it ends where the wall ends.
+        bottom = where[1]+where[3]
+        if least and least > box[3]:
+            box = (box[0], max(where[1], bottom-least), box[2], least)
         if win.cover_on('Market Wall'):
             appwindow.step_aside(window)
-        elif appwindow.lay_over(window, place(where, dict(area))) and not front:
+        elif appwindow.lay_over(window, box) and not front:
             # The keyboard goes to it once, when it comes up, unless the app is one that should not take it.
             front = not APPS[view]['keys'] or appwindow.bring_forward(window) or True
+        now = appwindow.outline(window)
+        if now and now[1] > -30000 and now[1]+now[3] > bottom and now[3] > box[3]:
+            least = now[3]  # it would not shrink: placed by its own height from the next look on
     if held:
         appwindow.let_go(held, was)
     if hidden and known:
@@ -527,7 +537,8 @@ def run_site():
     if not address:
         return
     # A calling tool needs the microphone: allow it without a prompt at every start, and sound without a click.
-    os.environ['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = f'{wallwindow.MICROPHONE} {wallwindow.AUTOPLAY}'
+    # The browser itself is the one the walls share (wallwindow.shared_browser), with the site's own sign-in.
+    browser = wallwindow.shared_browser()
     import webview
     webview.settings['OPEN_EXTERNAL_LINKS_IN_BROWSER'] = False  # sign-in pages and links stay in this window
     # Not titled "Market Wall": the layout lock and the black-out keys find the wall by that title.
@@ -623,8 +634,7 @@ def run_site():
             site.destroy()
         except Exception:
             pass
-    SITE_DATA.mkdir(parents=True, exist_ok=True)
-    webview.start(follow, private_mode=False, storage_path=str(SITE_DATA))
+    webview.start(follow, **browser)
     app.release(mutex)
 
 def show_wall():
@@ -632,7 +642,8 @@ def show_wall():
     so its tiles can sit flush against the panels around it. Runs until the window closes."""
     # Nova's page, shown inside the wall, listens and speaks: let it use the microphone without a prompt at
     # every start, and play sound without waiting for a click.
-    os.environ['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = f'{wallwindow.MICROPHONE} {wallwindow.AUTOPLAY}'
+    # The browser is shared with the stream wall and the site window (wallwindow.shared_browser).
+    browser = wallwindow.shared_browser()
     import webview
     window = webview.create_window(registry.TITLES['market_wall'], f'http://localhost:{PORT}/wall', frameless=True, easy_drag=False,
                                    x=3840, y=0, width=1280, height=720, background_color='#1b1a18')
@@ -643,7 +654,7 @@ def show_wall():
             ensure_site()
         window.destroy()
     # The layout lock (screen_layout.py watch) moves this window into its saved tile.
-    webview.start(until_stopped)
+    webview.start(until_stopped, **browser)
 
 def act(request):
     """Apply one change from the control page."""
