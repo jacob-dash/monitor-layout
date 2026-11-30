@@ -5,11 +5,30 @@ itself. They are safe to call from the helper's own thread, and do nothing while
 """
 import ctypes as c
 import ctypes.wintypes
+import os
+from pathlib import Path
 
 # Start-up arguments for the browser inside, set in WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS before pywebview is
 # imported. Sound and video start without a click; the microphone is given without a prompt at every start.
 AUTOPLAY = '--autoplay-policy=no-user-gesture-required'
 MICROPHONE = '--use-fake-ui-for-media-stream'
+
+# Every wall window (the market wall, the stream wall and the site window) shares one browser: one browser
+# process, one GPU process, one network, audio and storage service, instead of a full set for each program
+# (about 150-300 MB each). WebView2 only lets a second program join a running browser when the profile
+# folder, the start-up arguments and the DPI awareness are all the same; with any of them different the
+# second window fails to start (0x8007139F), so they all come from here. The folder is the site window's
+# profile, so its sign-in is kept.
+DATA = Path(os.environ.get('LOCALAPPDATA') or Path(__file__).resolve().parent.parent) / 'PepsiWallSite'
+ARGUMENTS = f'{MICROPHONE} {AUTOPLAY}'
+
+
+def shared_browser():
+    """Call before pywebview is imported; pass what it returns to webview.start(..., **shared_browser())."""
+    c.windll.user32.SetProcessDpiAwarenessContext(c.c_void_p(-4))  # per-monitor v2; harmless when already set
+    os.environ['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = ARGUMENTS
+    DATA.mkdir(parents=True, exist_ok=True)
+    return dict(private_mode=False, storage_path=str(DATA))
 
 _user = c.windll.user32
 _user.FindWindowExW.restype = c.c_void_p
