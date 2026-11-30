@@ -70,6 +70,11 @@ body { display: grid; grid-template-columns: minmax(0, 1fr) clamp(170px, 15.5vw,
 #wallet:hover, #obs:hover, #site:hover, #swap:hover { background: var(--accent-faint); color: var(--accent); }
 #wallet:active, #obs:active, #site:active, #swap:active { background: var(--accent-press); }
 /* Why a click on the heart did nothing (she is not running), for a few seconds. */
+/* The thin strip while Exodus is up (wall.js): no futures band, and an 18px band of sectors and buttons. */
+body.compact .futures { display: none; }
+body.compact #wallet, body.compact #obs, body.compact #site, body.compact #swap { grid-row: 1; }  /* beside the sectors: one band */
+body.compact .bcell, body.compact .sec, body.compact #wallet, body.compact #obs, body.compact #site, body.compact #swap { height: 18px; }
+body.compact .bcell .l, body.compact .bcell .v, body.compact .sec { font-size: 10px; }
 #swap-note { position: fixed; top: 72px; right: 6px; z-index: 2; padding: 6px 10px; border-radius: 6px; background: var(--raised);
              border: 1px solid var(--edge); font-size: 12px; }
 /* Nova's page, over the whole wall while the view is "nova". */

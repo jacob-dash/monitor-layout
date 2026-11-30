@@ -194,6 +194,10 @@ function put(next) {
     app.button.title = (name === 'obs' && live ? `OBS is ${live}. ` : '') + (next === name ? 'Back to the charts' : `Show ${app.label} over the charts (starts it if it is not running)`);
   }
   nova.hidden = next !== 'nova';
+  // Exodus will not be made shorter than 700 of its own pixels (1050 on this monitor), and the wall is 1080
+  // tall: while it is up the strip shrinks to one thin band (sectors and buttons), so Exodus fits between it
+  // and whatever is below the wall instead of hanging over it. The tiles move up; the server is told (reportTiles).
+  document.body.classList.toggle('compact', next === 'exodus');
   tellNova();
   if (PREVIEW) return;
   seen = Infinity;   // until the server has the change, an older state must not undo it
