@@ -134,7 +134,7 @@
   const skeletons = () => $('results').replaceChildren(...Array.from({ length: 6 }, () => el('div', 'skeleton')));
   async function found() {
     // The picker opens already filled with what the automatic search turned up.
-    if (searching || mode === 'cameras') return;
+    if (searching || mode !== 'streams') return;
     try {
       const { results } = await api('/api/found');
       const key = results.map((item) => item.id + item.viewers).join();
@@ -149,6 +149,7 @@
     const text = $('query').value.trim();
     if (mode === 'cameras') { if (text) { camQuery = text; cameras(); } return; }
     if (!text) return;
+    if (mode === 'dashboards') { await place(/^\w+:\/\//.test(text) ? text : 'http://' + text); $('query').value = ''; return; }
     if (/^https?:\/\//i.test(text) || /^[\w-]+(\.[\w-]+)+\//.test(text)) { await place(text); $('query').value = ''; return; }
     searching = true; $('heading').textContent = `Searching for “${text}”`; $('back').hidden = false; skeletons();
     try {
@@ -207,15 +208,36 @@
     markOnWall();
   }
   const place_ = (item) => place(item.url, `${item.channel} — ${item.title}`, item.channel);
+  // ---- dashboards: local pages (Nova's App Monitor and the like) shown whole on a slot, with no place label ----
+  function dashboards() {
+    $('heading').textContent = 'Dashboards'; $('back').hidden = true;
+    const items = state?.dashboards || [];
+    if (!items.length) { $('results').replaceChildren(el('div', 'empty-note', 'No dashboards are listed. Paste a page address above.')); return; }
+    $('results').replaceChildren(...items.map((item) => {
+      const card = el('button', 'result'), picture = el('div', 'shot page');
+      card.type = 'button'; card.dataset.id = item.url;
+      card.title = 'Put on the wall. Click a slot above first to choose which one; otherwise it takes the first free slot.';
+      picture.append(el('span', 'page-name', item.title));
+      card.append(picture, el('div', 'title', item.about || item.url), el('div', 'meta', `${item.by ? item.by + ' · ' : ''}${item.url.replace(/^https?:\/\//, '')}`));
+      card.onclick = () => place(item.url, item.title, '');
+      return card;
+    }));
+    markOnWall();
+  }
   function setMode(next) {
     mode = next; searching = false; foundKey = ''; $('query').value = '';
     $('modeStreams').classList.toggle('on', mode === 'streams'); $('modeCameras').classList.toggle('on', mode === 'cameras');
+    $('modeDashboards').classList.toggle('on', mode === 'dashboards');
     $('cities').hidden = mode !== 'cameras';
-    $('query').placeholder = mode === 'cameras' ? 'Any city in the world' : 'Search live streams, or paste a YouTube, Twitch or Kick link';
-    if (mode === 'cameras') { let last = ''; try { last = localStorage.getItem('wall.city') || ''; } catch { /* none */ } camQuery = last || 'Tbilisi'; $('query').value = camQuery; cameras(); } else { $('results').replaceChildren(); found(); }
+    $('query').placeholder = mode === 'cameras' ? 'Any city in the world'
+      : mode === 'dashboards' ? 'Or paste any page address, like 127.0.0.1:8777/dashboard'
+      : 'Search live streams, or paste a YouTube, Twitch or Kick link';
+    if (mode === 'dashboards') dashboards();
+    else if (mode === 'cameras') { let last = ''; try { last = localStorage.getItem('wall.city') || ''; } catch { /* none */ } camQuery = last || 'Tbilisi'; $('query').value = camQuery; cameras(); } else { $('results').replaceChildren(); found(); }
   }
   $('modeStreams').onclick = () => setMode('streams');
   $('modeCameras').onclick = () => setMode('cameras');
+  $('modeDashboards').onclick = () => setMode('dashboards');
   $('mode').hidden = false;
 
   $('back').onclick =() => { searching = false; foundKey = ''; $('query').value = ''; found(); };

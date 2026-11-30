@@ -41,6 +41,13 @@ class Links(unittest.TestCase):
         found = wall.resolve('example.com/live/cam')
         self.assertEqual((found['kind'], found['url'], found['title']), ('page', 'https://example.com/live/cam', 'example.com'))
 
+    def test_local_dashboards_are_pages_without_a_place(self):
+        for item in wall.DASHBOARDS:
+            found = wall.resolve(item['url'], item['title'])
+            self.assertEqual((found['kind'], found['url'], found['title']), ('page', item['url'], item['title']))
+            self.assertNotIn('place', found)
+        self.assertEqual(wall.resolve('http://localhost:8777/dashboard')['kind'], 'page')
+
     def test_words_are_not_a_link(self):
         with self.assertRaises(ValueError):
             wall.resolve('just some words')
