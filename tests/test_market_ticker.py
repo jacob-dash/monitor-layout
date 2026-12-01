@@ -64,3 +64,8 @@ class GpuLine(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class Remaining(unittest.TestCase):
+    def test_shows_what_is_left(self):
+        self.assertEqual([t.remaining(u) for u in (15, 22.4, 0, 100, 130)], [85, 78, 100, 0, 0])
