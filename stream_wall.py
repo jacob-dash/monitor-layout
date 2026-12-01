@@ -6,6 +6,8 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
+import sys
 import threading
 import time
 import urllib.parse
@@ -60,7 +62,6 @@ WATCH_SAMPLES, WATCH_MAX_LAG, WATCH_EVERY, WATCH_SETTLE = 120, 45, 300, 30
 NOVA = f"http://127.0.0.1:{registry.PORTS['nova']}"
 DASHBOARDS = [
     dict(title='App Monitor', url=NOVA+'/dashboard', by='Nova', about='Service health and response times'),
-    dict(title='Morning Brief', url=NOVA+'/brief', by='Nova', about='Markets and news brief'),
     dict(title='Research', url=NOVA+'/research', by='Nova', about='Open investigations'),
 ]
 
@@ -397,12 +398,12 @@ def watch_repeats():
     and the others are taken off for a couple of hours so the finder picks something different.
     """
     try:
-        import numpy as np
+        from array import array
         from PIL import Image
         import screen_layout as layout
         from ctypes import wintypes as w
     except ImportError:
-        return  # Needs numpy and Pillow; without them the wall simply does not check.
+        return  # Needs Pillow; without it the wall simply does not check.
     u, g = layout.u, layout.g
     for fn, args, result in ((u.GetWindowDC, [w.HWND], w.HDC), (u.ReleaseDC, [w.HWND, w.HDC], c.c_int),
                              (u.PrintWindow, [w.HWND, w.HDC, w.UINT], w.BOOL), (g.CreateCompatibleDC, [w.HDC], w.HDC),
@@ -467,7 +468,7 @@ def watch_repeats():
             continue
         rects, started = tiles(layout_name), time.time()
         order = [i for i in rects if i in before]
-        patterns = np.zeros((WATCH_SAMPLES, len(order), 13, 23), np.float32)
+        patterns = array('f')  # sample by sample, tile by tile: 13 rows of 23 brightness values each
         usable = True
         for n in range(WATCH_SAMPLES):
             if covered or time.time()-panel_open < 10 or showing() != (layout_name, before):
@@ -480,8 +481,11 @@ def watch_repeats():
             for k, i in enumerate(order):
                 left, top, right, bottom = rects[i]
                 tile = image.crop((int(left*image.width), int(top*image.height), int(right*image.width), int(bottom*image.height)))
-                small = np.asarray(tile.resize((64, 36), Image.BILINEAR), np.float32)[5:31, 9:55]  # centre: no logos or tickers
-                patterns[n, k] = small.reshape(13, 2, 23, 2).mean(axis=(1, 3))
+                small = tile.resize((64, 36), Image.BILINEAR).tobytes()
+                for upper in range(5*64+9, 31*64+9, 128):  # rows 5-30, columns 9-54, the centre: no logos or tickers
+                    lower = upper+64
+                    patterns.extend((small[at]+small[at+1]+small[at+64]+small[at+65])/4
+                                    for at in range(upper, lower-18, 2))  # each value: the mean of 2 x 2 pixels
             image.close()  # Release the full-resolution capture before the sampling sleep.
             time.sleep(max(0, started+n+1-time.time()))
         last_round = time.time()
@@ -490,28 +494,29 @@ def watch_repeats():
             continue
         # A tile whose picture never changes in two minutes is not showing a stream: an "offline" or
         # "ended" card, or a player that stopped.
-        frozen = {i for k, i in enumerate(order) if float(np.abs(np.diff(patterns[:, k], axis=0)).mean()) < STILL_CHANGE}
-        patterns -= patterns.mean(axis=(2, 3), keepdims=True)
-        patterns /= np.sqrt((patterns**2).sum(axis=(2, 3), keepdims=True))+1e-6
+        # The comparing needs numpy, which is several times the size of everything else here. It is done by a
+        # program that lives for that second only (deskkit/repeatscan.py), so the wall never holds numpy itself.
+        try:
+            ask = dict(samples=WATCH_SAMPLES, tiles=len(order), max_lag=WATCH_MAX_LAG, still_change=STILL_CHANGE,
+                       repeat_score=REPEAT_SCORE)
+            done = subprocess.run([sys.executable, str(BASE / 'deskkit' / 'repeatscan.py')], capture_output=True,
+                                  input=json.dumps(ask).encode()+b'\n'+patterns.tobytes(), timeout=120,
+                                  creationflags=0x08000000)  # no console window
+            found = json.loads(done.stdout)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            continue  # No numpy, or it failed: nothing is taken off the wall on a guess.
+        del patterns
+        frozen = {order[k] for k in found['frozen']}
         group = {i: i for i in order}  # union-find over slots
         delay = {i: 0 for i in order}  # seconds behind the first member of its set
         def root(i):
             while group[i] != i:
                 i = group[i]
             return i
-        for a in range(len(order)):
-            for b in range(a+1, len(order)):
-                best, best_lag = -1.0, 0
-                for lag in range(-WATCH_MAX_LAG, WATCH_MAX_LAG+1):
-                    x = patterns[max(0, lag):WATCH_SAMPLES+min(0, lag), a]
-                    y = patterns[max(0, -lag):WATCH_SAMPLES+min(0, -lag), b]
-                    score = float((x*y).sum(axis=(1, 2)).mean())
-                    if score > best:
-                        best, best_lag = score, lag
-                if best >= REPEAT_SCORE:
-                    if root(order[a]) != root(order[b]):
-                        delay[order[b]] = delay[order[a]]-best_lag  # positive lag: a runs behind b
-                    group[root(order[b])] = root(order[a])
+        for a, b, best_lag in found['links']:  # pairs showing the same pictures, best_lag seconds apart
+            if root(order[a]) != root(order[b]):
+                delay[order[b]] = delay[order[a]]-best_lag  # positive lag: a runs behind b
+            group[root(order[b])] = root(order[a])
         with lock:
             slots, dropped = state['slots'], False
             for i in frozen:
@@ -581,8 +586,9 @@ def show_wall():
     """The wall as a borderless window of its own (WebView2 through pywebview). A browser app window keeps
     drawing its title bar and frame even where they are clipped away; this one has neither, so the tiles sit
     flush against the neighbouring panels and the window can be kept always on top. Runs until it closes."""
-    # Streams must start playing by themselves, muted or not, without a click.
-    os.environ['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = wallwindow.AUTOPLAY
+    # Streams must start playing by themselves, muted or not, without a click. The browser is shared with the
+    # market wall and its site window (wallwindow.shared_browser), so its arguments are theirs too.
+    browser = wallwindow.shared_browser()
     import webview
     window = webview.create_window(registry.TITLES['stream_wall'], f'http://localhost:{PORT}/wall', frameless=True, easy_drag=False,
                                    x=5760, y=0, width=1280, height=1440, background_color='#000000')
@@ -592,7 +598,7 @@ def show_wall():
             wallwindow.fill(window)  # the page is sometimes left smaller than its window at a start
         window.destroy()
     # The layout lock (screen_layout.py watch) moves this window into its saved tile.
-    webview.start(until_stopped)
+    webview.start(until_stopped, **browser)
 
 def act(request):
     """Apply one change from the control page."""

@@ -1,5 +1,5 @@
 {
-  "about": "Desktop helpers in this folder, listed for NewsMap's Desktop panel (DESKTOP_DIR in NewsMap's .env). 'script' runs with Python, 'exe' runs directly; both must be inside this folder. 'match' is a regular expression tested against running command lines. 'stop' is an argument list for the same script, or \"kill\" to end the matching processes; without it the tool can only be started. 'once' marks a one-shot action.",
+  "about": "Desktop helpers in this folder, listed for NewsMap's Desktop panel (DESKTOP_DIR in NewsMap's .env). 'script' runs with Python, 'exe' runs directly; both must be inside this folder. The programs in bin/ are built from rust/ by rust\\build.ps1. 'match' is a regular expression tested against running command lines. 'stop' is an argument list for the same script, or \"kill\" to end the matching processes; without it the tool can only be started. 'once' marks a one-shot action.",
   "tools": [
     {
       "id": "stream-wall",
@@ -25,13 +25,13 @@
       "id": "layout-lock",
       "name": "Layout lock",
       "about": "Keeps the saved panels, Messenger Dock and the Stream Wall in their places.",
-      "script": "screen_layout.py",
+      "exe": "bin/layout_lock.exe",
       "args": [
         "watch",
         "--interval",
         "0.5"
       ],
-      "match": "screen_layout\\.py\"?\\s+watch(\\s|$)",
+      "match": "layout_lock\\.exe\"?\\s+watch(\\s|$)",
       "stop": [
         "unlock"
       ]
@@ -40,7 +40,7 @@
       "id": "restore-layout",
       "name": "Restore layout now",
       "about": "Puts every saved window back once, including minimized ones.",
-      "script": "screen_layout.py",
+      "exe": "bin/layout_lock.exe",
       "args": [
         "restore"
       ],
@@ -50,43 +50,43 @@
       "id": "taskbar-buttons",
       "name": "Taskbar button hider",
       "about": "Keeps the pinned panels out of the taskbar.",
-      "script": "screen_layout.py",
+      "exe": "bin/layout_lock.exe",
       "args": [
         "watch-taskbar"
       ],
-      "match": "screen_layout\\.py\"?\\s+watch-taskbar",
+      "match": "layout_lock\\.exe\"?\\s+watch-taskbar",
       "stop": "kill"
     },
     {
       "id": "pause-key",
       "name": "Pause key",
       "about": "The Pause key plays or pauses video in LibreWolf only, without changing focus.",
-      "script": "media_pause_key.py",
-      "match": "media_pause_key\\.py",
+      "exe": "bin/media_pause_key.exe",
+      "match": "media_pause_key\\.exe",
       "stop": "kill"
     },
     {
       "id": "nova-mic-button",
       "name": "Nova mic button",
       "about": "Mouse Button 5 switches Nova's listening on and off while she runs, and is kept from other programs.",
-      "script": "nova_mic_button.py",
-      "match": "nova_mic_button\\.py",
+      "exe": "bin/nova_mic_button.exe",
+      "match": "nova_mic_button\\.exe",
       "stop": "kill"
     },
     {
       "id": "taskbar-stats",
       "name": "Taskbar stats",
-      "about": "CPU, GPU, memory, disk and network figures inside the right taskbar.",
-      "script": "taskbar_stats.py",
-      "match": "taskbar_stats\\.py",
+      "about": "CPU, GPU, memory, disk and network figures inside the main taskbar. Replaced by the left strip (market_ticker.py); kept for when the left strip is off.",
+      "exe": "bin/taskbar_stats.exe",
+      "match": "taskbar_stats\\.exe",
       "stop": [
         "--stop"
       ]
     },
     {
       "id": "market-ticker",
-      "name": "Market ticker",
-      "about": "Scrolling prices along the bottom of the left monitor.",
+      "name": "Left strip",
+      "about": "Strip along the bottom of the left monitor: weather and today's calendar from Nova's brief, with CPU, GPU, VRAM, RAM, disk and network figures between them.",
       "script": "market_ticker.py",
       "match": "market_ticker\\.py",
       "stop": [

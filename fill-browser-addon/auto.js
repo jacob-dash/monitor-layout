@@ -47,7 +47,13 @@
     if(event.key.toLowerCase()==='f'&&!event.ctrlKey&&!event.altKey&&!event.metaKey && document.querySelector('video'))intercept(event);
   },true);
   if(window===window.top){
-    let commandToggle=0,netToggle=0;
+    let commandToggle=0,netToggle=0,viewerMode=false;
+    // Where a fullscreen press goes is the background script's choice: fill this
+    // window, or hand the video to the Video Viewer helper.
+    try{
+      const asked=browser.runtime.sendMessage({type:'fill-browser-mode'});
+      if(asked)asked.then(chosen=>{viewerMode=chosen==='viewer';}).catch(()=>{});
+    }catch(error){}
     browser.runtime.onMessage.addListener(message=>{
       if(message.type!=='fill-browser-command')return;
       const api=window.__fillBrowserController;
@@ -69,6 +75,7 @@
       const el=document.fullscreenElement;
       if(!(el instanceof HTMLIFrameElement || el?.matches('strmcx-embed')))return;
       const pending=document.exitFullscreen();if(pending)pending.catch(()=>{});
+      if(viewerMode){send('toggle');return;}
       if(Date.now()-commandToggle<700)return;
       netToggle=Date.now();window.__fillBrowserController.toggle();
     });

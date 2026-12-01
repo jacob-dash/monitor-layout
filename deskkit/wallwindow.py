@@ -103,6 +103,25 @@ def economise(window, low):
     return bool(done)
 
 
+def run_script(window, script, wait=2000):
+    """Run JavaScript in a pywebview window's page and return what it evaluates to (None when the window is
+    not up, the script threw, or nothing came back within wait milliseconds). pywebview's own evaluate_js
+    wraps the script in eval() and leans on an object it adds to the page; a site whose content policy
+    forbids eval (most that sign you in) refuses both, so this hands the script to the browser as it is."""
+    import json
+    started = []
+    def start():
+        started.append(window.native.browser.webview.ExecuteScriptAsync(script))
+    try:
+        from System import Func, Type
+        window.native.Invoke(Func[Type](start))  # on the window's own thread
+        if started and started[0].Wait(wait):
+            return json.loads(started[0].Result)
+    except Exception:
+        pass
+    return None
+
+
 def square(target):
     """Windows 11 gives a borderless window rounded corners and a hairline frame; take both away, so the page
     meets the panels around it squarely. (33: corner preference, 1 = square. 34: border colour, 0xFFFFFFFE = none.)"""

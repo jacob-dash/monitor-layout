@@ -1,4 +1,9 @@
 (async()=>{
+ const select=document.getElementById('mode');
+ select.value=(await browser.storage.local.get('mode')).mode||'auto';
+ select.addEventListener('change',()=>browser.storage.local.set({mode:select.value}));
+})();
+(async()=>{
  const tabs=await browser.tabs.query({url:['https://0neko.cc/*','https://*.0neko.cc/*','https://1anime.app/*','https://*.1anime.app/*','https://miruro.cx/*','https://*.miruro.cx/*','https://*.youtube.com/*','https://*.twitch.tv/*']});
  const result=[];
  for(const tab of tabs){try{

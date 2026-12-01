@@ -3,6 +3,8 @@ here reaches the network or the running wall, and the saved state file is never 
 import copy
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -226,6 +228,57 @@ class Streaming(unittest.TestCase):
         wall.read_yahoo(streamed('DOGE-EUR', 0.5, 41, 1))
         self.assertEqual(wall.live['ES=F'][0], 6000.0)
         self.assertEqual(wall.live['DOGE-EUR'][0], 0.5)
+
+
+class CallButton(unittest.TestCase):
+    """The mouse button's ask to press the calling tool's call button, and the site window's answer."""
+    def setUp(self):
+        self.state, self.calls = copy.deepcopy(wall.state), dict(wall.calls)
+        wall.state['view'] = 'site'
+        cover = patch.object(wall.win, 'cover_on', return_value=False)
+        cover.start()
+        self.addCleanup(cover.stop)
+
+    def tearDown(self):
+        wall.state.clear()
+        wall.state.update(self.state)
+        wall.calls.update(self.calls)
+
+    def ask(self, pressed):
+        """Ask, with a site window that answers as soon as it sees the count go up."""
+        before = wall.calls['asked']
+        def site_window():
+            while wall.calls['asked'] == before:
+                time.sleep(0.01)
+            wall.call_answered(wall.calls['asked'], pressed)
+        answer = threading.Thread(target=site_window)
+        answer.start()
+        try:
+            return wall.ask_call(wait=5)
+        finally:
+            answer.join()
+
+    def test_pressed_when_the_page_has_the_button(self):
+        self.assertTrue(self.ask(True)[0])
+
+    def test_not_pressed_when_the_page_has_no_button(self):
+        self.assertFalse(self.ask(False)[0])
+
+    def test_no_answer_is_no_call(self):
+        self.assertFalse(wall.ask_call(wait=0.05)[0])
+
+    def test_never_asked_while_the_site_is_out_of_sight(self):
+        before = wall.calls['asked']
+        wall.state['view'] = 'wall'
+        self.assertFalse(wall.ask_call(wait=5)[0])
+        wall.state['view'] = 'site'
+        with patch.object(wall.win, 'cover_on', return_value=True):
+            self.assertFalse(wall.ask_call(wait=5)[0])
+        self.assertEqual(wall.calls['asked'], before)
+
+    def test_an_old_answer_does_not_count_for_a_new_ask(self):
+        wall.call_answered(wall.calls['asked'], True)
+        self.assertFalse(wall.ask_call(wait=0.05)[0])
 
 
 if __name__ == '__main__':

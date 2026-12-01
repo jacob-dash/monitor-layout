@@ -1,4 +1,6 @@
-"""Small scrolling market tape for the left monitor. No account or API key."""
+"""Strip along the bottom of the left monitor: the weather and today's calendar from Nova's morning brief
+at either end, and hardware figures (CPU, GPU, VRAM, RAM, disk, network) in the middle, or, with
+"middle": "prices" in market-ticker.json, the scrolling price tape. No account or API key."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from collections import deque
@@ -13,10 +15,177 @@ import threading
 import time
 import urllib.request
 
+from deskkit import registry
+
 BASE = Path(__file__).resolve().parent
 CONFIG = BASE / 'market-ticker.json'
 STOP = BASE / 'market-ticker.stop'
 STATE = BASE / 'market-ticker-state.json'
+NOVA = f"http://127.0.0.1:{registry.PORTS['nova']}"
+WEATHER_WIDTH, TODAY_WIDTH = 560, 600
+# NewsMap's palette (public/style.css): --text, --muted, --border, --accent, --bg, --surface, --text-2.
+TEXT, DIM, LINE, ACCENT, BACK = '#ece8e1', '#8a847a', '#3a3834', '#d97757', '#1b1a18'
+SURFACE, TEXT_2 = '#22211e', '#b8b2a8'
+WARN, BAD, RAIN = '#d9a657', '#e06c6c', '#6b9ce3'
+GAP, INSET = 6, 6    # between tiles, and above and below them
+
+PAIRS = (('RAM', 'VRAM'), ('DOWN', 'UP'))    # figures that share one tile, a row each
+ARROWS = {'DOWN': '↓', 'UP': '↑'}
+
+def stat_tiles(modules, disks=False):
+    """hwstats modules grouped into the strip's tiles: a list of one or two modules per tile.
+    Disk free space is left out unless asked for."""
+    rows = {module[0]: module for module in modules if disks or not module[0].endswith(' FREE')}
+    tiles, used = [], set()
+    for label in rows:
+        if label not in used:
+            group = next((pair for pair in PAIRS if label in pair), (label,))
+            used.update(group)
+            tiles.append([rows[member] for member in group if member in rows])
+    return tiles
+
+def icon_kind(code):
+    """A WMO weather code (what Nova's brief carries) as one of the strip's drawn icons, or None."""
+    if not isinstance(code, int):
+        return None
+    if code in (0, 1):
+        return 'clear'
+    if code == 2:
+        return 'partly'
+    if code == 3:
+        return 'cloud'
+    if code in (45, 48):
+        return 'fog'
+    if code in (71, 73, 75, 77, 85, 86):
+        return 'snow'
+    if code in (95, 96, 99):
+        return 'storm'
+    if 51 <= code <= 67 or 80 <= code <= 82:
+        return 'rain'
+    return None
+
+def weather_icon(code, day, size):
+    """A flat weather icon in the strip's colours as a PIL image (a moon instead of a sun at night),
+    or None for a code it has no drawing for."""
+    from PIL import Image, ImageDraw
+    kind = icon_kind(code)
+    if not kind:
+        return None
+    s = size * 4
+    image = Image.new('RGBA', (s, s))
+    draw = ImageDraw.Draw(image)
+    clear = (0, 0, 0, 0)
+
+    def disc(x, y, r, fill):
+        draw.ellipse(((x - r) * s, (y - r) * s, (x + r) * s, (y + r) * s), fill=fill)
+
+    def stroke(x0, y0, x1, y1, width, fill):
+        draw.line((x0 * s, y0 * s, x1 * s, y1 * s), fill=fill, width=round(width * s))
+        disc(x0, y0, width / 2, fill)
+        disc(x1, y1, width / 2, fill)
+
+    def light(x, y, r):
+        if day:
+            disc(x, y, r * .52, ACCENT)
+            for i in range(8):
+                dx, dy = math.cos(i * math.pi / 4), math.sin(i * math.pi / 4)
+                stroke(x + dx * r * .76, y + dy * r * .76, x + dx * r, y + dy * r, r * .17, ACCENT)
+        else:
+            disc(x, y, r * .8, TEXT)
+            disc(x + r * .36, y - r * .28, r * .68, clear)
+
+    def cloud(x, y, width, fill=TEXT_2):
+        """Left edge, bottom edge, width; it stands about two thirds of its width tall."""
+        height = width * .34
+        draw.rounded_rectangle((x * s, (y - height) * s, (x + width) * s, y * s), radius=height * s / 2, fill=fill)
+        disc(x + width * .34, y - height * .95, width * .2, fill)
+        disc(x + width * .6, y - height * 1.15, width * .27, fill)
+
+    if kind == 'clear':
+        light(.5, .5, .46)
+    elif kind == 'partly':
+        light(.36, .36, .32)
+        cloud(.17, .87, .78, clear)    # a gap between the cloud and the sun behind it
+        cloud(.2, .84, .72)
+    elif kind == 'cloud':
+        cloud(.08, .78, .84)
+    else:
+        cloud(.1, .62, .8)
+        if kind == 'rain':
+            for x in (.34, .54, .74):
+                stroke(x, .75, x - .06, .9, .07, RAIN)
+        elif kind == 'snow':
+            for x, y in ((.3, .78), (.5, .9), (.7, .78)):
+                disc(x, y, .055, TEXT)
+        elif kind == 'storm':
+            bolt = ((.56, .56), (.38, .8), (.5, .8), (.43, .99), (.67, .72), (.54, .72))
+            draw.polygon([(x * s, y * s) for x, y in bolt], fill=WARN)
+        else:
+            stroke(.16, .76, .84, .76, .07, DIM)
+            stroke(.3, .9, .7, .9, .07, DIM)
+    return image.resize((size, size), Image.LANCZOS)
+
+def fetch_brief():
+    """The weather and today sections of Nova's brief. Plain reads leave 'since last brief' alone, and
+    Nova keeps the brief cached for five minutes, so polling costs her nothing."""
+    request = urllib.request.Request(NOVA + '/api/brief', headers={'User-Agent': 'Pepsi ticker'})
+    with urllib.request.urlopen(request, timeout=90) as response:
+        brief = json.load(response)
+    sections = brief.get('sections') or {}
+    return dict(generated=brief.get('generated', 0), weather=sections.get('weather') or {},
+                today=sections.get('today') or {})
+
+def clock_today(text):
+    """'3:00 PM' as a timestamp today, or None."""
+    try:
+        clock = time.strptime(text.strip(), '%I:%M %p')
+    except (ValueError, AttributeError):
+        return None
+    now = time.localtime()
+    return time.mktime((now.tm_year, now.tm_mon, now.tm_mday, clock.tm_hour, clock.tm_min, 0, 0, 0, -1))
+
+def bmp(text):
+    """Tk 8.6 cannot draw characters outside the basic plane; drop them from titles."""
+    return ''.join(ch for ch in str(text) if ord(ch) < 0x10000 and ch != '\ufe0f').strip()
+
+def today_items(today, now=None):
+    """Today's holidays, events still to come, reminders and anime episodes as
+    (sort key, icon, label, text, colour), then the next days' items if today is light."""
+    now = now or time.time()
+    items = []
+    for holiday in today.get('holidays') or []:
+        items.append((0, holiday.get('icon') or '', 'Today', holiday.get('name', ''), TEXT))
+    for event in today.get('events') or []:
+        span = event.get('time') or ''
+        if 'all day' in span.lower():
+            items.append((1, '', 'All day', event.get('title', ''), TEXT))
+            continue
+        start, _, end = span.partition(' to ')
+        ends = clock_today(end)
+        if ends and ends < now:
+            continue
+        starts = clock_today(start)
+        current = bool(starts and starts <= now)
+        items.append((starts or event.get('at') or 2, '', 'Now' if current else start.strip(),
+                      event.get('title', ''), ACCENT if current else TEXT))
+    for reminder in today.get('reminders') or []:
+        flagged = reminder.get('late') or reminder.get('important')
+        items.append((reminder.get('at') or 2, '', reminder.get('time', ''), reminder.get('text', ''),
+                      ACCENT if flagged else TEXT))
+    for show in today.get('anime') or []:
+        at = clock_today(show.get('time', ''))
+        if at and at < now - 1800:
+            continue
+        episode = f" ep {show['episode']}" if show.get('episode') else ''
+        items.append((at or 2, '', show.get('time', ''), f"{show.get('title', '')}{episode}", TEXT))
+    items.sort(key=lambda item: item[0])
+    if len(items) < 2:
+        for coming in today.get('upcoming') or []:
+            label = f"{coming.get('day', '')} {coming.get('time', '')}".strip()
+            items.append((coming.get('at') or 9e12, coming.get('icon') or '', label, coming.get('title', ''), DIM))
+            if len(items) >= 4:
+                break
+    return items
 
 def fetch_quote(symbol, kind):
     if kind == 'crypto':
@@ -95,14 +264,33 @@ class Ticker:
         self.small_font = fonts.Font(family='Segoe UI', size=-12)
         self.change_font = fonts.Font(family='Consolas', size=-16)
         self.history = {}
+        self.brief, self.brief_error = None, None
+        self.use_brief = self.config.get('brief', True)
+        self.left = WEATHER_WIDTH if self.use_brief else 0
+        self.right = self.width - (TODAY_WIDTH if self.use_brief else 0)
+        self.temp_font = fonts.Font(family='Segoe UI', size=-30, weight='bold')
+        self.sky_font = fonts.Font(family='Segoe UI', size=-15, weight='bold')
+        self.detail_font = fonts.Font(family='Segoe UI', size=-13)
+        self.hour_font = fonts.Font(family='Consolas', size=-14, weight='bold')
+        self.title_font = fonts.Font(family='Segoe UI', size=-17)
+        self.label_font = fonts.Font(family='Consolas', size=-14, weight='bold')
+        self.emoji_cache, self.tile_cache = {}, {}
+        # The middle of the strip: hardware figures (default) or the scrolling price tape.
+        self.prices = self.config.get('middle', 'stats') == 'prices'
+        if not self.prices:
+            from deskkit import hwstats
+            self.hardware = hwstats.HardwareStats()
+            self.stat_label_font = fonts.Font(family='Segoe UI', size=-11, weight='bold')
+            self.stat_value_font = fonts.Font(family='Consolas', size=-17, weight='bold')
         self.make_artwork()
         self.position, self.last_tick, self.paused = 0., time.perf_counter(), False
         self.hovered = False
         self.menu = tk.Menu(self.root, tearoff=False)
-        self.menu.add_command(label='Pause / resume scrolling', command=self.pause)
-        self.menu.add_command(label='Refresh prices now', command=self.refresh)
+        if self.prices:
+            self.menu.add_command(label='Pause / resume scrolling', command=self.pause)
+            self.menu.add_command(label='Refresh prices now', command=self.refresh)
         self.menu.add_separator()
-        self.menu.add_command(label='Close ticker and restore taskbar', command=self.close)
+        self.menu.add_command(label='Close strip and restore taskbar', command=self.close)
         self.canvas.bind('<Button-3>', lambda e: self.menu.tk_popup(e.x_root, e.y_root))
         self.canvas.bind('<Enter>', lambda e: setattr(self, 'hovered', True))
         self.canvas.bind('<Leave>', lambda e: setattr(self, 'hovered', False))
@@ -120,7 +308,10 @@ class Ticker:
         subprocess.Popen([sys.executable, str(Path(__file__)), '--watch-parent', str(__import__('os').getpid()),
                           '--monitor='+','.join(map(str, self.rect))], creationflags=0x08000000)
         self.hide_taskbar()
-        threading.Thread(target=self.poll, daemon=True).start()
+        if self.prices:
+            threading.Thread(target=self.poll, daemon=True).start()
+        if self.use_brief:
+            threading.Thread(target=self.poll_brief, daemon=True).start()
         self.root.after(0, self.draw)
         self.root.after(1000, self.housekeeping)
 
@@ -129,6 +320,162 @@ class Ticker:
 
     def refresh(self):
         self.next_crypto = self.next_stocks = 0
+
+    def poll_brief(self):
+        while not self.shutdown.is_set():
+            try:
+                brief = fetch_brief()
+                with self.lock:
+                    self.brief, self.brief_error = brief, None
+                wait = self.config.get('brief_refresh_seconds', 300)
+            except Exception as error:
+                with self.lock:
+                    self.brief_error = str(error)
+                wait = 60
+            self.shutdown.wait(wait)
+
+    def emoji(self, icon, size):
+        """A colour emoji as a Tk image (Tk itself draws them flat or not at all)."""
+        key = (icon, size)
+        if key not in self.emoji_cache:
+            image = None
+            icon = (icon or '').replace('\ufe0f', '')
+            if icon:
+                try:
+                    from PIL import Image, ImageDraw, ImageFont, ImageTk
+                    font = ImageFont.truetype(r'C:\Windows\Fonts\seguiemj.ttf', size)
+                    canvas = Image.new('RGBA', (size * 3, size * 2))
+                    ImageDraw.Draw(canvas).text((0, 0), icon, font=font, embedded_color=True)
+                    box = canvas.getbbox()
+                    if box:
+                        image = ImageTk.PhotoImage(canvas.crop(box))
+                except Exception:
+                    image = None
+            self.emoji_cache[key] = image
+        return self.emoji_cache[key]
+
+    def fit(self, text, font, width):
+        if font.measure(text) <= width:
+            return text
+        while text and font.measure(text + '…') > width:
+            text = text[:-1]
+        return text.rstrip() + '…'
+
+    def sky_icon(self, entry, size):
+        """The drawn icon for a brief entry's weather code, or its emoji when the code is unknown."""
+        key = (entry.get('code'), bool(entry.get('day', True)), size)
+        if key not in self.emoji_cache:
+            try:
+                from PIL import ImageTk
+                image = weather_icon(key[0], key[1], size)
+                self.emoji_cache[key] = ImageTk.PhotoImage(image) if image else None
+            except Exception:
+                self.emoji_cache[key] = None
+        return self.emoji_cache[key] or self.emoji(entry.get('icon'), size)
+
+    def tile(self, x0, x1):
+        """A rounded panel from x0 to x1, the strip's height less the inset."""
+        size = (round(x1 - x0), self.height - INSET * 2)
+        if size not in self.tile_cache:
+            from PIL import Image, ImageDraw, ImageTk
+            big = Image.new('RGB', (size[0] * 4, size[1] * 4), BACK)
+            ImageDraw.Draw(big).rounded_rectangle((0, 0, big.width - 1, big.height - 1), radius=44,
+                                                  fill=SURFACE, outline=LINE, width=4)
+            self.tile_cache[size] = ImageTk.PhotoImage(big.resize(size, Image.LANCZOS))
+        self.canvas.create_image(round(x0), INSET, image=self.tile_cache[size], anchor='nw')
+
+    def draw_weather(self, weather):
+        canvas, center, end = self.canvas, self.height / 2, self.left - GAP
+        now = weather.get('now') or {}
+        if 'temp' not in now:
+            self.tile(8, end)
+            note = weather.get('error') or weather.get('skipped') or 'Weather unavailable'
+            canvas.create_text(26, center, text=self.fit(bmp(note), self.detail_font, end - 44),
+                               fill=DIM, font=self.detail_font, anchor='w')
+            return
+        hours = (weather.get('hours') or [])[1:5]
+        split = 314 if hours else end
+        self.tile(8, split)
+        icon = self.sky_icon(now, 38)
+        if icon:
+            canvas.create_image(40, center, image=icon)
+        temp = f"{now['temp']}°"
+        canvas.create_text(68, center - 1, text=temp, fill=TEXT, font=self.temp_font, anchor='w')
+        x = 78 + self.temp_font.measure(temp)
+        limit = split - 14
+        day = (weather.get('days') or [{}])[0]
+        sky = self.fit(bmp(now.get('sky', '')).capitalize(), self.sky_font, limit - x)
+        canvas.create_text(x, center - 11, text=sky, fill=TEXT, font=self.sky_font, anchor='w')
+        rain = f"{day['rain']}% rain" if day.get('rain') else ''
+        rain_x = x + self.sky_font.measure(sky) + 10
+        if rain and rain_x + self.detail_font.measure(rain) <= limit:
+            canvas.create_text(rain_x, center - 11, text=rain, fill=RAIN, font=self.detail_font, anchor='w')
+        detail = f"Feels {now.get('feels', '?')}°"
+        if 'hi' in day:
+            detail += f"  ·  ↑{day['hi']}°  ↓{day['lo']}°"
+        canvas.create_text(x, center + 11, text=self.fit(detail, self.detail_font, limit - x),
+                           fill=DIM, font=self.detail_font, anchor='w')
+        if not hours:
+            return
+        self.tile(split + GAP, end)
+        column = (end - split - GAP - 12) / 4
+        for i, hour in enumerate(hours):
+            middle = split + GAP + 6 + column * (i + .5)
+            canvas.create_text(middle, center - 12, text=hour.get('time', ''), fill=DIM, font=self.small_font)
+            temp = f"{hour.get('temp', '')}°"
+            x = middle - (25 + self.hour_font.measure(temp)) / 2
+            small = self.sky_icon(hour, 20)
+            if small:
+                canvas.create_image(x + 10, center + 11, image=small)
+            canvas.create_text(x + 25, center + 11, text=temp, fill=TEXT, font=self.hour_font, anchor='w')
+
+    def draw_today(self, today):
+        canvas, center, x0, end = self.canvas, self.height / 2, self.right + GAP + 18, self.width - 8
+        self.tile(self.right + GAP, end)
+        if today.get('error') or today.get('skipped'):
+            note = today.get('error') or today.get('skipped')
+            canvas.create_text(x0, center, text=self.fit(bmp(note), self.detail_font, end - 18 - x0),
+                               fill=DIM, font=self.detail_font, anchor='w')
+            return
+        items = today_items(today)
+        if not items:
+            canvas.create_text(x0, center, text='Nothing on the calendar today', fill=DIM,
+                               font=self.title_font, anchor='w')
+            return
+        pages = math.ceil(len(items) / 2)
+        page = int(time.time() // 6) % pages
+        for row, (_at, icon, label, text, color) in enumerate(items[page * 2:page * 2 + 2]):
+            y = center - 12 + row * 24 if len(items) > 1 else center
+            canvas.create_text(x0, y, text=self.fit(bmp(label), self.label_font, 88), fill=DIM,
+                               font=self.label_font, anchor='w')
+            tx = x0 + 96
+            image = self.emoji(icon, 18) if icon else None
+            if image:
+                canvas.create_image(tx + 9, y, image=image)
+                tx += 26
+            room = end - 18 - tx - (14 if pages > 1 else 0)
+            canvas.create_text(tx, y, text=self.fit(bmp(text), self.title_font, room), fill=color,
+                               font=self.title_font, anchor='w')
+        for dot in range(pages if pages > 1 else 0):    # one dot per page, the page showing in the accent
+            y = center + (dot - (pages - 1) / 2) * min(9, 40 / pages)
+            canvas.create_oval(end - 17, y - 2, end - 13, y + 2, fill=ACCENT if dot == page else LINE, outline='')
+
+    def draw_brief(self):
+        with self.lock:
+            brief, error = self.brief, self.brief_error
+        if self.prices:    # cover the tape where it runs under the two ends
+            self.canvas.create_rectangle(0, 0, self.left, self.height, fill=BACK, outline='')
+            self.canvas.create_rectangle(self.right, 0, self.width, self.height, fill=BACK, outline='')
+            self.canvas.create_image(self.left, 0, image=self.edge_left, anchor='nw')
+            self.canvas.create_image(self.right - 28, 0, image=self.edge_right, anchor='nw')
+        if brief is None:
+            self.tile(8, self.left - GAP)
+            self.tile(self.right + GAP, self.width - 8)
+            note = 'Waiting for Nova\'s brief…' if not error else 'Brief unavailable (is Nova running?)'
+            self.canvas.create_text(26, self.height / 2, text=note, fill=DIM, font=self.detail_font, anchor='w')
+            return
+        self.draw_weather(brief['weather'])
+        self.draw_today(brief['today'])
 
     def hide_taskbar(self):
         for hwnd in taskbars(self.rect):
@@ -183,7 +530,69 @@ class Ticker:
             edges.append(ImageTk.PhotoImage(edge))
         self.edge_left,self.edge_right = edges
 
+    def pair_columns(self, members):
+        """For a two-row tile: each row's label and font, then the label and value column widths."""
+        labels = [(ARROWS.get(label, label), self.hour_font if label in ARROWS else self.stat_label_font)
+                  for label, _value, _widest, _meter in members]
+        return (labels, max(font.measure(text) for text, font in labels),
+                max(self.hour_font.measure(widest) for _label, _value, widest, _meter in members))
+
+    def tile_need(self, members):
+        """The least width a tile can have."""
+        if len(members) == 1:
+            label, _value, widest, _meter = members[0]
+            return max(self.stat_value_font.measure(widest), self.stat_label_font.measure(label)) + 24
+        _labels, label_width, value_width = self.pair_columns(members)
+        metered = any(meter is not None for _label, _value, _widest, meter in members)
+        return label_width + 8 + value_width + (60 if metered else 0) + 24
+
+    def draw_meter(self, x0, x1, y, meter):
+        level = BAD if meter >= 90 else WARN if meter >= 70 else ACCENT
+        self.canvas.create_line(x0 + 1, y, x1 - 1, y, fill=LINE, width=3, capstyle='round')
+        self.canvas.create_line(x0 + 1, y, x0 + 1 + (x1 - x0 - 2) * min(max(meter, 0), 100) / 100, y,
+                                fill=level, width=3, capstyle='round')
+        return level if meter >= 70 else TEXT
+
+    def draw_stats(self):
+        """Hardware figures as tiles spread evenly between the weather and today. A lone figure is a
+        label over its value and a level meter; paired figures take a row each, the meter alongside."""
+        canvas, center = self.canvas, self.height / 2
+        canvas.delete('all')
+        tiles = stat_tiles(self.hardware.modules(), self.config.get('disks', False))
+        start, end = max(self.left, 8), min(self.right, self.width - 8)
+        needs = [self.tile_need(members) for members in tiles]
+        while len(needs) > 1 and sum(needs) + GAP * (len(needs) - 1) > end - start:
+            needs.pop()    # too narrow for them all: the last figures go first
+        spare = (end - start - GAP * (len(needs) - 1) - sum(needs)) / len(needs)
+        left = start
+        for members, need in zip(tiles, needs):
+            x0, x1 = round(left), round(left + need + spare)
+            left += need + spare + GAP
+            self.tile(x0, x1)
+            x, room = x0 + 12, x1 - x0 - 24
+            if len(members) == 1:
+                label, value, _widest, meter = members[0]
+                canvas.create_text(x, center - 16, text=label, fill=DIM, font=self.stat_label_font, anchor='w')
+                color = TEXT if meter is None else self.draw_meter(x, x + room, center + 19, meter)
+                canvas.create_text(x, center + 2, text=self.fit(value, self.stat_value_font, room), fill=color,
+                                   font=self.stat_value_font, anchor='w')
+                continue
+            labels, label_width, value_width = self.pair_columns(members)
+            for row, ((text, font), (_label, value, _widest, meter)) in enumerate(zip(labels, members)):
+                y = center - 11 + row * 22
+                canvas.create_text(x, y, text=text, fill=DIM, font=font, anchor='w')
+                value_x = x + label_width + 8
+                color = TEXT if meter is None else self.draw_meter(value_x + value_width + 12, x + room, y, meter)
+                canvas.create_text(value_x, y, text=value, fill=color, font=self.hour_font, anchor='w')
+        if self.use_brief:
+            self.draw_brief()
+        canvas.create_line(0, 0, self.width, 0, fill=LINE)
+        self.root.after(1000, self.draw)
+
     def draw(self):
+        if not self.prices:
+            self.draw_stats()
+            return
         now = time.perf_counter()
         if not self.paused and not self.hovered:
             self.position += min(now-self.last_tick,.1)*self.config.get('scroll_pixels_per_second',70)
@@ -232,8 +641,11 @@ class Ticker:
                             self.canvas.create_oval(ex-2,ey-2,ex+2,ey+2,fill=color,outline='')
                     self.canvas.create_line(x+width-1,17,x+width-1,self.height-17,fill='#3a3834')
                 x += width
-        self.canvas.create_image(0,0,image=self.edge_left,anchor='nw')
-        self.canvas.create_image(self.width-28,0,image=self.edge_right,anchor='nw')
+        if self.use_brief:
+            self.draw_brief()
+        else:
+            self.canvas.create_image(0,0,image=self.edge_left,anchor='nw')
+            self.canvas.create_image(self.width-28,0,image=self.edge_right,anchor='nw')
         self.canvas.create_line(0,0,self.width,0,fill='#3a3834')
         self.root.after(20,self.draw)
 

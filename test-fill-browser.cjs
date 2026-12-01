@@ -199,3 +199,35 @@ assert(!/target\s+\*\s*\{\s*visibility/.test(css),'Native auto-hide must control
 })().then(()=>{
 console.log('PASS: player types incl. 1anime/ArtPlayer; control containers and click handlers; offset correction; pause/seek retention; manual exit; Escape; cleanup; fullscreen button interception, F shortcut, no expansion on playback, and YouTube navigation.');
 }).catch(error=>{console.error(error);process.exit(1);});
+// Video Viewer hand-over (viewer.js): which playlist is passed on, and the page's video while the viewer has it.
+(async()=>{
+ const dom=new JSDOM('<html><body><video id="main"><track kind="subtitles" src="https://cdn.example/en.vtt" srclang="en" label="English"><track kind="metadata" src="https://cdn.example/thumbs.vtt"></video></body></html>',{url:'https://beta.0neko.cc/watch/1/2',runScripts:'outside-only',pretendToBeVisual:true});
+ const w=dom.window,v=w.document.querySelector('#main'),sent=[];
+ v.getBoundingClientRect=()=>({width:1000,height:600,left:0,top:0});
+ let paused=false,time=120,active=false;
+ Object.defineProperty(v,'paused',{get:()=>paused});Object.defineProperty(v,'duration',{get:()=>1400});
+ Object.defineProperty(v,'currentTime',{get:()=>time,set:value=>{time=value;}});
+ Object.defineProperty(v,'currentSrc',{get:()=>'blob:https://beta.0neko.cc/1'});
+ Object.defineProperty(w.navigator,'userActivation',{get:()=>({isActive:active})});
+ v.pause=()=>{paused=true;};v.play=()=>{paused=false;v.dispatchEvent(new w.Event('playing'));return Promise.resolve();};
+ w.browser={runtime:{sendMessage:m=>{sent.push(m);return Promise.resolve();}}};
+ const files={'https://cdn.example/ep2/master.m3u8':'#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n1080/index.m3u8\n#EXT-X-MEDIA:TYPE=AUDIO,URI="audio/index.m3u8"',
+  'https://cdn.example/ep2/1080/index.m3u8':'#EXTM3U\n#EXTINF:4,\nseg1.ts','https://cdn.example/ep2/audio/index.m3u8':'#EXTM3U\n#EXTINF:4,\na1.ts',
+  'https://cdn.example/ep1/master.m3u8':'#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n1080/index.m3u8','https://cdn.example/solo.m3u8':'#EXTM3U\n#EXTINF:4,\nseg1.ts'};
+ w.fetch=url=>Promise.resolve(files[url]?{ok:true,text:async()=>files[url]}:{ok:false});
+ w.eval(fs.readFileSync(path.join(p,'viewer.js'),'utf8'));
+ const media=w.__fillBrowserMedia,info=media.info();
+ assert.strictEqual(info.time,120);assert.strictEqual(info.subs.map(s=>s.url).join(),'https://cdn.example/en.vtt','Only real subtitle tracks are passed on');
+ const pick=async urls=>(await media.probe(urls)).url;
+ assert.strictEqual(await pick(['https://cdn.example/ep2/1080/index.m3u8','https://cdn.example/ep2/master.m3u8','https://cdn.example/ep1/master.m3u8']),'https://cdn.example/ep2/master.m3u8','The quality list that names the newest playlist is chosen');
+ assert.strictEqual(await pick(['https://cdn.example/ep2/audio/index.m3u8','https://cdn.example/ep1/master.m3u8','https://cdn.example/ep2/master.m3u8']),'https://cdn.example/ep2/master.m3u8','A separate audio playlist leads to its quality list too');
+ assert.strictEqual(await pick(['https://cdn.example/solo.m3u8','https://cdn.example/ep1/master.m3u8']),'https://cdn.example/solo.m3u8','An older episode\'s list is not used for a newer single playlist');
+ assert.strictEqual(await pick(['https://cdn.example/gone.m3u8']),'https://cdn.example/gone.m3u8','An unreadable playlist is still passed on');
+ assert(media.hold());assert(paused,'The page\'s copy is paused while the viewer shows it');
+ v.play();assert(paused,'The site starting it again by itself is kept quiet');assert(!sent.length);
+ media.release({time:300});assert.strictEqual(time,300,'The page continues from where the viewer got to');assert(paused);
+ media.hold();media.finish();assert(time>1399&&!paused,'At the end the page is sent to its end, playing');assert(!sent.length,'That push is not taken for a new video');
+ time=3;v.dispatchEvent(new w.Event('playing'));assert.strictEqual(sent.at(-1).event,'playing','The next video in the same element is reported');
+ dom.window.close();
+ console.log('PASS: viewer hand-over (playlist choice, hold, release, finish, next video).');
+})().catch(error=>{console.error(error);process.exit(1);});

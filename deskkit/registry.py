@@ -11,9 +11,11 @@ PORTS = {
     'stream_wall': 8791,   # stream_wall.py: /wall and the control page
     'market_wall': 8792,   # market_wall.py: /wall and the control page
     'pause_key': 8797,     # media_pause_key.py: the Fill Browser Video add-on waits here (extensions only)
+    'video_viewer': 8798,  # bin\video_viewer.exe: the add-on hands a tab's video over here (extensions only)
 }
 
-# Mutex names: a helper holds its name while it runs (deskkit.app).
+# Mutex names: a helper holds its name while it runs (deskkit.app). The native helpers in rust/ claim the same
+# names (rust/src/lib.rs, mod mutex): change a name in both places.
 MUTEX = {
     'market_wall': 'Local\\PepsiMarketWall',
     'market_wall_site': 'Local\\PepsiWallSite',
@@ -25,6 +27,7 @@ MUTEX = {
     'pause_key': 'Local\\PepsiPauseMediaKey',
     'nova_mic_button': 'Local\\PepsiNovaMicButton',
     'screen_translate': 'Local\\PepsiScreenTranslate',
+    'video_viewer': 'Local\\PepsiVideoViewer',  # bin\video_viewer.exe (Rust only)
     'privacy': 'Local\\Pepsi.MonitorPrivacy',   # MessengerDock/MonitorPrivacy.exe (C#)
 }
 
@@ -34,19 +37,20 @@ TITLES = {
     'market_wall': 'Market Wall',
     'market_wall_site': 'Wall Site',
     'stream_wall': 'Stream Wall',
+    'video_viewer': 'Video Viewer',
 }
 
 # Keys and buttons taken system-wide, and by whom. A key listed here does not reach other programs while its
 # owner runs. Nothing in this folder may claim a key that is not listed; add it first.
 KEYS = {
-    'Pause': 'media_pause_key.py: play or pause the current media',
+    'Pause': 'media_pause_key (bin exe or .py): play or pause the current media',
     'Scroll Lock': 'MonitorPrivacy.exe: black out Messenger Dock',
     'Home': 'MonitorPrivacy.exe: black out the Stream Wall (M2 in SteelSeries GG)',
     'End': 'MonitorPrivacy.exe: black out the Market Wall (M5)',
     'Page Down': 'MonitorPrivacy.exe: black out every monitor',
     'Page Up': 'screen_translate.py: select a region to translate',
     'F24': "Nova: her mic key, pressed for you by Mouse Button 5",
-    'Mouse Button 5': "nova_mic_button.py: Nova's mic on and off, while she runs",
-    'Mouse Button 4': 'librewolf_mute.pyw (home folder): mute LibreWolf',
-    'Alt+Shift+V': 'Fill Browser Video add-on: fill the window with the video (in the browser only)',
+    'Mouse Button 5': "nova_mic_button (bin exe or .py): Nova's mic on and off, while she runs",
+    'Mouse Button 4': "librewolf_mute (bin exe): press Hang up, else Call now, in the Market Wall's calling tool while it shows; else mute the Video Viewer only",
+    'Alt+Shift+V': 'Fill Browser Video add-on: video to the Video Viewer, or fill the window (in the browser only)',
 }

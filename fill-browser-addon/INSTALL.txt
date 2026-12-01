@@ -1,5 +1,27 @@
-FILL BROWSER VIDEO 1.4.15
+FILL BROWSER VIDEO 1.5.3
 
+VIDEO VIEWER (Firefox)
+In Firefox the player's fullscreen button, the F key, a double-click on the
+video, the toolbar button and Alt+Shift+V hand the video to the Video Viewer
+helper (bin\video_viewer.exe in the Pepsi folder). It plays there, in the place
+video-viewer.json names, from where the page had got to, with the page's
+subtitles; the page's own copy is paused. Press the same button again to take
+the video back into the page. In the viewer: Esc or q closes it and the page is
+moved to where the viewer got to; mpv's keys and on-screen controls work (space,
+arrows, m, v for subtitles, j to change subtitle track, 9/0 volume). When an
+episode ends the page is sent to its end too, and if the site starts the next
+one it follows into the viewer. The Pause key plays and pauses the viewer.
+If the helper is not running or cannot play the video, the browser window is
+filled instead and the toolbar button shows "!" with the reason.
+The choice (viewer / fill the window / automatic) is on the add-on's options
+page: about:addons > Fill Browser Video > Preferences. Automatic means the
+viewer in Firefox and window fill in LibreWolf.
+The add-on notes the playlist addresses a tab asks for so it can pass the
+right one on; it needs "access your data for all websites" for that, since the
+streams come from other hosts than the page. Nothing leaves the computer: the
+only place it sends anything is the helper on 127.0.0.1.
+
+WINDOW FILL (LibreWolf)
 Click the player's fullscreen button to toggle video filling the current browser
 window. AnimDL fills the window by itself, without this add-on. The usual F shortcut and
 video double-click also use window mode on supported players. Escape exits.
@@ -30,5 +52,6 @@ switches are under about:addons > Fill Browser Video > Permissions. The browser
 appearance CSS is a separate installed profile file; changes to that file need a
 LibreWolf restart. Updating only the extension needs a page refresh.
 
-This is a local unsigned extension. Permanent installation requires Mozilla
-signing unless your LibreWolf already permits unsigned extensions.
+Firefox only installs the copy Mozilla has signed: tools\sign_addon.ps1 makes
+it ("Fill Browser Video signed.xpi"; open that file in Firefox). LibreWolf
+takes either copy.
