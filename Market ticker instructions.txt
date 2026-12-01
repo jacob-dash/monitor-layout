@@ -25,8 +25,9 @@ read only). If that sign-in has lapsed the card asks you to open Claude Code; a 
 amber dot means the figures are from the last good check. Set "right": "today" in
 market-ticker.json to put today's calendar back there instead.
 
-Weather and today: the left end of the strip shows the current weather, today's
-high/low and the next few hours; with "right": "today" the right end shows today's
+Weather and today: the left end of the strip shows the current weather (in °F with
+°C beside it, also for feels-like and each coming hour), today's high/low and the
+next few hours; with "right": "today" the right end shows today's
 holidays, events still to come, reminders and anime episodes (two at a time, paging
 every 6 seconds; if today is light it adds the next days' items in grey). Both come from Nova's morning
 brief (http://localhost:8777/api/brief, read every 5 minutes; Nova caches it, and
