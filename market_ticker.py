@@ -1,6 +1,8 @@
-"""Strip along the bottom of the left monitor: the weather and today's calendar from Nova's morning brief
-at either end, and hardware figures (CPU, GPU, VRAM, RAM, disk, network) in the middle, or, with
-"middle": "prices" in market-ticker.json, the scrolling price tape. No account or API key."""
+"""Strip along the bottom of the left monitor: the weather from Nova's morning brief at the left end, Claude's
+weekly limits at the right end ("right": "today" in market-ticker.json puts today's calendar back there), and
+hardware figures (CPU, GPU, VRAM, RAM, disk, network) in the middle, or, with "middle": "prices", the
+scrolling price tape. The prices and weather need no account or API key; the Claude limits read Claude
+Code's own sign-in."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from collections import deque
@@ -22,7 +24,7 @@ CONFIG = BASE / 'market-ticker.json'
 STOP = BASE / 'market-ticker.stop'
 STATE = BASE / 'market-ticker-state.json'
 NOVA = f"http://127.0.0.1:{registry.PORTS['nova']}"
-WEATHER_WIDTH, TODAY_WIDTH = 560, 600
+WEATHER_WIDTH, TODAY_WIDTH, CLAUDE_WIDTH = 560, 600, 220
 # NewsMap's palette (public/style.css): --text, --muted, --border, --accent, --bg, --surface, --text-2.
 TEXT, DIM, LINE, ACCENT, BACK = '#ece8e1', '#8a847a', '#3a3834', '#d97757', '#1b1a18'
 SURFACE, TEXT_2 = '#22211e', '#b8b2a8'
@@ -267,7 +269,15 @@ class Ticker:
         self.brief, self.brief_error = None, None
         self.use_brief = self.config.get('brief', True)
         self.left = WEATHER_WIDTH if self.use_brief else 0
-        self.right = self.width - (TODAY_WIDTH if self.use_brief else 0)
+        # The right end: Claude's weekly limits (default), or today's calendar from the brief.
+        self.right_mode = self.config.get('right', 'claude')
+        if self.right_mode == 'claude':
+            right_width = CLAUDE_WIDTH
+        else:
+            right_width = TODAY_WIDTH if self.use_brief else 0
+            self.right_mode = 'today' if self.use_brief else None
+        self.right = self.width - right_width
+        self.claude, self.claude_error = None, None
         self.temp_font = fonts.Font(family='Segoe UI', size=-30, weight='bold')
         self.sky_font = fonts.Font(family='Segoe UI', size=-15, weight='bold')
         self.detail_font = fonts.Font(family='Segoe UI', size=-13)
@@ -312,6 +322,8 @@ class Ticker:
             threading.Thread(target=self.poll, daemon=True).start()
         if self.use_brief:
             threading.Thread(target=self.poll_brief, daemon=True).start()
+        if self.right_mode == 'claude':
+            threading.Thread(target=self.poll_claude, daemon=True).start()
         self.root.after(0, self.draw)
         self.root.after(1000, self.housekeeping)
 
@@ -333,6 +345,59 @@ class Ticker:
                     self.brief_error = str(error)
                 wait = 60
             self.shutdown.wait(wait)
+
+    def poll_claude(self):
+        from deskkit import claude_usage
+        while not self.shutdown.is_set():
+            try:
+                found = claude_usage.fetch()
+                with self.lock:
+                    self.claude, self.claude_error = found, None
+                wait = self.config.get('claude_refresh_seconds', 300)
+            except claude_usage.UsageError as error:
+                with self.lock:
+                    self.claude_error = str(error)    # keeps the last figures, if any
+                wait = error.retry
+            self.shutdown.wait(wait)
+
+    def draw_claude(self):
+        """Claude's weekly limits, a row each: the name, the percentage used and a meter."""
+        canvas, center, end = self.canvas, self.height / 2, self.width - 8
+        with self.lock:
+            found, error = self.claude, self.claude_error
+        self.tile(self.right + GAP, end)
+        x, room = self.right + GAP + 12, end - self.right - GAP - 24
+        if not found:
+            canvas.create_text(x, center - 10, text='CLAUDE', fill=DIM, font=self.label_font, anchor='w')
+            canvas.create_text(x, center + 10, text=self.fit(error or 'Checking usage…', self.detail_font, room),
+                               fill=DIM, font=self.detail_font, anchor='w')
+            return
+        rows = found[:2]
+        label_width = max(self.label_font.measure(limit['label']) for limit in rows)
+        value_width = self.hour_font.measure('100%')
+        for row, limit in enumerate(rows):
+            y = center - 11 + row * 22 if len(rows) > 1 else center
+            canvas.create_text(x, y, text=limit['label'], fill=DIM, font=self.label_font, anchor='w')
+            value_x = x + label_width + 8
+            color = self.draw_meter(value_x + value_width + 10, x + room, y, limit['percent'])
+            canvas.create_text(value_x + value_width, y, text=f"{limit['percent']}%", fill=color,
+                               font=self.hour_font, anchor='e')
+        if error:    # figures are from the last good check
+            canvas.create_oval(end - 9, INSET + 5, end - 5, INSET + 9, fill=WARN, outline='')
+
+    def draw_ends(self):
+        """Whatever sits at the two ends: the brief's weather (and calendar), Claude's limits."""
+        if self.prices:    # cover the tape where it runs under the ends, fading into them
+            if self.left:
+                self.canvas.create_rectangle(0, 0, self.left, self.height, fill=BACK, outline='')
+            if self.right < self.width:
+                self.canvas.create_rectangle(self.right, 0, self.width, self.height, fill=BACK, outline='')
+            self.canvas.create_image(self.left, 0, image=self.edge_left, anchor='nw')
+            self.canvas.create_image(self.right - 28, 0, image=self.edge_right, anchor='nw')
+        if self.use_brief:
+            self.draw_brief()
+        if self.right_mode == 'claude':
+            self.draw_claude()
 
     def emoji(self, icon, size):
         """A colour emoji as a Tk image (Tk itself draws them flat or not at all)."""
@@ -463,19 +528,16 @@ class Ticker:
     def draw_brief(self):
         with self.lock:
             brief, error = self.brief, self.brief_error
-        if self.prices:    # cover the tape where it runs under the two ends
-            self.canvas.create_rectangle(0, 0, self.left, self.height, fill=BACK, outline='')
-            self.canvas.create_rectangle(self.right, 0, self.width, self.height, fill=BACK, outline='')
-            self.canvas.create_image(self.left, 0, image=self.edge_left, anchor='nw')
-            self.canvas.create_image(self.right - 28, 0, image=self.edge_right, anchor='nw')
         if brief is None:
             self.tile(8, self.left - GAP)
-            self.tile(self.right + GAP, self.width - 8)
+            if self.right_mode == 'today':
+                self.tile(self.right + GAP, self.width - 8)
             note = 'Waiting for Nova\'s brief…' if not error else 'Brief unavailable (is Nova running?)'
             self.canvas.create_text(26, self.height / 2, text=note, fill=DIM, font=self.detail_font, anchor='w')
             return
         self.draw_weather(brief['weather'])
-        self.draw_today(brief['today'])
+        if self.right_mode == 'today':
+            self.draw_today(brief['today'])
 
     def hide_taskbar(self):
         for hwnd in taskbars(self.rect):
@@ -584,8 +646,7 @@ class Ticker:
                 value_x = x + label_width + 8
                 color = TEXT if meter is None else self.draw_meter(value_x + value_width + 12, x + room, y, meter)
                 canvas.create_text(value_x, y, text=value, fill=color, font=self.hour_font, anchor='w')
-        if self.use_brief:
-            self.draw_brief()
+        self.draw_ends()
         canvas.create_line(0, 0, self.width, 0, fill=LINE)
         self.root.after(1000, self.draw)
 
@@ -641,11 +702,7 @@ class Ticker:
                             self.canvas.create_oval(ex-2,ey-2,ex+2,ey+2,fill=color,outline='')
                     self.canvas.create_line(x+width-1,17,x+width-1,self.height-17,fill='#3a3834')
                 x += width
-        if self.use_brief:
-            self.draw_brief()
-        else:
-            self.canvas.create_image(0,0,image=self.edge_left,anchor='nw')
-            self.canvas.create_image(self.width-28,0,image=self.edge_right,anchor='nw')
+        self.draw_ends()
         self.canvas.create_line(0,0,self.width,0,fill='#3a3834')
         self.root.after(20,self.draw)
 
