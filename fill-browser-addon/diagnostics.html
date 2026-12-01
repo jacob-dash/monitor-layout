@@ -1,1 +1,11 @@
-<!doctype html><meta charset="utf-8"><title>Player diagnostics</title><pre id="output">Reading player bounds...</pre><script src="diagnostics.js"></script>
+<!doctype html><meta charset="utf-8"><title>Fill Browser Video</title>
+<style>body{font:14px system-ui;margin:24px;max-width:900px}label{display:block;margin:0 0 6px}select{font:inherit;padding:4px}p{color:#666}</style>
+<label for="mode">The fullscreen button on a supported player:</label>
+<select id="mode">
+ <option value="auto">Automatic (Firefox: Video Viewer, LibreWolf: fill the window)</option>
+ <option value="viewer">Play in the Video Viewer</option>
+ <option value="fill">Fill the browser window</option>
+</select>
+<p>The Video Viewer is the helper binideo_viewer.exe in the Pepsi folder. When it is not running, or cannot play a video, the browser window is filled instead.</p>
+<h3>Player diagnostics</h3>
+<pre id="output">Reading player bounds...</pre><script src="diagnostics.js"></script>

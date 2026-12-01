@@ -102,7 +102,7 @@ body.compact .bcell .l, body.compact .bcell .v, body.compact .sec { font-size: 1
 #grid { min-width: 0; min-height: 0; display: grid; gap: 6px; padding: 6px; background: #101210; }
 #empty { grid-column: 1 / -1; grid-row: 1 / -1; background: var(--canvas); display: grid; place-items: center; color: var(--muted); font-size: 16px;
          text-align: center; padding: 0 40px; }
-.tile { background: linear-gradient(155deg, #222521, var(--canvas) 65%); min-width: 0; min-height: 0; overflow: hidden; container-type: size;
+.tile { background: var(--canvas); min-width: 0; min-height: 0; overflow: hidden; container-type: size;
         border: 1px solid var(--line); border-radius: 7px; transition: border-color .15s; }
 .tile:hover { border-color: #62695b; }
 .tile.stale .price { opacity: .5; }

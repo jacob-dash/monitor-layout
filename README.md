@@ -140,6 +140,7 @@ Press **Page Up**, drag a rectangle around text on any monitor, and release. A p
 ## Hotkeys
 
 - **Pause key** plays or pauses video in LibreWolf only, without moving focus (through the add-on when possible, otherwise LibreWolf's media session).
+- **Mouse Button 4** mutes and unmutes the Video Viewer only. While the Market Wall shows its calling tool, a press instead clicks the page's **Hang up** during a call or its **Call now** otherwise, and leaves the viewer's sound alone; with neither button on the page it mutes as usual. Modifier keys always pass through.
 - **Mouse Button 5** toggles Nova's listening while she runs, and is a normal Forward button when she doesn't. Modifier keys always pass through.
 
 ## Look and feel

@@ -2,6 +2,7 @@
 undefined, the tests pass, and the pages' scripts parse. Run  Check.cmd  or  python tools/check.py.
 Touches nothing that is running. Exit code 0 when everything passed."""
 import importlib.util
+import os
 from pathlib import Path
 import py_compile
 import shutil
@@ -10,7 +11,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parent.parent
 PYTHON = [path for folder in ('.', 'deskkit', 'tests', 'tools', 'start-menu') for path in sorted((ROOT / folder).glob('*.py'))]
-SCRIPTS = [path for folder in ('market-wall', 'stream-wall') for path in sorted((ROOT / folder).glob('*.js'))]
+SCRIPTS = [path for folder in ('market-wall', 'stream-wall', 'fill-browser-addon') for path in sorted((ROOT / folder).glob('*.js'))]
 
 
 def step(name, ok, detail=''):
@@ -50,6 +51,15 @@ def main():
             print('skip   Stream Wall player lifecycle: jsdom is not installed')
     else:
         print('skip   page scripts: node is not installed')
+
+    cargo = shutil.which('cargo')
+    if cargo:
+        # The build folder stays out of this (OneDrive) folder, as in rust/build.ps1.
+        target = os.environ.get('PEPSI_TARGET_DIR') or str(Path(os.environ.get('LOCALAPPDATA') or ROOT / 'rust') / 'PepsiHelpers' / 'target')
+        passed.append(step('native helpers build and pass their tests', *run(
+            cargo, 'test', '--release', '--manifest-path', str(ROOT / 'rust' / 'Cargo.toml'), '--target-dir', target)))
+    else:
+        print('skip   native helpers: cargo is not installed')
 
     print('All checks passed.' if all(passed) else 'Something failed; see above.')
     return 0 if all(passed) else 1
