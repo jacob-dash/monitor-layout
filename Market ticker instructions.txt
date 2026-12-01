@@ -17,8 +17,9 @@ Hover pauses scrolling. Move away to resume. Right-click for pause, refresh,
 or Close ticker and restore taskbar. Escape closes it when it has keyboard focus.
 
 Claude limits: since 2026-12-01 the right end of the strip shows Claude's weekly
-limits, a row each with a meter: WEEK (all models) and the per-model weekly limit
-(FABLE). They are the figures Claude Code's /usage screen shows, read every 5 minutes
+limits as the percentage still left, a row each with a meter of what is left (amber
+at 30% left, red at 10%): WEEK (all models) and the per-model weekly limit (FABLE).
+They come from the figures Claude Code's /usage screen shows, read every 5 minutes
 (claude_refresh_seconds) with Claude Code's own sign-in (~/.claude/.credentials.json,
 read only). If that sign-in has lapsed the card asks you to open Claude Code; a small
 amber dot means the figures are from the last good check. Set "right": "today" in
