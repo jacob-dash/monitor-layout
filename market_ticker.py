@@ -46,6 +46,10 @@ def stat_tiles(modules, disks=False):
             tiles.append([rows[member] for member in group if member in rows])
     return tiles
 
+def remaining(used):
+    """Percent of a limit still left, given the percent used."""
+    return max(0, min(100, 100 - round(used)))
+
 def icon_kind(code):
     """A WMO weather code (what Nova's brief carries) as one of the strip's drawn icons, or None."""
     if not isinstance(code, int):
@@ -361,7 +365,8 @@ class Ticker:
             self.shutdown.wait(wait)
 
     def draw_claude(self):
-        """Claude's weekly limits, a row each: the name, the percentage used and a meter."""
+        """Claude's weekly limits, a row each: the name, the percentage still left and a meter of what is left
+        (amber at 30% left, red at 10%)."""
         canvas, center, end = self.canvas, self.height / 2, self.width - 8
         with self.lock:
             found, error = self.claude, self.claude_error
@@ -374,14 +379,20 @@ class Ticker:
             return
         rows = found[:2]
         label_width = max(self.label_font.measure(limit['label']) for limit in rows)
-        value_width = self.hour_font.measure('100%')
+        value_width = self.hour_font.measure('100% left')
         for row, limit in enumerate(rows):
             y = center - 11 + row * 22 if len(rows) > 1 else center
             canvas.create_text(x, y, text=limit['label'], fill=DIM, font=self.label_font, anchor='w')
             value_x = x + label_width + 8
-            color = self.draw_meter(value_x + value_width + 10, x + room, y, limit['percent'])
-            canvas.create_text(value_x + value_width, y, text=f"{limit['percent']}%", fill=color,
-                               font=self.hour_font, anchor='e')
+            left = remaining(limit['percent'])
+            level = BAD if left <= 10 else WARN if left <= 30 else ACCENT
+            x0, x1 = value_x + value_width + 10, x + room
+            canvas.create_line(x0 + 1, y, x1 - 1, y, fill=LINE, width=3, capstyle='round')
+            if left:
+                canvas.create_line(x0 + 1, y, x0 + 1 + (x1 - x0 - 2) * left / 100, y, fill=level, width=3,
+                                   capstyle='round')
+            canvas.create_text(value_x + value_width, y, text=f'{left}% left',
+                               fill=TEXT if level == ACCENT else level, font=self.hour_font, anchor='e')
         if error:    # figures are from the last good check
             canvas.create_oval(end - 9, INSET + 5, end - 5, INSET + 9, fill=WARN, outline='')
 
