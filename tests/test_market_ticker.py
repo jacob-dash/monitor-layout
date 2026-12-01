@@ -69,3 +69,6 @@ if __name__ == '__main__':
 class Remaining(unittest.TestCase):
     def test_shows_what_is_left(self):
         self.assertEqual([t.remaining(u) for u in (15, 22.4, 0, 100, 130)], [85, 78, 100, 0, 0])
+
+    def test_celsius(self):
+        self.assertEqual([t.celsius(f) for f in (32, 55, 70, 14, -40)], [0, 13, 21, -10, -40])
