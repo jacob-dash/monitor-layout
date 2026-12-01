@@ -24,7 +24,8 @@ CONFIG = BASE / 'market-ticker.json'
 STOP = BASE / 'market-ticker.stop'
 STATE = BASE / 'market-ticker-state.json'
 NOVA = f"http://127.0.0.1:{registry.PORTS['nova']}"
-WEATHER_WIDTH, TODAY_WIDTH, CLAUDE_WIDTH = 560, 600, 220
+WEATHER_WIDTH, TODAY_WIDTH, CLAUDE_WIDTH = 660, 600, 220
+NOW_WIDTH = 410    # the current-weather tile inside WEATHER_WIDTH; the hours take the rest
 # NewsMap's palette (public/style.css): --text, --muted, --border, --accent, --bg, --surface, --text-2.
 TEXT, DIM, LINE, ACCENT, BACK = '#ece8e1', '#8a847a', '#3a3834', '#d97757', '#1b1a18'
 SURFACE, TEXT_2 = '#22211e', '#b8b2a8'
@@ -45,6 +46,10 @@ def stat_tiles(modules, disks=False):
             used.update(group)
             tiles.append([rows[member] for member in group if member in rows])
     return tiles
+
+def celsius(fahrenheit):
+    """Nova's brief gives °F; the strip shows °C beside it."""
+    return round((fahrenheit - 32) * 5 / 9)
 
 def remaining(used):
     """Percent of a limit still left, given the percent used."""
@@ -283,6 +288,7 @@ class Ticker:
         self.right = self.width - right_width
         self.claude, self.claude_error = None, None
         self.temp_font = fonts.Font(family='Segoe UI', size=-30, weight='bold')
+        self.metric_font = fonts.Font(family='Segoe UI', size=-22, weight='bold')
         self.sky_font = fonts.Font(family='Segoe UI', size=-15, weight='bold')
         self.detail_font = fonts.Font(family='Segoe UI', size=-13)
         self.hour_font = fonts.Font(family='Consolas', size=-14, weight='bold')
@@ -470,14 +476,17 @@ class Ticker:
                                fill=DIM, font=self.detail_font, anchor='w')
             return
         hours = (weather.get('hours') or [])[1:5]
-        split = 314 if hours else end
+        split = NOW_WIDTH if hours else end
         self.tile(8, split)
         icon = self.sky_icon(now, 38)
         if icon:
             canvas.create_image(40, center, image=icon)
-        temp = f"{now['temp']}°"
+        temp = f"{now['temp']}°F"
         canvas.create_text(68, center - 1, text=temp, fill=TEXT, font=self.temp_font, anchor='w')
-        x = 78 + self.temp_font.measure(temp)
+        x = 76 + self.temp_font.measure(temp)
+        metric = f"{celsius(now['temp'])}°C"
+        canvas.create_text(x, center - 1, text=metric, fill=TEXT_2, font=self.metric_font, anchor='w')
+        x += self.metric_font.measure(metric) + 12
         limit = split - 14
         day = (weather.get('days') or [{}])[0]
         sky = self.fit(bmp(now.get('sky', '')).capitalize(), self.sky_font, limit - x)
@@ -486,9 +495,10 @@ class Ticker:
         rain_x = x + self.sky_font.measure(sky) + 10
         if rain and rain_x + self.detail_font.measure(rain) <= limit:
             canvas.create_text(rain_x, center - 11, text=rain, fill=RAIN, font=self.detail_font, anchor='w')
-        detail = f"Feels {now.get('feels', '?')}°"
+        feels = now.get('feels')
+        detail = f"Feels {feels}°F / {celsius(feels)}°C" if isinstance(feels, (int, float)) else 'Feels ?'
         if 'hi' in day:
-            detail += f"  ·  ↑{day['hi']}°  ↓{day['lo']}°"
+            detail += f"  ·  ↑{day['hi']}° ↓{day['lo']}°"
         canvas.create_text(x, center + 11, text=self.fit(detail, self.detail_font, limit - x),
                            fill=DIM, font=self.detail_font, anchor='w')
         if not hours:
@@ -497,13 +507,16 @@ class Ticker:
         column = (end - split - GAP - 12) / 4
         for i, hour in enumerate(hours):
             middle = split + GAP + 6 + column * (i + .5)
-            canvas.create_text(middle, center - 12, text=hour.get('time', ''), fill=DIM, font=self.small_font)
-            temp = f"{hour.get('temp', '')}°"
+            canvas.create_text(middle, center - 18, text=hour.get('time', ''), fill=DIM, font=self.small_font)
+            value = hour.get('temp')
+            temp = f"{value}°"
             x = middle - (25 + self.hour_font.measure(temp)) / 2
             small = self.sky_icon(hour, 20)
             if small:
-                canvas.create_image(x + 10, center + 11, image=small)
-            canvas.create_text(x + 25, center + 11, text=temp, fill=TEXT, font=self.hour_font, anchor='w')
+                canvas.create_image(x + 10, center, image=small)
+            canvas.create_text(x + 25, center, text=temp, fill=TEXT, font=self.hour_font, anchor='w')
+            if isinstance(value, (int, float)):
+                canvas.create_text(middle, center + 18, text=f"{celsius(value)}°C", fill=TEXT_2, font=self.small_font)
 
     def draw_today(self, today):
         canvas, center, x0, end = self.canvas, self.height / 2, self.right + GAP + 18, self.width - 8
