@@ -1,4 +1,5 @@
-async function toggle(tab) {
+// ---- window fill: the video takes over the browser window ----
+async function fill(tab, forced) {
   if (!tab || !Number.isInteger(tab.id)) return;
   try {
     await browser.scripting.insertCSS({target:{tabId:tab.id},files:['player.css'],origin:'USER'});
@@ -7,30 +8,346 @@ async function toggle(tab) {
       func:()=>window.__fillBrowserController.toggle()});
     const state=results[0]?.result;
     if(!state||state.error)throw new Error(state?.error||'No player response.');
-    await browser.action.setBadgeText({tabId:tab.id,text:''});
-    await browser.action.setTitle({tabId:tab.id,title:'Fill browser video (Alt+Shift+V)'});
+    if(!forced)await flag(tab,'');
   } catch(error) {
-    await browser.action.setBadgeText({tabId:tab.id,text:'!'});
-    await browser.action.setTitle({tabId:tab.id,title:'Fill browser: '+error.message});
+    await flag(tab,error.message);
   }
 }
+// A "!" on the toolbar button, with the reason as its tooltip; '' clears it.
+async function flag(tab,reason){
+  try{
+    await browser.action.setBadgeText({tabId:tab.id,text:reason?'!':''});
+    await browser.action.setTitle({tabId:tab.id,title:reason?'Fill browser: '+reason:'Fill browser video (Alt+Shift+V)'});
+  }catch(error){}
+}
+
+// ---- which way a fullscreen press goes ----
+// "viewer": the video is handed to the Video Viewer helper (bin\video_viewer.exe)
+// and paused in the page. "fill": it fills the browser window. Left on "auto",
+// Firefox uses the viewer and LibreWolf fills its window, as it always has.
+let chosenMode=null;
+async function mode(){
+  if(chosenMode)return chosenMode;
+  let saved='auto';
+  try{saved=(await browser.storage.local.get('mode')).mode||'auto';}catch(error){}
+  if(saved==='auto'){
+    try{saved=(await browser.runtime.getBrowserInfo()).name==='Firefox'?'viewer':'fill';}catch(error){saved='fill';}
+  }
+  return chosenMode=saved;
+}
+browser.storage?.onChanged.addListener(()=>{chosenMode=null;});
+
+// ---- the streams each tab has asked for ----
+// A player's video element only shows a "blob:" address; the real one is the
+// playlist the page fetched. Those are noted per tab as they go by, with the
+// headers the site's servers expect, so the viewer can ask for the same thing.
+const PLAYLIST=/\.(m3u8|mpd)(?:$|[?#&])/i, SUBTITLE=/\.(vtt|srt|ass|ssa)(?:$|[?#&])/i;
+const NOT_SUBTITLE=/thumb|sprite|preview|storyboard|chapter/i;
+const STREAM_SITE=/(^|\.)(youtube\.com|youtube-nocookie\.com|youtu\.be|twitch\.tv)$/;
+const VIEWER='http://127.0.0.1:8798', HELPER='http://127.0.0.1:8797';
+const post=(base,path,body)=>fetch(base+path,{method:'POST',body:JSON.stringify(body||{})}).then(r=>r.json());
+const helper=(path,body)=>post(HELPER,path,body);
+const viewer=(path,body)=>post(VIEWER,path,body);
+let seen=new Map();        // tab id -> {lists:[{url,frameId,at,headers}], subs:[{url,frameId,at}]}
+const asked=new Map();     // request id -> headers, until the answer shows what it was
+let session=null;          // what the viewer is showing: {id,tabId,frameId,version,detached,ended}
+let busy=false, watching=false, saving=0;
+// How long the viewer took to have a picture ready the last two times, in seconds
+// (YouTube and Twitch are worked out by yt-dlp first, which takes longer). The
+// quicker of the two is what the next hand-over allows for.
+const leads={site:[2.9,2.9],list:[2,2]};
+browser.storage?.local.get('leads').then(kept=>{
+  for(const kind of Object.keys(leads))if(Array.isArray(kept.leads?.[kind])&&kept.leads[kind].length===2)leads[kind]=kept.leads[kind];
+}).catch(()=>{});
+const lastToggle=new Map();
+// The background script is unloaded when idle; what it knew is kept for its return.
+const store=browser.storage?.session;
+const ready=(async()=>{
+  try{
+    const kept=await store.get(['seen','session']);
+    if(kept.seen)seen=new Map(kept.seen);
+    if(kept.session){session=kept.session;watch();}
+  }catch(error){}
+})();
+function save(){
+  if(!store)return;
+  clearTimeout(saving);
+  saving=setTimeout(()=>{store.set({seen:[...seen.entries()],session}).catch(()=>{});},400);
+}
+function tabRecord(tabId){
+  if(!seen.has(tabId))seen.set(tabId,{lists:[],subs:[]});
+  return seen.get(tabId);
+}
+function note(kind,details,headers){
+  const list=tabRecord(details.tabId)[kind];
+  const old=list.findIndex(entry=>entry.url===details.url);
+  const first=old>=0?list.splice(old,1)[0].at:Date.now();
+  list.push({url:details.url,frameId:details.frameId,at:first,headers});
+  if(list.length>40)list.shift();
+  save();
+}
+function wanted(requestHeaders){
+  const headers={};
+  for(const header of requestHeaders||[]){
+    const name=header.name.toLowerCase();
+    if(name==='referer')headers.Referer=header.value;
+    if(name==='origin')headers.Origin=header.value;
+    if(name==='user-agent')headers['User-Agent']=header.value;
+  }
+  return headers;
+}
+function left(tabId){
+  // The page the viewer's video came from is gone. The video plays on; there is
+  // no page to hand it back to, and a new video in the tab takes its place.
+  seen.delete(tabId);
+  if(session&&session.tabId===tabId)session.detached=true;
+  save();
+}
+const requests={urls:['<all_urls>'],types:['main_frame','sub_frame','xmlhttprequest','media','other']};
+browser.webRequest?.onSendHeaders.addListener(details=>{
+  if(details.tabId<0)return;
+  ready.then(()=>{
+    if(details.type==='main_frame'){left(details.tabId);return;}
+    if(details.type==='sub_frame'){
+      // A frame loading a new page (an embed moving to the next episode).
+      const record=seen.get(details.tabId);
+      if(record)for(const kind of ['lists','subs'])record[kind]=record[kind].filter(entry=>entry.frameId!==details.frameId);
+      return;
+    }
+    const headers=wanted(details.requestHeaders);
+    if(PLAYLIST.test(details.url))note('lists',details,headers);
+    else if(SUBTITLE.test(details.url)){if(!NOT_SUBTITLE.test(details.url))note('subs',details,headers);}
+    else if(details.type==='xmlhttprequest'){
+      asked.set(details.requestId,headers);
+      if(asked.size>300)asked.delete(asked.keys().next().value);
+    }
+  });
+},requests,['requestHeaders']);
+// Playlists whose address does not say what they are, known by their type.
+browser.webRequest?.onHeadersReceived.addListener(details=>{
+  const headers=asked.get(details.requestId);
+  if(!headers||details.tabId<0)return;
+  asked.delete(details.requestId);
+  const type=(details.responseHeaders||[]).find(header=>header.name.toLowerCase()==='content-type')?.value||'';
+  if(/mpegurl|dash\+xml/i.test(type))ready.then(()=>note('lists',details,headers));
+},{urls:['<all_urls>'],types:['xmlhttprequest']},['responseHeaders']);
+browser.tabs?.onRemoved.addListener(tabId=>{
+  ready.then(()=>{
+    seen.delete(tabId);lastToggle.delete(tabId);
+    if(session&&session.tabId===tabId){session=null;viewer('/stop').catch(()=>{});}
+    save();
+  });
+});
+
+// ---- handing a tab's video to the viewer ----
+// Run one of viewer.js's functions in a frame (or in every frame when frameId is null).
+async function inFrames(tabId,frameId,name,argument){
+  const target=frameId===null?{tabId,allFrames:true}:{tabId,frameIds:[frameId]};
+  try{
+    return await browser.scripting.executeScript({target,
+      func:(name,argument)=>window.__fillBrowserMedia?window.__fillBrowserMedia[name](argument):null,
+      args:[name,argument===undefined?null:argument]});
+  }catch(error){return [];}
+}
+// What to ask the viewer for, given the frame holding the video.
+async function request(tab,frame){
+  const info=frame.result;
+  const title=(tab.title||'').replace(/^\[Window Video\] /,'');
+  const common={title,page:info.url,volume:info.volume,muted:info.muted,rate:info.rate,
+    time:info.live?0:info.time};
+  let host='';
+  try{host=new URL(info.url).hostname;}catch(error){}
+  // YouTube and Twitch: the viewer works the stream out from the page's address.
+  if(STREAM_SITE.test(host)){
+    // Only the video itself, not the playlist or the moment the link carried.
+    let url=info.url;
+    try{const video=new URL(url).searchParams.get('v');if(/youtube\.com$/.test(host)&&video)url='https://www.youtube.com/watch?v='+encodeURIComponent(video);}catch(error){}
+    return {...common,url};
+  }
+  const record=seen.get(tab.id)||{lists:[],subs:[]};
+  const pageHeaders={Referer:info.url,'User-Agent':info.agent};
+  let chosen=null, since=0;
+  if(/^https?:/.test(info.src)){
+    chosen={url:info.src,headers:pageHeaders};
+  }else{
+    // Newest first; this frame's own requests before the rest of the tab's.
+    const own=record.lists.filter(entry=>entry.frameId===frame.frameId).reverse();
+    const lists=own.length?own:[...record.lists].reverse();
+    if(!lists.length)return {error:'No stream has been seen on this page yet. Reload the page and try again.'};
+    const probed=(await inFrames(tab.id,frame.frameId,'probe',lists.map(entry=>entry.url)))[0]?.result;
+    chosen=lists.find(entry=>entry.url===probed?.url)||lists[0];
+    since=chosen.at-15000;
+    // One quality out of the list of them, asked for the same way.
+    if(probed?.variant&&/^https?:/.test(probed.variant))chosen={...chosen,url:probed.variant};
+  }
+  // Subtitles: the page's own tracks, or else the subtitle files it fetched for this video.
+  let subs=info.subs;
+  if(subs.length){
+    if(!subs.some(sub=>sub.selected)){
+      const pick=subs.find(sub=>sub.preferred)||subs.find(sub=>/^en|english/i.test(sub.lang+' '+sub.label));
+      if(pick)pick.selected=true;
+    }
+  }else{
+    subs=record.subs.filter(entry=>entry.at>=since).map(entry=>{
+      let label='';
+      try{label=decodeURIComponent(new URL(entry.url).pathname.split('/').pop());}catch(error){}
+      return {url:entry.url,label,lang:''};
+    });
+    // The page fetches the language it is showing last.
+    if(subs.length)subs[subs.length-1].selected=true;
+  }
+  return {...common,url:chosen.url,headers:{...pageHeaders,...chosen.headers},subs};
+}
+async function popOut(tab,automatic){
+  if(busy)return {error:'Busy.'};
+  busy=true;
+  try{
+    try{await browser.scripting.executeScript({target:{tabId:tab.id,allFrames:true},files:['viewer.js']});}catch(error){}
+    const frames=(await inFrames(tab.id,null,'info')).filter(frame=>frame.result);
+    frames.sort((a,b)=>(b.result.playing-a.result.playing)||(b.result.area-a.result.area));
+    const frame=frames[0], read=Date.now();
+    if(!frame)return {error:'No video found on this page.'};
+    const ask=await request(tab,frame);
+    if(ask.error)return ask;
+    // A video that is playing keeps playing in the page while the viewer gets it
+    // ready a little further on; the page stops when it reaches that moment and the
+    // viewer carries on from it, so there is no gap. (handOver, below.)
+    const info=frame.result, kind=ask.headers?'list':'site', started=Date.now();
+    const target=info.time+((started-read)/1000+Math.min(...leads[kind])+0.3)*(info.rate||1);
+    const smooth=info.playing&&!info.live&&info.time>0&&(!info.duration||info.duration-target>5);
+    if(smooth){ask.time=target;ask.hold=true;}
+    const before=session;
+    let answer;
+    try{answer=await viewer('/play',ask);}
+    catch(error){return {error:'The Video Viewer is not running (bin\\video_viewer.exe).'};}
+    if(answer.error)return {error:answer.error};
+    // Whatever the viewer showed before goes back to its page as it was.
+    if(before&&!before.detached&&(before.tabId!==tab.id||before.frameId!==frame.frameId))inFrames(before.tabId,before.frameId,'release',{});
+    if(!smooth)await inFrames(tab.id,frame.frameId,'hold');
+    session={id:answer.session,tabId:tab.id,frameId:frame.frameId,version:answer.version};
+    save();watch();poll();
+    // Not waited for: a new video in the tab meanwhile takes over from it.
+    if(smooth)handOver(tab.id,frame.frameId,answer,target,kind,started).catch(()=>{});
+    if(!automatic)await flag(tab,'');
+    return {active:true};
+  }finally{busy=false;}
+}
+// The viewer is loading a video the page is still playing: wait for its picture,
+// then stop the page at the moment the viewer is waiting at and let the viewer go.
+async function handOver(tabId,frameId,answer,target,kind,started){
+  const mine=()=>session&&session.id===answer.session;
+  const page=(name,argument)=>inFrames(tabId,frameId,name,argument).then(results=>results[0]?.result);
+  let state=answer;
+  while(mine()&&Date.now()-started<11000&&(state.status==='loading'||(state.status==='playing'&&!state.ready))){
+    try{state=await viewer('/wait',{version:state.version});}catch(error){return;}
+  }
+  // Closed or failed meanwhile: the page was never stopped, and watch() does the rest.
+  if(!mine()||state.session!==answer.session||!['loading','playing'].includes(state.status)){page('settle');return;}
+  if(state.ready){
+    leads[kind]=[leads[kind][1],Math.min(6,Math.max(0.5,(Date.now()-started)/1000))];
+    browser.storage?.local.set({leads}).catch(()=>{});
+  }
+  let at=await page('sync',{target});
+  if(at&&at.late){
+    // It took longer than last time and the page is already past that moment: aim again.
+    target=at.time+2*(at.rate||1);
+    await viewer('/seek',{time:target}).catch(()=>{});
+    at=await page('sync',{target});
+    if(at&&at.late)at=await page('sync',{now:true});
+  }
+  if(!mine()){
+    // Closed in the last moment: the page carries on as it was.
+    if(at&&!at.paused&&!at.changed)await page('release',{play:true});
+    return;
+  }
+  // The page stopped somewhere else (paused or moved by hand): the viewer goes there.
+  // (A page that moved on to another video is left alone; that one follows by itself.)
+  if(at&&!at.changed&&Math.abs(at.time-target)>0.25)await viewer('/seek',{time:at.time}).catch(()=>{});
+  await viewer('/pause',{paused:!!(at&&at.paused)}).catch(()=>{});
+  if(at&&at.changed){
+    // The page went on to another video during the hand-over: that one follows now.
+    const tab=await browser.tabs.get(tabId).catch(()=>null);
+    if(tab&&mine())await popOut(tab,true);
+  }
+}
+// Follow the viewer while it shows a tab's video.
+async function watch(){
+  if(watching)return;
+  watching=true;
+  try{
+    while(session){
+      const current=session;
+      let state;
+      try{state=await viewer('/wait',{version:current.version});}
+      catch(error){
+        // The viewer has gone away: the page takes the video back.
+        if(session===current){session=null;save();if(!current.detached)inFrames(current.tabId,current.frameId,'release',{play:true});}
+        break;
+      }
+      if(session!==current)continue;
+      current.version=state.version;
+      const page=(name,argument)=>current.detached?Promise.resolve([]):inFrames(current.tabId,current.frameId,name,argument);
+      if(state.session!==current.id){
+        session=null;page('release',{});
+      }else if(state.status==='closed'){
+        session=null;page('release',{time:state.time});
+      }else if(state.status==='error'){
+        session=null;await page('release',{play:true});
+        const tab=await browser.tabs.get(current.tabId).catch(()=>null);
+        if(tab){await fill(tab,true);await flag(tab,'The viewer could not play this video ('+state.error+').');}
+      }else if(state.status==='ended'&&!current.ended){
+        current.ended=true;
+        await page('finish');
+        // If nothing follows (no next episode), the viewer is put away.
+        setTimeout(()=>{if(session===current)viewer('/stop').catch(()=>{});},30000);
+      }
+      save();
+    }
+  }finally{watching=false;}
+}
+async function viewerToggle(tab){
+  await ready;
+  // Leave window fill first if the tab is in it (from before the viewer was used).
+  const filled=await browser.scripting.executeScript({target:{tabId:tab.id},
+    func:()=>!!(window.__fillBrowserController&&window.__fillBrowserController.active)}).catch(()=>[]);
+  if(filled[0]?.result)return fill(tab);
+  if(session&&session.tabId===tab.id){
+    // Pressed again: the page takes its video back and carries on from there.
+    const current=session;
+    session=null;save();
+    const state=await viewer('/stop').catch(()=>({}));
+    if(!current.detached)await inFrames(current.tabId,current.frameId,'release',{time:state.time,play:true});
+    return;
+  }
+  const result=await popOut(tab,false);
+  if(result.error){
+    // The viewer cannot take it: fill the browser window instead, as before.
+    await fill(tab,true);
+    await flag(tab,result.error);
+  }
+}
+const act=async tab=>(await mode())==='viewer'?viewerToggle(tab):fill(tab);
 // The browser does not switch on sites that an update adds, and without that
 // the fullscreen button, F key and Pause key do nothing there. Ask on a click
 // of the toolbar button (or Alt+Shift+V); nothing is shown once all are allowed.
 browser.action.onClicked.addListener(tab=>{
-  let asked;
-  try{asked=browser.permissions.request({origins:browser.runtime.getManifest().host_permissions});}
-  catch(error){asked=Promise.resolve(false);}
-  asked.catch(()=>false).then(()=>toggle(tab));
+  let asking;
+  try{asking=browser.permissions.request({origins:browser.runtime.getManifest().host_permissions});}
+  catch(error){asking=Promise.resolve(false);}
+  asking.catch(()=>false).then(()=>act(tab));
 });
 
-// Pause-key helper link. Frames that have played a video (mediakeys.js) keep a
-// port open here; while any exist, wait on the local helper for key presses.
-const HELPER='http://127.0.0.1:8797';
+// ---- Pause-key helper link ----
+// Frames that have played a video (mediakeys.js) keep a port open here; while
+// any exist, wait on the local helper for key presses.
 const frames=new Map();
 let polling=false;
-const helper=(path,body)=>fetch(HELPER+path,{method:'POST',body:JSON.stringify(body||{})}).then(r=>r.json());
-function press(){
+async function press(){
+  // A video in the viewer comes first: the key plays and pauses that.
+  try{
+    const state=await viewer('/state');
+    if(['loading','playing','ended'].includes(state.status)){await viewer('/pause');return true;}
+  }catch(error){}
   const all=[...frames.entries()];
   const playing=all.filter(([,s])=>s.playing);
   // Something is playing: pause it. Otherwise resume the video paused most
@@ -45,10 +362,10 @@ async function poll(){
   if(polling)return;
   polling=true;
   try{
-    while(frames.size){
+    while(frames.size||session){
       try{
         const next=await helper('/next');
-        if(next.id)await helper('/result',{id:next.id,handled:press()});
+        if(next.id)await helper('/result',{id:next.id,handled:await press()});
       }catch(error){await new Promise(resolve=>setTimeout(resolve,5000));} // Helper not running.
     }
   }finally{polling=false;}
@@ -64,7 +381,42 @@ browser.runtime.onConnect.addListener(port=>{
   poll();
 });
 browser.runtime.onMessage.addListener((message,sender)=>{
-  if(message.type!=='fill-browser-command'||!sender.tab||!['toggle','exit'].includes(message.command))return;
-  return browser.tabs.sendMessage(sender.tab.id,{type:'fill-browser-command',
+  if(!sender.tab)return;
+  const tab=sender.tab;
+  if(message.type==='fill-browser-mode')return mode();
+  if(message.type==='fill-browser-viewer'){
+    return ready.then(async()=>{
+      if(!session||session.tabId!==tab.id)return;
+      if(message.event==='takeback'){
+        const current=session;
+        session=null;save();
+        const state=await viewer('/stop').catch(()=>({}));
+        await inFrames(current.tabId,current.frameId,'release',{time:state.time,play:true});
+      }
+      if(message.event==='playing'){
+        // The next episode started in the tab the viewer is showing: send it on.
+        // Its playlist may not have been asked for yet, so allow it a moment.
+        await new Promise(resolve=>setTimeout(resolve,900));
+        if(!session||session.tabId!==tab.id)return;
+        const result=await popOut(tab,true);
+        if(result.error){
+          await new Promise(resolve=>setTimeout(resolve,2500));
+          if(session&&session.tabId===tab.id&&(session.ended||session.detached))await popOut(tab,true);
+        }
+      }
+    });
+  }
+  if(message.type!=='fill-browser-command'||!['toggle','exit'].includes(message.command))return;
+  const forward=()=>browser.tabs.sendMessage(tab.id,{type:'fill-browser-command',
     command:message.command},{frameId:0}).catch(()=>{});
+  if(message.command==='exit')return forward();
+  return mode().then(chosen=>{
+    if(chosen!=='viewer')return forward();
+    // One press can arrive twice (from the player's frame and from the page
+    // around it); act on the first.
+    const now=Date.now();
+    if(now-(lastToggle.get(tab.id)||0)<700)return;
+    lastToggle.set(tab.id,now);
+    return viewerToggle(tab);
+  });
 });

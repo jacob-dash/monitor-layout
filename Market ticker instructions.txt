@@ -1,4 +1,12 @@
-LEFT MONITOR MARKET TAPE
+LEFT MONITOR STRIP
+
+Since 2026-11-27 the middle of the strip shows hardware figures (CPU, GPU load and
+temperature, VRAM, RAM, free space per fixed disk, network down/up, uptime) instead
+of prices; they used to be in the main monitor's taskbar (taskbar_stats). Meters turn
+amber at 70% and red at 90%. Set "middle": "prices" in market-ticker.json to bring
+the scrolling price tape back. It starts at login from the Startup shortcut
+"Pepsi Left Strip" (the old "Pepsi Taskbar Stats" shortcut is in addon-backups).
+The rest of this file describes the price tape.
 
 Start market ticker.cmd runs the small scrolling strip in the left monitor's
 taskbar area. Other monitors' taskbars stay visible. Stop market ticker.cmd
@@ -7,6 +15,15 @@ if the ticker process exits unexpectedly. It does not start automatically at log
 
 Hover pauses scrolling. Move away to resume. Right-click for pause, refresh,
 or Close ticker and restore taskbar. Escape closes it when it has keyboard focus.
+
+Weather and today: the left end of the strip shows the current weather, today's
+high/low and the next few hours; the right end shows today's holidays, events still
+to come, reminders and anime episodes (two at a time, paging every 6 seconds; if
+today is light it adds the next days' items in grey). Both come from Nova's morning
+brief (http://localhost:8777/api/brief, read every 5 minutes; Nova caches it, and
+reading it does not move "since last brief").
+If Nova is not running the ends say so and the prices keep scrolling. Set "brief"
+to false in market-ticker.json for the prices-only strip.
 
 Symbols and speed: edit market-ticker.json, then stop and restart the ticker.
 The standard layout scripts preserve the three application panels separately.

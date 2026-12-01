@@ -1,12 +1,17 @@
 {
   "manifest_version": 3,
   "name": "Fill Browser Video",
-  "version": "1.4.15",
-  "description": "Window-filling video with native controls, remapped fullscreen buttons for 0neko, anilast, 1anime, miruro, YouTube and Twitch.",
+  "version": "1.5.3",
+  "description": "The fullscreen button on 0neko, anilast, 1anime, miruro, YouTube and Twitch plays the video in the local Video Viewer window, or fills the browser window with it.",
   "browser_specific_settings": {
     "gecko": {
       "id": "fill-browser-video@local.pepsi",
-      "strict_min_version": "109.0"
+      "strict_min_version": "115.0",
+      "data_collection_permissions": {
+        "required": [
+          "none"
+        ]
+      }
     }
   },
   "content_security_policy": {
@@ -14,7 +19,9 @@
   },
   "permissions": [
     "activeTab",
-    "scripting"
+    "scripting",
+    "storage",
+    "webRequest"
   ],
   "background": {
     "scripts": [
@@ -38,6 +45,7 @@
     }
   },
   "host_permissions": [
+    "<all_urls>",
     "https://0neko.cc/*",
     "https://*.0neko.cc/*",
     "https://anixo.buzz/*",
@@ -82,7 +90,8 @@
       "js": [
         "player.js",
         "auto.js",
-        "mediakeys.js"
+        "mediakeys.js",
+        "viewer.js"
       ],
       "css": [
         "player.css"
@@ -93,9 +102,12 @@
     },
     {
       "matches": [
-        "file:///%USERPROFILE%/animdl/animdl/core/cli/helpers/players/librewolf-player.html"
+        "file:///*/animdl/core/cli/helpers/players/librewolf-player.html",
+        "http://127.0.0.1/*/player.html"
       ],
       "js": [
+        "viewer.js",
+        "animdl.js",
         "mediakeys.js"
       ],
       "run_at": "document_idle"

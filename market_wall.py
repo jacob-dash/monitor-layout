@@ -499,6 +499,81 @@ def _follow_app(view):
     if hidden and known:
         appwindow.taskbar_button(known, True)
 
+# The mouse button that mutes the Video Viewer (bin\librewolf_mute.exe, Mouse Button 4) is also the calling
+# tool's call button: while the site is the view on the wall, a press asks here (/api/call) and the site window,
+# which reads the count of such asks with the rest of the state, presses the page's own button and says
+# whether there was one to press (/api/called). The mouse helper waits for that answer: with no button to
+# press (the page is elsewhere) the press mutes the video as it always did.
+# The buttons a press looks for, first found first: during a call it hangs up, otherwise it calls. Their words
+# on the page, whatever their case, and what the mouse helper is told was done.
+CALL_BUTTONS = (('Hang up', 'hangup'), ('Call now', 'call'))
+CALL_LOG = BASE / 'market-wall-call.log'  # one line per press: what the page had, and whether it was pressed
+# Returns what it found as well as whether it pressed, so a press that only muted can be told apart from one
+# that never reached the page. With click false (a dry run) it looks and presses nothing.
+# The button is matched by any of the names it can go by (its aria-label, its visible text, all of its text),
+# in the page and in any open shadow roots, so an icon or a hidden hint beside the words does not hide it.
+PRESS_CALL = """((click) => {
+  const wanted = %s;
+  const tidy = text => (text || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+  const all = [];
+  const walk = root => root.querySelectorAll('*').forEach(one => {
+    if (one.matches('button, [role="button"], a, input[type="button"], input[type="submit"]')) all.push(one);
+    if (one.shadowRoot) walk(one.shadowRoot);
+  });
+  walk(document);
+  const names = one => [one.getAttribute('aria-label'), one.innerText, one.textContent, one.value, one.title].map(tidy);
+  const usable = one => !one.disabled && one.getAttribute('aria-disabled') !== 'true' && one.getClientRects().length;
+  let found = 0, button = null, action = null;
+  for (const [words, doing] of wanted) {
+    const named = all.filter(one => names(one).includes(words));
+    found += named.length;
+    button = named.find(usable);
+    if (button) { action = doing; break; }
+  }
+  if (button && click) button.click();
+  const near = all.filter(one => names(one).some(name => name.includes('call') || name.includes('hang'))).slice(0, 8)
+    .map(one => ({tag: one.tagName.toLowerCase(), names: [...new Set(names(one).filter(Boolean))].map(n => n.slice(0, 60))}));
+  return {pressed: !!(button && click), action, found, usable: !!button, page: location.href,
+          frames: document.querySelectorAll('iframe').length, ready: document.readyState,
+          buttons: all.length, near: found ? undefined : near};
+})(%%s)""" % json.dumps([[words.lower(), doing] for words, doing in CALL_BUTTONS])
+CALL_WAIT = 1.5  # seconds the wall waits for the site window's answer; the window looks four times a second
+calls = dict(asked=0, answered=0, pressed=False, at=0.0, dry=False, seen=None)
+call_heard = threading.Condition()
+
+def ask_call(wait=CALL_WAIT, dry=False):
+    """Have the site window press its call button, and say whether it did (with dry, only look). Only while
+    the site is what the wall shows and no black-out cover is over it: a lead you cannot see is not rung.
+    Returns (pressed, what the page reported, or None with no answer)."""
+    with lock:
+        showing = state.get('view') == 'site'
+    if not showing or win.cover_on(registry.TITLES['market_wall']):
+        return False, None
+    with call_heard:
+        calls['asked'] += 1
+        mine, calls['at'], calls['dry'] = calls['asked'], time.monotonic(), bool(dry)
+        call_heard.wait_for(lambda: calls['answered'] >= mine, wait)
+        if calls['answered'] != mine:
+            return False, None
+        return calls['pressed'], calls['seen']
+
+def note_call(text):
+    """A dated line in CALL_LOG, which is emptied once it passes 100 KB."""
+    try:
+        if CALL_LOG.exists() and CALL_LOG.stat().st_size > 100_000:
+            CALL_LOG.write_text('', encoding='utf-8')
+        with CALL_LOG.open('a', encoding='utf-8') as log:
+            log.write(time.strftime('%Y-%m-%d %H:%M:%S ') + text + '\n')
+    except OSError:
+        pass
+
+def call_answered(number, pressed, seen=None):
+    """The site window's word on ask number so-and-so: whether its page had the button and it was pressed."""
+    with call_heard:
+        if number > calls['answered']:
+            calls['answered'], calls['pressed'], calls['seen'] = number, bool(pressed), seen
+            call_heard.notify_all()
+
 started_site = 0
 def ensure_site():
     """Start the site window's own program (this script with --site) while a site is set, it is not running, and it
@@ -524,14 +599,16 @@ def run_site():
     if not mutex:
         return
     def wanted():
-        with urllib.request.urlopen(f'http://localhost:{PORT}/api/state', timeout=3) as reply:
+        # By number, not "localhost": that name is tried as IPv6 first, which the wall does not listen on, and
+        # every ask then takes two seconds instead of a hundredth of one.
+        with urllib.request.urlopen(f'http://127.0.0.1:{PORT}/api/state', timeout=3) as reply:
             saved = json.load(reply)
         # Asleep (unseen for an hour), the site counts as unset: the window closes, and the wall starts it
         # again when its button is pressed.
         awake = saved.get('site_awake', True)
-        return awake and (saved.get('site') or {}).get('url') or '', saved.get('view') == 'site', saved.get('area') or {}
+        return awake and (saved.get('site') or {}).get('url') or '', saved.get('view') == 'site', saved.get('area') or {}, (saved.get('call', 0), saved.get('call_age', CALL_WAIT), saved.get('call_dry', False))
     try:
-        address = wanted()[0]
+        address, _, _, (heard, _, _) = wanted()  # asks to press the call button made before now are not for this window
     except (OSError, ValueError):
         return
     if not address:
@@ -570,13 +647,26 @@ def run_site():
         for kind in (Kind.Notifications, Kind.Microphone, Kind.Camera):
             core.Profile.SetPermissionStateAsync(kind, origin, State.Allow)
         return None
+    def press_call(number, dry, age):
+        """Press the page's call button for ask number so-and-so (with dry, only look), and tell the wall
+        whether there was one."""
+        began = time.monotonic()
+        seen = wallwindow.run_script(site, PRESS_CALL % ('false' if dry else 'true'))  # None while the page is between loads
+        pressed = isinstance(seen, dict) and seen.get('pressed') is True
+        note_call(f'ask {number}{" (dry run)" if dry else ""}: heard {age:.2f}s after the press, '
+                               f'page answered in {time.monotonic()-began:.2f}s: {json.dumps(seen)}')
+        try:
+            told = urllib.request.Request(f'http://127.0.0.1:{PORT}/api/called', json.dumps(dict(number=number, pressed=pressed, seen=seen)).encode())
+            urllib.request.urlopen(told, timeout=3).close()
+        except (OSError, ValueError):
+            pass  # the wall stops waiting by itself
     def follow():
-        nonlocal address
+        nonlocal address, heard
         placed, dressed, quiet, again, noted, thrifty = None, False, 0, 0, '', None
         while quiet < 120:
             time.sleep(0.25)
             try:
-                now, showing, tiles = wanted()
+                now, showing, tiles, (asked, age, dry) = wanted()
                 quiet = 0
             except (OSError, ValueError):
                 quiet += 1
@@ -587,6 +677,14 @@ def run_site():
                 continue
             if not now:
                 break
+            if asked != heard:
+                # Fewer: the wall has started afresh and counts from nothing. An ask the wall has stopped waiting
+                # on is let go: the mouse button has muted the video by then, and must not also ring someone.
+                if asked > heard and showing and age < CALL_WAIT-0.5:
+                    press_call(asked, dry, age)
+                elif asked > heard:
+                    note_call(f'ask {asked} let go: {"heard " + format(age, ".2f") + "s after the press, too late" if showing else "the site was not showing"}')
+                heard = asked
             if now != address:
                 address = now
                 site.load_url(address)
@@ -723,7 +821,7 @@ class Handler(LocalHandler):
                 return self.stream()
             if url.path == '/api/state':
                 with lock:
-                    reply = dict(state, ranges=list(RANGES), limit=MAX_SYMBOLS, area=dict(area), obs=obs_doing())
+                    reply = dict(state, ranges=list(RANGES), limit=MAX_SYMBOLS, area=dict(area), obs=obs_doing(), call=calls['asked'], call_age=time.monotonic()-calls['at'], call_dry=calls['dry'])
                 return self.reply(200, dict(reply, site_awake=not idle('site')))
             if url.path == '/api/search':
                 query = urllib.parse.parse_qs(url.query).get('q', [''])[0].strip()
@@ -754,9 +852,22 @@ class Handler(LocalHandler):
             listeners.discard(listener)
 
     def do_POST(self):
-        if not self.trusted() or self.path not in ('/api/action', '/api/area'):
+        if not self.trusted() or self.path not in ('/api/action', '/api/area', '/api/call', '/api/called'):
             return self.reply(403, dict(error='Forbidden'))
         try:
+            if self.path == '/api/call':
+                asked = self.body(4096) if int(self.headers.get('Content-Length', 0)) else {}
+                pressed, seen = ask_call(dry=bool(asked.get('dry')))
+                if seen is None:
+                    note_call('a press got no answer from the site window' if state.get('view') == 'site' else
+                              f'a press while the wall shows "{state.get("view")}": the video is muted instead')
+                # action: "hangup" or "call" when pressed. Either way the mouse helper leaves the video's sound
+                # alone; only a press that pressed nothing mutes it.
+                return self.reply(200, dict(called=pressed, action=(seen or {}).get('action') if pressed else None, seen=seen))
+            if self.path == '/api/called':
+                told = self.body(4096)
+                call_answered(int(told['number']), told.get('pressed'), told.get('seen'))
+                return self.reply(200, dict(ok=True))
             if self.path == '/api/area':
                 # The wall's page says where its chart tiles are, which is the part the site window covers.
                 told = self.body(4096)
@@ -769,7 +880,7 @@ class Handler(LocalHandler):
             act(self.body())
             with lock:
                 self.reply(200, dict(state, ranges=list(RANGES), limit=MAX_SYMBOLS))
-        except (OSError, ValueError, TypeError) as error:
+        except (OSError, ValueError, TypeError, KeyError) as error:
             self.reply(400, dict(error=str(error)))
 
 def main():
