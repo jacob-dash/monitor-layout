@@ -109,6 +109,15 @@
       "match": "MessengerDock\\.exe"
     },
     {
+      "id": "video-viewer",
+      "name": "Video Viewer",
+      "about": "Plays the video Firefox's fullscreen hands over, in the video slot. Kept running by NewsMap: started again within 30 seconds if it stops.",
+      "exe": "bin/video_viewer.exe",
+      "match": "video_viewer\\.exe",
+      "stop": "kill",
+      "keepRunning": true
+    },
+    {
       "id": "screen-translate",
       "name": "Screen Translate",
       "about": "Page Up translates a screen region. Kept running by NewsMap/Nova; settings in its popup.",
