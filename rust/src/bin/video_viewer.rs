@@ -1119,6 +1119,10 @@ fn main() {
         mpv_folders.push(PathBuf::from(local).join("PepsiHelpers").join("mpv"));
     }
     mpv_folders.push(base.join("bin"));
+    // yt-dlp (YouTube, Twitch): as video-viewer.json names it, else the one tools\get_mpv.ps1 put beside mpv.
+    let ytdl = saved.get("ytdl").and_then(Value::as_str).map(str::to_string).or_else(|| {
+        mpv_folders.iter().map(|folder| folder.join("yt-dlp.exe")).find(|path| path.is_file()).map(|path| path.display().to_string())
+    });
     let shared = Arc::new(Shared {
         settings: Settings {
             bounds,
@@ -1145,7 +1149,7 @@ fn main() {
                 .filter(|c| c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|d| d.is_ascii_hexdigit()))
                 .unwrap_or("#D97757")
                 .to_string(),
-            ytdl: saved.get("ytdl").and_then(Value::as_str).map(str::to_string),
+            ytdl,
             max_height: saved.get("max_height").and_then(Value::as_u64).filter(|height| *height >= 144).unwrap_or(1080),
         },
         mpv: OnceLock::new(),
