@@ -29,6 +29,11 @@ try {
   # Its companion: the play / pause mark that flashes in the middle of the picture.
   Invoke-WebRequest 'https://raw.githubusercontent.com/Samillion/ModernZ/main/extras/pause-indicator-lite/pause_indicator_lite.lua' -OutFile (Join-Path $skin 'pause_indicator_lite.lua')
   "installed $skin"
+  # yt-dlp: what mpv works YouTube and Twitch streams out with. Without it those fall back to window fill.
+  Invoke-WebRequest 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe' -OutFile (Join-Path $dest 'yt-dlp.exe')
+  # It needs a JavaScript runtime for YouTube; Node (already installed for the add-on tests) is the one used.
+  Set-Content (Join-Path $dest 'yt-dlp.conf') '--js-runtimes node' -Encoding ascii
+  "installed $dest\yt-dlp.exe"
 } finally {
   Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
 }
