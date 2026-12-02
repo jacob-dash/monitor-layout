@@ -1,4 +1,4 @@
-FILL BROWSER VIDEO 1.5.3
+FILL BROWSER VIDEO 1.6.0
 
 VIDEO VIEWER (Firefox)
 In Firefox the player's fullscreen button, the F key, a double-click on the
@@ -11,6 +11,10 @@ moved to where the viewer got to; mpv's keys and on-screen controls work (space,
 arrows, m, v for subtitles, j to change subtitle track, 9/0 volume). When an
 episode ends the page is sent to its end too, and if the site starts the next
 one it follows into the viewer. The Pause key plays and pauses the viewer.
+This works on every site, not only the ones listed under WINDOW FILL: any way a
+video would go fullscreen (a player's own button, Firefox's video controls, a
+double-click, a key) sends it to the viewer instead, and Firefox stays as it
+was. Fullscreen of something with no video in it (a game, slides) is left alone.
 If the helper is not running or cannot play the video, the browser window is
 filled instead and the toolbar button shows "!" with the reason.
 The choice (viewer / fill the window / automatic) is on the add-on's options
