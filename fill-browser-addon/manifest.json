@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Fill Browser Video",
-  "version": "1.5.3",
-  "description": "The fullscreen button on 0neko, anilast, 1anime, miruro, YouTube and Twitch plays the video in the local Video Viewer window, or fills the browser window with it.",
+  "version": "1.6.0",
+  "description": "Fullscreen on a video plays it in the local Video Viewer window, on any site; on 0neko, anilast, 1anime, miruro, YouTube and Twitch it can fill the browser window instead.",
   "browser_specific_settings": {
     "gecko": {
       "id": "fill-browser-video@local.pepsi",
@@ -66,6 +66,17 @@
     "https://*.twitch.tv/*"
   ],
   "content_scripts": [
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "fullscreen.js"
+      ],
+      "all_frames": true,
+      "match_about_blank": true,
+      "run_at": "document_start"
+    },
     {
       "matches": [
         "https://0neko.cc/*",

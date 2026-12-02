@@ -231,3 +231,27 @@ console.log('PASS: player types incl. 1anime/ArtPlayer; control containers and c
  dom.window.close();
  console.log('PASS: viewer hand-over (playlist choice, hold, release, finish, next video).');
 })().catch(error=>{console.error(error);process.exit(1);});
+// Fullscreen on any site goes to the viewer: what got into real fullscreen with a
+// video in it is left at once and handed over; anything else, or window-fill mode, is not.
+(async()=>{
+ const run=async(mode,markup)=>{
+  const dom=new JSDOM('<html><body>'+markup+'</body></html>',{url:'https://unknown.example/watch',runScripts:'outside-only',pretendToBeVisual:true});
+  const w=dom.window,sent=[];let exited=0;
+  for(const v of w.document.querySelectorAll('video'))v.getBoundingClientRect=()=>({width:800,height:450,left:0,top:0});
+  w.browser={runtime:{sendMessage:m=>{if(m.type==='fill-browser-mode')return Promise.resolve(mode);sent.push(m);return Promise.resolve();}},storage:{onChanged:{addListener(){}}}};
+  w.eval(fs.readFileSync(path.join(p,'fullscreen.js'),'utf8'));
+  await new Promise(resolve=>setImmediate(resolve));
+  Object.defineProperty(w.document,'fullscreenElement',{get:()=>w.document.getElementById('box')});
+  w.document.exitFullscreen=()=>{exited++;return Promise.resolve();};
+  w.document.dispatchEvent(new w.Event('fullscreenchange'));
+  dom.window.close();
+  return {exited,sent};
+ };
+ let r=await run('viewer','<div id="box"><video></video></div>');
+ assert.strictEqual(r.exited,1,'Real fullscreen of a video is left');assert.strictEqual(r.sent.at(-1).command,'toggle','and the video handed to the viewer');
+ r=await run('viewer','<div id="box"><canvas></canvas></div>');
+ assert(!r.exited&&!r.sent.length,'Fullscreen without a video is left alone');
+ r=await run('fill','<div id="box"><video></video></div>');
+ assert(!r.exited&&!r.sent.length,'In window-fill mode fullscreen is left alone');
+ console.log('PASS: fullscreen on any site goes to the viewer.');
+})().catch(error=>{console.error(error);process.exit(1);});
