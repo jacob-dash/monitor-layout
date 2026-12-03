@@ -219,6 +219,7 @@ function render(state) {
     tile.id = youtube && key && !state.covered ? slot.id : null;  // the stream whose player is watched below
     tile.heard = tile.played = false; tile.told = 0;
     dispose(tile);
+    tile.page = null; tile.pageDown = false;
     if (state.covered) return;
     if (!key) {
       const empty = document.createElement('div');
@@ -237,8 +238,23 @@ function render(state) {
     where.className = 'place';
     where.textContent = slot.kind === 'page' ? '' : slot.place || '';  // a dashboard is not somewhere
     tile.el.append(frame, badge, where);
+    if (slot.kind === 'page') { tile.page = slot.url; checkPage(tile); }
   });
 }
+// A dashboard tile shows a local page (Nova's App Monitor). If that page's server was down when the tile was
+// built, the frame holds the browser's "can't reach this page" screen, which never retries by itself. Each such
+// tile asks its server every 20 seconds (an opaque request: it only tells reachable from not) and is rebuilt
+// once the server answers again after a failed check.
+async function checkPage(tile) {
+  const url = tile.page, key = tile.key;
+  if (!url) return;
+  let up = true;
+  try { await fetch(url, {mode: 'no-cors', cache: 'no-store', signal: AbortSignal.timeout(8000)}); } catch (error) { up = false; }
+  if (tile.page !== url || tile.key !== key) return;  // the tile changed while asking
+  if (!up) { tile.pageDown = true; return; }
+  if (tile.pageDown && latest && !latest.covered) { tile.key = null; render(latest); }
+}
+setInterval(() => { for (const tile of tiles) if (tile.page) checkPage(tile); }, 20e3);
 // Dead players. A stream that ends, or turns into YouTube's "Video unavailable" card, is reported to the server,
 // which frees the slot and finds another stream. Each YouTube player is asked to report its state; three things
 // count as dead: the player says the video cannot be played, the video ends, or the player has not been playing
