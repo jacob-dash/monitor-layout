@@ -281,5 +281,67 @@ class CallButton(unittest.TestCase):
         self.assertFalse(wall.ask_call(wait=0.05)[0])
 
 
+def chart(price):
+    """A minimal Yahoo chart answer with one bar."""
+    return {'chart': {'result': [{'meta': {'regularMarketPrice': price, 'previousClose': 100.0},
+                                  'timestamp': [300], 'indicators': {'quote': [{'open': [100.0], 'high': [101.0],
+                                  'low': [99.0], 'close': [100.5], 'volume': [10]}]}}]}}
+
+
+class StaleWhileRefreshing(unittest.TestCase):
+    """A stale series is answered at once and refreshed in the background, so a slow Yahoo never holds a request."""
+
+    def setUp(self):
+        self.cache = patch.object(wall, 'cache', {})
+        self.cache.start()
+        self.addCleanup(self.cache.stop)
+
+    def settle(self):
+        for _ in range(200):
+            with wall.refreshing_lock:
+                if not wall.refreshing:
+                    return
+            time.sleep(0.01)
+        self.fail('background refresh did not finish')
+
+    def test_a_stale_series_answers_at_once_and_refreshes_behind(self):
+        with patch.object(wall, 'fetch', return_value=chart(110.0)):
+            self.assertEqual(wall.series('SPY', '1M')['price'], 110.0)
+        key = ('SPY', '1M')
+        wall.cache[key] = (0, wall.cache[key][1])  # make it stale
+        release = threading.Event()
+        def slow(url):
+            release.wait(2)
+            return chart(120.0)
+        with patch.object(wall, 'fetch', side_effect=slow):
+            began = time.monotonic()
+            self.assertEqual(wall.series('SPY', '1M')['price'], 110.0)
+            self.assertEqual(wall.series('SPY', '1M')['price'], 110.0)  # one refresh, not two
+            self.assertLess(time.monotonic()-began, 0.5)
+            release.set()
+            self.settle()
+        self.assertEqual(wall.series('SPY', '1M')['price'], 120.0)
+
+    def test_a_failed_refresh_keeps_the_numbers_marked_stale_and_tries_again(self):
+        with patch.object(wall, 'fetch', return_value=chart(110.0)):
+            wall.series('SPY', '1M')
+        key = ('SPY', '1M')
+        wall.cache[key] = (0, wall.cache[key][1])
+        with patch.object(wall, 'fetch', side_effect=OSError('down')):
+            wall.series('SPY', '1M')
+            self.settle()
+        self.assertTrue(wall.cache[key][1].get('stale'))
+        self.assertEqual(wall.cache[key][0], 0)
+        with patch.object(wall, 'fetch', return_value=chart(130.0)):
+            wall.series('SPY', '1M')
+            self.settle()
+        self.assertEqual(wall.series('SPY', '1M')['price'], 130.0)
+        self.assertNotIn('stale', wall.cache[key][1])
+
+    def test_the_first_fetch_still_waits(self):
+        with patch.object(wall, 'fetch', return_value=chart(110.0)):
+            self.assertEqual(wall.series('QQQ', '1M')['price'], 110.0)
+
+
 if __name__ == '__main__':
     unittest.main()
