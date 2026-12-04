@@ -101,8 +101,23 @@ def merge(bars, limit):
              round(group[-1][3], 4), group[0][4], int(sum(bar[5] for bar in group))]
             for group in (bars[n:n+size] for n in range(0, len(bars), size))]
 
-def series(symbol, span):
-    """Price and candles for one symbol over one range, from Yahoo's chart feed."""
+refreshing = set()  # (symbol, range) keys being fetched in the background
+refreshing_lock = threading.Lock()
+refresher = ThreadPoolExecutor(max_workers=4)
+
+def refresh(symbol, span):
+    try:
+        series(symbol, span, wait=True)
+    finally:
+        with refreshing_lock:
+            refreshing.discard((symbol, span))
+
+def series(symbol, span, wait=False):
+    """Price and candles for one symbol over one range, from Yahoo's chart feed.
+
+    Once a symbol has been fetched, a stale series is answered at once from the last numbers while a fresh one
+    is fetched in the background (wait=True fetches in line). A slow Yahoo answer used to hold the whole board
+    request, long enough for the status monitor (2.5 s) to call the wall down."""
     period, interval, fresh = RANGES[span]
     # 6H and 12H are cut from the same bars as the day: the last 72 or 144 five-minute bars that traded. For a
     # market that never shuts (crypto, and futures but for their daily hour) that is the last 6 or 12 hours by
@@ -112,6 +127,12 @@ def series(symbol, span):
     key, limit = (symbol, span), DAY_CANDLES if intraday else LONG_CANDLES
     held = cache.get(key)
     if held and time.time()-held[0] < fresh:
+        return held[1]
+    if held and not wait:
+        with refreshing_lock:
+            if key not in refreshing:
+                refreshing.add(key)
+                refresher.submit(refresh, symbol, span)
         return held[1]
     # Crypto trades around the clock and Yahoo starts its "day" at midnight UTC, which would wipe the chart
     # every evening; its day is the last 24 hours instead, fetched from two days of bars. (15-minute bars:
@@ -156,7 +177,10 @@ def series(symbol, span):
                     session=regular.get('start') if session and candles and candles[0][4] < regular.get('start', 0) else None)
     except (OSError, ValueError, KeyError, TypeError, IndexError) as error:
         if held:
-            return dict(held[1], stale=True)  # Keep showing the last good numbers.
+            # Keep showing the last good numbers, marked stale. The fetch time is left alone, so the next
+            # request tries again.
+            cache[key] = (held[0], dict(held[1], stale=True))
+            return cache[key][1]
         return dict(symbol=symbol, error=str(error)[:120] or 'No data')
     cache[key] = (time.time(), tile)
     return tile
