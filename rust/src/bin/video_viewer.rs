@@ -674,6 +674,11 @@ fn play(shared: &Arc<Shared>, body: &Value) -> Result<Value, String> {
         if !origin.is_empty() {
             mpv.run(handle, &["change-list", "http-header-fields", "append", &format!("Origin: {origin}")]);
         }
+        // The page's sign-in, for sites that serve their videos only to it (never written to the log).
+        let cookie = header("Cookie");
+        if !cookie.is_empty() && !cookie.contains(['\r', '\n']) {
+            mpv.run(handle, &["change-list", "http-header-fields", "append", &format!("Cookie: {cookie}")]);
+        }
         if mpv.run(handle, &["loadfile", &url, "replace"]) >= 0 {
             started = true;
             break;
