@@ -1,4 +1,4 @@
-FILL BROWSER VIDEO 1.6.0
+FILL BROWSER VIDEO 1.6.1
 
 VIDEO VIEWER (Firefox)
 In Firefox the player's fullscreen button, the F key, a double-click on the
@@ -23,7 +23,10 @@ viewer in Firefox and window fill in LibreWolf.
 The add-on notes the playlist addresses a tab asks for so it can pass the
 right one on; it needs "access your data for all websites" for that, since the
 streams come from other hosts than the page. Nothing leaves the computer: the
-only place it sends anything is the helper on 127.0.0.1.
+only place it sends anything is the helper on 127.0.0.1. For sites that only play
+to a signed-in browser (anime.spherein.space), the viewer is also given the
+browser's cookies for the video, and only when the video comes from the page's
+own site; that is what the "cookies" permission is for.
 
 WINDOW FILL (LibreWolf)
 Click the player's fullscreen button to toggle video filling the current browser

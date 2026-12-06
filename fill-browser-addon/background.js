@@ -196,7 +196,25 @@ async function request(tab,frame){
     // The page fetches the language it is showing last.
     if(subs.length)subs[subs.length-1].selected=true;
   }
-  return {...common,url:chosen.url,headers:{...pageHeaders,...chosen.headers},subs};
+  const cookie=await signIn(chosen.url,info.url,tab);
+  return {...common,url:chosen.url,headers:{...pageHeaders,...chosen.headers,...(cookie?{Cookie:cookie}:{})},subs};
+}
+// Sites that serve their videos only to a signed-in browser (anime.spherein.space)
+// answer the viewer with their login page. The viewer is given the browser's cookies
+// for the video's address, but only when the video comes from the page's own site:
+// a stream on another host never gets the page's sign-in.
+const within=(host,base)=>host===base||host.endsWith('.'+base);
+async function signIn(url,page,tab){
+  try{
+    const video=new URL(url).hostname,from=new URL(page).hostname;
+    if(!browser.cookies||!(within(video,from)||within(from,video)))return '';
+    let list=await browser.cookies.getAll({url,firstPartyDomain:null});
+    // A frame from another site keeps its cookies apart, under the tab's top site.
+    if(!list.length&&tab.url){
+      try{list=await browser.cookies.getAll({url,firstPartyDomain:null,partitionKey:{topLevelSite:new URL(tab.url).origin}});}catch(error){}
+    }
+    return list.map(cookie=>cookie.name+'='+cookie.value).join('; ');
+  }catch(error){return '';}
 }
 async function popOut(tab,automatic){
   if(busy)return {error:'Busy.'};
