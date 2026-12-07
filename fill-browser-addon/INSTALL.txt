@@ -1,4 +1,4 @@
-FILL BROWSER VIDEO 1.6.2
+FILL BROWSER VIDEO 1.6.3
 
 VIDEO VIEWER (Firefox)
 In Firefox the player's fullscreen button, the F key, a double-click on the
@@ -36,6 +36,7 @@ The toolbar button and Alt+Shift+V remain available.
 
 Supported: 0neko native/Plyr and anixo/JW embeds, anilast's own player, 1anime
 (its own ArtPlayer and its flixcloud embeds), miruro (its strm.cx player frame),
+spherein.space and its subdomains (anime.spherein.space, vault.spherein.space),
 YouTube, Twitch, Video.js.
 Volume, pause, seek and native settings remain available. Window fill covers the
 tab strip, address bar and sidebar as well as the webpage. Press Ctrl+L to reveal
