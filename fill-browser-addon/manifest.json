@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Fill Browser Video",
-  "version": "1.6.2",
-  "description": "Fullscreen on a video plays it in the local Video Viewer window, on any site; on 0neko, anilast, 1anime, miruro, YouTube and Twitch it can fill the browser window instead.",
+  "version": "1.6.3",
+  "description": "Fullscreen on a video plays it in the local Video Viewer window, on any site; on 0neko, anilast, 1anime, miruro, spherein, YouTube and Twitch it can fill the browser window instead.",
   "browser_specific_settings": {
     "gecko": {
       "id": "fill-browser-video@local.pepsi",
@@ -60,6 +60,8 @@
     "https://*.miruro.cx/*",
     "https://strm.cx/*",
     "https://*.strm.cx/*",
+    "https://spherein.space/*",
+    "https://*.spherein.space/*",
     "https://youtube.com/*",
     "https://*.youtube.com/*",
     "https://twitch.tv/*",
@@ -93,6 +95,8 @@
         "https://*.miruro.cx/*",
         "https://strm.cx/*",
         "https://*.strm.cx/*",
+        "https://spherein.space/*",
+        "https://*.spherein.space/*",
         "https://youtube.com/*",
         "https://*.youtube.com/*",
         "https://twitch.tv/*",
