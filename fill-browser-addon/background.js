@@ -115,6 +115,7 @@ browser.webRequest?.onSendHeaders.addListener(details=>{
       return;
     }
     const headers=wanted(details.requestHeaders);
+    noteSignIn(details);
     if(PLAYLIST.test(details.url))note('lists',details,headers);
     else if(SUBTITLE.test(details.url)){if(!NOT_SUBTITLE.test(details.url))note('subs',details,headers);}
     else if(details.type==='xmlhttprequest'){
@@ -203,17 +204,29 @@ async function request(tab,frame){
 // answer the viewer with their login page. The viewer is given the browser's cookies
 // for the video's address, but only when the video comes from the page's own site:
 // a stream on another host never gets the page's sign-in.
+// The cookies are the ones the tab itself sent when it asked for its video or
+// playlists (noted below, kept in memory only and never saved), so no cookie
+// permission is needed and nothing is read that the page did not already send.
 const within=(host,base)=>host===base||host.endsWith('.'+base);
+const signIns=new Map();   // tab id -> Map(host -> Cookie header the tab last sent there)
+function noteSignIn(details){
+  if(!['media','xmlhttprequest','other'].includes(details.type))return;
+  const cookie=(details.requestHeaders||[]).find(header=>header.name.toLowerCase()==='cookie')?.value;
+  if(!cookie)return;
+  try{
+    if(!signIns.has(details.tabId))signIns.set(details.tabId,new Map());
+    const hosts=signIns.get(details.tabId);
+    hosts.delete(new URL(details.url).hostname);
+    hosts.set(new URL(details.url).hostname,cookie);
+    if(hosts.size>20)hosts.delete(hosts.keys().next().value);
+  }catch(error){}
+}
+browser.tabs?.onRemoved.addListener(tabId=>signIns.delete(tabId));
 async function signIn(url,page,tab){
   try{
     const video=new URL(url).hostname,from=new URL(page).hostname;
-    if(!browser.cookies||!(within(video,from)||within(from,video)))return '';
-    let list=await browser.cookies.getAll({url,firstPartyDomain:null});
-    // A frame from another site keeps its cookies apart, under the tab's top site.
-    if(!list.length&&tab.url){
-      try{list=await browser.cookies.getAll({url,firstPartyDomain:null,partitionKey:{topLevelSite:new URL(tab.url).origin}});}catch(error){}
-    }
-    return list.map(cookie=>cookie.name+'='+cookie.value).join('; ');
+    if(!(within(video,from)||within(from,video)))return '';
+    return signIns.get(tab.id)?.get(video)||'';
   }catch(error){return '';}
 }
 async function popOut(tab,automatic){
