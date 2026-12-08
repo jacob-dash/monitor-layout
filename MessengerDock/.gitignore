@@ -1,0 +1,35 @@
+# Generated application and compiler output
+/MessengerDock.exe
+*.pdb
+/bin/
+/obj/
+/.vs/
+
+# Local secrets, vaults, sessions, preferences, and logs
+.env
+.env.*
+*.kdbx
+*.kdbx.*
+*.key
+*.keyx
+*.log
+*.bak
+/preferences.xml
+/recovery.xml
+/recovery-*.xml
+/DiscordAccounts/
+/Passwords/
+/Cache/
+/Code Cache/
+/Local Storage/
+/Session Storage/
+/Cookies
+/Cookies-journal
+
+# Personal IDE and OS files
+*.user
+*.suo
+Thumbs.db
+Desktop.ini
+/MonitorPrivacy.exe
+/MonitorPrivacy.status
