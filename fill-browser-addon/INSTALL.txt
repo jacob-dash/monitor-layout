@@ -1,4 +1,4 @@
-FILL BROWSER VIDEO 1.6.3
+FILL BROWSER VIDEO 1.6.5
 
 VIDEO VIEWER (Firefox)
 In Firefox the player's fullscreen button, the F key, a double-click on the
@@ -17,6 +17,9 @@ double-click, a key) sends it to the viewer instead, and Firefox stays as it
 was. Fullscreen of something with no video in it (a game, slides) is left alone.
 If the helper is not running or cannot play the video, the browser window is
 filled instead and the toolbar button shows "!" with the reason.
+YouTube and Twitch: while such a video plays in a tab, the viewer works its
+stream out with yt-dlp, so a fullscreen press only waits for the stream (about
+a second) instead of for yt-dlp as well (six seconds or more).
 The choice (viewer / fill the window / automatic) is on the add-on's options
 page: about:addons > Fill Browser Video > Preferences. Automatic means the
 viewer in Firefox and window fill in LibreWolf.

@@ -135,7 +135,7 @@ Press **Page Up**, drag a rectangle around text on any monitor, and release. A p
 
 ## Browser video
 
-`fill-browser-addon/` is a Firefox / LibreWolf extension (**Alt+Shift+V**) that turns a page's fullscreen button into "fill this window". In Firefox it can instead hand the video to **Video Viewer** (`bin\video_viewer.exe`, an mpv-based frameless player in the left monitor's top slot), then return the page to where the viewer got to. `window-video-userChrome.css` hides browser chrome; `test-fill-browser.cjs` runs DOM regression checks with `jsdom`. See `fill-browser-addon/INSTALL.txt`.
+`fill-browser-addon/` is a Firefox / LibreWolf extension (**Alt+Shift+V**) that turns a page's fullscreen button into "fill this window". In Firefox it can instead hand the video to **Video Viewer** (`bin\video_viewer.exe`, an mpv-based frameless player in the left monitor's top slot), then return the page to where the viewer got to. For YouTube and Twitch the viewer runs `yt-dlp` while the video still plays in the page, so a fullscreen press only waits for the stream itself (about 1 s instead of 6–8 s). `window-video-userChrome.css` hides browser chrome; `test-fill-browser.cjs` runs DOM regression checks with `jsdom`. See `fill-browser-addon/INSTALL.txt`.
 
 ## Hotkeys
 

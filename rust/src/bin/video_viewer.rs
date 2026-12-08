@@ -16,12 +16,13 @@
 use std::ffi::{c_char, c_double, c_int, c_void, CStr, CString};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicIsize, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use pepsi::{attach_parent_console, base_dir, log_line, log_panics, mutex, single_instance, wide};
 use serde_json::{json, Value};
@@ -248,6 +249,238 @@ const INDICATOR: [(&str, &str); 6] = [
     ("themed_icons", "no"),
 ];
 
+// ---- YouTube and Twitch, worked out before the fullscreen press ----
+//
+// mpv asks yt-dlp for a YouTube or Twitch stream when the video is loaded, which takes five seconds or
+// more (yt-dlp unpacks itself, then reads the page and its player). The add-on asks for that here as soon
+// as such a video plays in a tab (/prepare), so a press only has the stream itself to open.
+
+/// A page's stream as yt-dlp gave it: what mpv opens, and the headers its servers expect.
+#[derive(Clone)]
+struct Resolved {
+    url: String,
+    user_agent: String,
+    headers: Vec<String>,
+    /// YouTube refuses its addresses (403) until a few seconds after yt-dlp has them (its "available_at").
+    available: Option<SystemTime>,
+    /// Meanwhile: its HLS streams, which it serves at once (the same picture height or less).
+    quick: Option<String>,
+}
+
+impl Resolved {
+    /// How long until YouTube serves the addresses.
+    fn wait(&self) -> Duration {
+        self.available.and_then(|at| at.duration_since(SystemTime::now()).ok()).unwrap_or_default()
+    }
+    /// What to open now, and how long to wait first.
+    fn now(&self) -> (&str, Duration) {
+        match (self.wait(), &self.quick) {
+            (wait, Some(quick)) if !wait.is_zero() => (quick, Duration::ZERO),
+            (wait, _) => (&self.url, wait),
+        }
+    }
+}
+
+enum Prep {
+    Working(Instant),
+    Done(Resolved, Instant, bool), // when, live
+    Failed(Instant),
+}
+
+/// How long a worked-out stream is used for: its addresses last hours, a live stream's token minutes.
+const PREPARED_FOR: Duration = Duration::from_secs(20 * 60);
+const PREPARED_LIVE_FOR: Duration = Duration::from_secs(5 * 60);
+/// yt-dlp is not asked again for a page it could not work out for this long (the press still tries).
+const FAILED_FOR: Duration = Duration::from_secs(60);
+/// The longest one yt-dlp run is waited for.
+const PREPARE_LIMIT: Duration = Duration::from_secs(20);
+/// At most this many yt-dlp runs at once (Shorts start a video at every scroll).
+const PREPARE_AT_ONCE: usize = 3;
+
+impl Prep {
+    fn usable(&self) -> bool {
+        match self {
+            Prep::Working(since) => since.elapsed() < PREPARE_LIMIT,
+            Prep::Done(_, at, live) => at.elapsed() < if *live { PREPARED_LIVE_FOR } else { PREPARED_FOR },
+            Prep::Failed(at) => at.elapsed() < FAILED_FOR,
+        }
+    }
+    fn name(&self) -> &'static str {
+        match self {
+            Prep::Working(_) => "working",
+            Prep::Done(..) => "ready",
+            Prep::Failed(_) => "failed",
+        }
+    }
+}
+
+/// mpv's EDL quoting: the text with its length in bytes in front.
+fn edl(text: &str) -> String {
+    format!("%{}%{}", text.len(), text)
+}
+
+fn available_at(format: &Value) -> Option<SystemTime> {
+    let at = format.get("available_at").and_then(Value::as_f64).filter(|at| at.is_finite() && *at > 0.0)?;
+    Some(UNIX_EPOCH + Duration::from_secs_f64(at))
+}
+
+/// One address for mpv out of yt-dlp's formats: picture and sound apart are joined into one, as mpv's
+/// own hook does. None when one is something only that hook can open (a stream in fragments).
+fn joined(formats: &[&Value]) -> Option<String> {
+    let mut urls = Vec::new();
+    for format in formats {
+        let url = format.get("url").and_then(Value::as_str).filter(|url| web(url))?;
+        let protocol = format.get("protocol").and_then(Value::as_str).unwrap_or("https");
+        if !matches!(protocol, "https" | "http" | "m3u8" | "m3u8_native") || format.get("fragments").is_some() {
+            return None;
+        }
+        urls.push(url.to_string());
+    }
+    match urls.len() {
+        0 => None,
+        1 => urls.pop(),
+        _ => {
+            let parts: Vec<String> = urls.iter().map(|url| format!("!no_clip;!no_chapters;{}", edl(url))).collect();
+            Some(format!("edl://{};", parts.join(";!new_stream;")))
+        }
+    }
+}
+
+/// YouTube's HLS picture (the tallest up to max_height) and HLS sound, served without its wait.
+fn quick_formats(info: &Value, max_height: u64, before: SystemTime) -> Option<String> {
+    let formats = info.get("formats").and_then(Value::as_array)?;
+    let ready = |format: &&Value| {
+        format.get("protocol").and_then(Value::as_str).is_some_and(|protocol| protocol.starts_with("m3u8"))
+            && available_at(format).is_none_or(|at| at <= before)
+    };
+    let number = |format: &Value, key: &str| format.get(key).and_then(Value::as_f64).unwrap_or(0.0);
+    let has = |format: &Value, key: &str| format.get(key).and_then(Value::as_str).is_some_and(|codec| codec != "none");
+    let picture = formats
+        .iter()
+        .filter(ready)
+        .filter(|format| has(format, "vcodec") && number(format, "height") <= max_height as f64)
+        .max_by(|a, b| (number(a, "height"), number(a, "tbr")).partial_cmp(&(number(b, "height"), number(b, "tbr"))).unwrap_or(std::cmp::Ordering::Equal))?;
+    if has(picture, "acodec") {
+        return joined(&[picture]);
+    }
+    let sound = formats
+        .iter()
+        .filter(ready)
+        .filter(|format| !has(format, "vcodec"))
+        .max_by(|a, b| number(a, "tbr").partial_cmp(&number(b, "tbr")).unwrap_or(std::cmp::Ordering::Equal))?;
+    joined(&[picture, sound])
+}
+
+/// What yt-dlp's JSON says to open. None when it is something only mpv's own hook can play.
+fn resolved_from(info: &Value, max_height: u64) -> Option<(Resolved, bool)> {
+    let formats: Vec<&Value> = match info.get("requested_formats").and_then(Value::as_array) {
+        Some(formats) if !formats.is_empty() => formats.iter().collect(),
+        _ => vec![info],
+    };
+    let url = joined(&formats)?;
+    let available = formats.iter().filter_map(|format| available_at(format)).max();
+    // Worked out a moment before a press, the main streams are not served yet: HLS meanwhile.
+    let quick = match available {
+        Some(at) => quick_formats(info, max_height, at - Duration::from_secs(2)),
+        None => None,
+    };
+    let mut user_agent = String::new();
+    let mut headers = Vec::new();
+    if let Some(sent) = formats[0].get("http_headers").and_then(Value::as_object) {
+        for (name, value) in sent {
+            let Some(value) = value.as_str().filter(|value| !value.contains(['\r', '\n'])) else { continue };
+            if name.eq_ignore_ascii_case("user-agent") {
+                user_agent = value.to_string();
+            } else if ["Cookie", "Referer", "X-Forwarded-For"].iter().any(|kept| name.eq_ignore_ascii_case(kept)) && !value.contains(',') {
+                // The same ones mpv's own hook passes on.
+                headers.push(format!("{name}: {value}"));
+            }
+        }
+    }
+    let live = info.get("is_live").and_then(Value::as_bool).unwrap_or(false);
+    Some((Resolved { url, user_agent, headers, available, quick }, live))
+}
+
+/// Start working out a page's stream, unless it is already done or under way. Answers at once.
+fn prepare(shared: &Arc<Shared>, body: &Value) -> Value {
+    let url = text(body, "url");
+    let Some(ytdl) = shared.settings.ytdl.clone().filter(|_| web(&url)) else {
+        return json!({"prepared": "no"});
+    };
+    {
+        let mut prepared = shared.prepared.lock().unwrap();
+        prepared.retain(|_, prep| prep.usable());
+        if let Some(prep) = prepared.get(&url) {
+            let wait = match prep {
+                Prep::Done(resolved, ..) => resolved.now().1.as_secs_f64(),
+                _ => 0.0,
+            };
+            return json!({"prepared": prep.name(), "wait": wait});
+        }
+        if prepared.values().filter(|prep| matches!(prep, Prep::Working(_))).count() >= PREPARE_AT_ONCE {
+            return json!({"prepared": "busy"});
+        }
+        prepared.insert(url.clone(), Prep::Working(Instant::now()));
+    }
+    let (shared, format) = (shared.clone(), ytdl_format(&shared.settings));
+    thread::spawn(move || {
+        let started = Instant::now();
+        let outcome = run_ytdl(&ytdl, &format, &url, shared.settings.max_height);
+        let prep = match outcome {
+            Ok((resolved, live)) => {
+                log(&format!("worked out ahead in {} ms: {}", started.elapsed().as_millis(), url.split('?').next().unwrap_or("")));
+                Prep::Done(resolved, Instant::now(), live)
+            }
+            Err(error) => {
+                log(&format!("could not work out ahead ({error}): {url}"));
+                Prep::Failed(Instant::now())
+            }
+        };
+        shared.prepared.lock().unwrap().insert(url, prep);
+        shared.prepared_changed.notify_all();
+    });
+    json!({"prepared": "working"})
+}
+
+fn ytdl_format(settings: &Settings) -> String {
+    format!("bestvideo[height<=?{0}]+bestaudio/best[height<=?{0}]/best", settings.max_height)
+}
+
+fn run_ytdl(ytdl: &str, format: &str, url: &str, max_height: u64) -> Result<(Resolved, bool), String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let output = Command::new(ytdl)
+        .args(["-J", "--no-playlist", "--no-warnings", "-f", format, "--", url])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|error| format!("yt-dlp would not start: {error}"))?;
+    if !output.status.success() {
+        let error = String::from_utf8_lossy(&output.stderr);
+        return Err(error.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or("yt-dlp failed").trim().to_string());
+    }
+    let info: Value = serde_json::from_slice(&output.stdout).map_err(|_| "yt-dlp's answer was not readable".to_string())?;
+    resolved_from(&info, max_height).ok_or_else(|| "a stream only mpv's own hook can open".to_string())
+}
+
+/// The worked-out stream for a page, waiting for a run still under way. None means mpv asks yt-dlp itself.
+fn take_prepared(shared: &Shared, url: &str) -> Option<Resolved> {
+    let mut prepared = shared.prepared.lock().unwrap();
+    loop {
+        match prepared.get(url) {
+            Some(prep) if !prep.usable() => return None,
+            Some(Prep::Done(resolved, ..)) => return Some(resolved.clone()),
+            Some(Prep::Working(_)) => {
+                prepared = shared.prepared_changed.wait_timeout(prepared, Duration::from_millis(250)).unwrap().0;
+            }
+            _ => return None,
+        }
+    }
+}
+
 /// A buffer mpv never fills: what keeps a held video at its first picture.
 const HOLD_WAIT: &str = "100000";
 /// The longest a video is held for the page.
@@ -319,6 +552,11 @@ struct Shared {
     asked: Mutex<Option<Instant>>,
     /// A held video is let go by this time whatever happens, so it cannot sit there for good.
     hold_until: Mutex<Option<Instant>>,
+    /// Pages whose stream yt-dlp has worked out (or is working out) ahead of the press, by address.
+    prepared: Mutex<HashMap<String, Prep>>,
+    prepared_changed: Condvar,
+    /// The page to hand mpv's own hook if the worked-out stream now loading will not open.
+    fallback: Mutex<Option<String>>,
     window: AtomicIsize,
 }
 
@@ -369,7 +607,7 @@ fn create(shared: &Arc<Shared>, mpv: &'static Mpv) -> Result<Player, String> {
         ("terminal", "no"),
     ];
     // No more picture than the window can show (YouTube would otherwise send 4K).
-    let format = format!("bestvideo[height<=?{0}]+bestaudio/best[height<=?{0}]/best", shared.settings.max_height);
+    let format = ytdl_format(&shared.settings);
     options.push(("ytdl-format", &format));
     let mut script_options: Vec<String> = Vec::new();
     if let Some(path) = &shared.settings.ytdl {
@@ -479,6 +717,7 @@ fn events(shared: Arc<Shared>, mpv: &'static Mpv, player: Player) {
                 log(&format!("mpv {}: {}", text(message.prefix), text(message.text)));
             },
             EVENT_FILE_LOADED => {
+                *shared.fallback.lock().unwrap() = None;
                 let subtitles = std::mem::take(&mut *shared.subtitles.lock().unwrap());
                 for subtitle in subtitles {
                     let flag = if subtitle.selected { "select" } else { "auto" };
@@ -512,7 +751,14 @@ fn events(shared: Arc<Shared>, mpv: &'static Mpv, player: Player) {
             }
             EVENT_END_FILE if !event.data.is_null() => {
                 let end = unsafe { &*(event.data as *const EndFile) };
-                if end.reason == END_ERROR {
+                let fallback = if end.reason == END_ERROR { shared.fallback.lock().unwrap().take() } else { None };
+                if let Some(page) = fallback {
+                    // The worked-out stream would not open (expired, refused): mpv asks yt-dlp itself.
+                    log(&format!("the worked-out stream would not open ({}); asking yt-dlp again", mpv.error(end.error)));
+                    shared.prepared.lock().unwrap().remove(&page);
+                    mpv.run(handle, &["change-list", "http-header-fields", "clr", ""]);
+                    mpv.run(handle, &["loadfile", &page, "replace"]);
+                } else if end.reason == END_ERROR {
                     let reason = mpv.error(end.error);
                     log(&format!("could not play: {reason}"));
                     failed = !shared.settings.stay_open;
@@ -613,6 +859,7 @@ fn web(address: &str) -> bool {
 
 /// Play what the add-on sent: {url, title, time, volume, muted, rate, headers{}, subs[]}.
 fn play(shared: &Arc<Shared>, body: &Value) -> Result<Value, String> {
+    let asked = Instant::now();
     let url = text(body, "url");
     if !web(&url) {
         return Err("Only http and https addresses can be played.".into());
@@ -620,12 +867,19 @@ fn play(shared: &Arc<Shared>, body: &Value) -> Result<Value, String> {
     // 'static: the library stays loaded for the life of the program.
     let mpv: &'static Mpv = unsafe { &*(shared.library()? as *const Mpv) };
     let header = |name: &str| body.get("headers").map(|headers| text(headers, name)).unwrap_or_default();
+    // Each one is fetched before the picture shows, so the same file twice, or the page
+    // itself (a track with no file of its own), would only hold it up.
+    let page = text(body, "page");
+    let mut listed = std::collections::HashSet::new();
     let subtitles: Vec<Subtitle> = body
         .get("subs")
         .and_then(Value::as_array)
         .map(|subs| {
             subs.iter()
-                .filter(|sub| web(&text(sub, "url")))
+                .filter(|sub| {
+                    let address = text(sub, "url");
+                    web(&address) && address.split('#').next() != Some(page.split('#').next().unwrap_or("")) && listed.insert(address)
+                })
                 .take(40)
                 .map(|sub| Subtitle {
                     url: text(sub, "url"),
@@ -642,8 +896,14 @@ fn play(shared: &Arc<Shared>, body: &Value) -> Result<Value, String> {
     // The page goes on playing meanwhile and hands over when it reaches `time`. mpv's own wait
     // for its buffer does the holding, so nothing on screen says "paused".
     let hold = body.get("hold").and_then(Value::as_bool).unwrap_or(false) && start.is_some();
+    // A YouTube or Twitch page already worked out (see `prepare`): its stream is opened directly.
+    let ready = take_prepared(shared, &url);
+    if let Some(wait) = ready.as_ref().map(|ready| ready.now().1).filter(|wait| !wait.is_zero() && *wait < Duration::from_secs(15)) {
+        // Pressed within seconds of yt-dlp's answer: still sooner than asking it again.
+        thread::sleep(wait + Duration::from_millis(100));
+    }
 
-    let mut started = false;
+    let (mut started, mut quick) = (false, false);
     for _ in 0..2 {
         let mut player = shared.player.lock().unwrap();
         if player.is_none() {
@@ -665,7 +925,10 @@ fn play(shared: &Arc<Shared>, body: &Value) -> Result<Value, String> {
         }
         mpv.set(handle, "force-media-title", &title);
         mpv.set(handle, "referrer", &header("Referer"));
-        let agent = header("User-Agent");
+        let agent = match &ready {
+            Some(ready) if !ready.user_agent.is_empty() => ready.user_agent.clone(),
+            _ => header("User-Agent"),
+        };
         if !agent.is_empty() {
             mpv.set(handle, "user-agent", &agent);
         }
@@ -679,7 +942,13 @@ fn play(shared: &Arc<Shared>, body: &Value) -> Result<Value, String> {
         if !cookie.is_empty() && !cookie.contains(['\r', '\n']) {
             mpv.run(handle, &["change-list", "http-header-fields", "append", &format!("Cookie: {cookie}")]);
         }
-        if mpv.run(handle, &["loadfile", &url, "replace"]) >= 0 {
+        for line in ready.iter().flat_map(|ready| ready.headers.iter()) {
+            mpv.run(handle, &["change-list", "http-header-fields", "append", line]);
+        }
+        let open = ready.as_ref().map_or(url.as_str(), |ready| ready.now().0);
+        *shared.fallback.lock().unwrap() = ready.as_ref().map(|_| url.clone());
+        quick = ready.as_ref().is_some_and(|ready| ready.quick.as_deref() == Some(open));
+        if mpv.run(handle, &["loadfile", open, "replace"]) >= 0 {
             started = true;
             break;
         }
@@ -693,8 +962,13 @@ fn play(shared: &Arc<Shared>, body: &Value) -> Result<Value, String> {
     if !started {
         return Err("The player would not take the video.".into());
     }
-    log(&format!("play {title:?} at {:.0}s: {}", start.unwrap_or(0.0), url.split('?').next().unwrap_or("")));
-    *shared.asked.lock().unwrap() = Some(Instant::now());
+    let how = match &ready {
+        Some(_) if quick => " (worked out ahead; HLS, as YouTube is not serving the rest yet)",
+        Some(_) => " (worked out ahead)",
+        None => "",
+    };
+    log(&format!("play {title:?} at {:.0}s{how}: {}", start.unwrap_or(0.0), url.split('?').next().unwrap_or("")));
+    *shared.asked.lock().unwrap() = Some(asked);
     *shared.hold_until.lock().unwrap() = hold.then(|| Instant::now() + HOLD_LIMIT);
     shared.update(|playing| {
         playing.session += 1;
@@ -868,6 +1142,7 @@ fn connection(stream: TcpStream, shared: &Arc<Shared>) -> std::io::Result<()> {
             }
         };
         let answer = match path.as_str() {
+            "/prepare" => prepare(shared, &body),
             "/play" => play(shared, &body).unwrap_or_else(|error| {
                 log(&format!("play refused: {error}"));
                 json!({"error": error})
@@ -1124,9 +1399,14 @@ fn main() {
         mpv_folders.push(PathBuf::from(local).join("PepsiHelpers").join("mpv"));
     }
     mpv_folders.push(base.join("bin"));
-    // yt-dlp (YouTube, Twitch): as video-viewer.json names it, else the one tools\get_mpv.ps1 put beside mpv.
+    // yt-dlp (YouTube, Twitch): as video-viewer.json names it, else the one tools\get_mpv.ps1 put beside mpv:
+    // its unpacked build (yt-dlp\yt-dlp.exe) first, which starts a second sooner than the one-file yt-dlp.exe.
     let ytdl = saved.get("ytdl").and_then(Value::as_str).map(str::to_string).or_else(|| {
-        mpv_folders.iter().map(|folder| folder.join("yt-dlp.exe")).find(|path| path.is_file()).map(|path| path.display().to_string())
+        mpv_folders
+            .iter()
+            .flat_map(|folder| [folder.join("yt-dlp").join("yt-dlp.exe"), folder.join("yt-dlp.exe")])
+            .find(|path| path.is_file())
+            .map(|path| path.display().to_string())
     });
     let shared = Arc::new(Shared {
         settings: Settings {
@@ -1164,6 +1444,9 @@ fn main() {
         subtitles: Mutex::new(Vec::new()),
         asked: Mutex::new(None),
         hold_until: Mutex::new(None),
+        prepared: Mutex::new(HashMap::new()),
+        prepared_changed: Condvar::new(),
+        fallback: Mutex::new(None),
         window: AtomicIsize::new(0),
     });
     let _ = SHARED.set(shared.clone());

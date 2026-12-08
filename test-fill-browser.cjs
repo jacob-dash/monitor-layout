@@ -201,7 +201,7 @@ console.log('PASS: player types incl. 1anime/ArtPlayer; control containers and c
 }).catch(error=>{console.error(error);process.exit(1);});
 // Video Viewer hand-over (viewer.js): which playlist is passed on, and the page's video while the viewer has it.
 (async()=>{
- const dom=new JSDOM('<html><body><video id="main"><track kind="subtitles" src="https://cdn.example/en.vtt" srclang="en" label="English"><track kind="metadata" src="https://cdn.example/thumbs.vtt"></video></body></html>',{url:'https://beta.0neko.cc/watch/1/2',runScripts:'outside-only',pretendToBeVisual:true});
+ const dom=new JSDOM('<html><body><video id="main"><track kind="subtitles" src="https://cdn.example/en.vtt" srclang="en" label="English"><track kind="metadata" src="https://cdn.example/thumbs.vtt"><track kind="subtitles" src="" label="Arabic"><track kind="subtitles" label="Bangla"></video></body></html>',{url:'https://beta.0neko.cc/watch/1/2',runScripts:'outside-only',pretendToBeVisual:true});
  const w=dom.window,v=w.document.querySelector('#main'),sent=[];
  v.getBoundingClientRect=()=>({width:1000,height:600,left:0,top:0});
  let paused=false,time=120,active=false;
@@ -216,8 +216,9 @@ console.log('PASS: player types incl. 1anime/ArtPlayer; control containers and c
   'https://cdn.example/ep1/master.m3u8':'#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n1080/index.m3u8','https://cdn.example/solo.m3u8':'#EXTM3U\n#EXTINF:4,\nseg1.ts'};
  w.fetch=url=>Promise.resolve(files[url]?{ok:true,text:async()=>files[url]}:{ok:false});
  w.eval(fs.readFileSync(path.join(p,'viewer.js'),'utf8'));
+ assert.deepStrictEqual(sent.map(m=>m.event),['present'],'A video already playing when the script arrives is reported (so YouTube can be worked out ahead)');sent.length=0;
  const media=w.__fillBrowserMedia,info=media.info();
- assert.strictEqual(info.time,120);assert.strictEqual(info.subs.map(s=>s.url).join(),'https://cdn.example/en.vtt','Only real subtitle tracks are passed on');
+ assert.strictEqual(info.time,120);assert.strictEqual(info.subs.map(s=>s.url).join(),'https://cdn.example/en.vtt','Only real subtitle tracks are passed on (not ones with no file of their own, which read as the page)');
  const pick=async urls=>(await media.probe(urls)).url;
  assert.strictEqual(await pick(['https://cdn.example/ep2/1080/index.m3u8','https://cdn.example/ep2/master.m3u8','https://cdn.example/ep1/master.m3u8']),'https://cdn.example/ep2/master.m3u8','The quality list that names the newest playlist is chosen');
  assert.strictEqual(await pick(['https://cdn.example/ep2/audio/index.m3u8','https://cdn.example/ep1/master.m3u8','https://cdn.example/ep2/master.m3u8']),'https://cdn.example/ep2/master.m3u8','A separate audio playlist leads to its quality list too');
@@ -254,4 +255,44 @@ console.log('PASS: player types incl. 1anime/ArtPlayer; control containers and c
  r=await run('fill','<div id="box"><video></video></div>');
  assert(!r.exited&&!r.sent.length,'In window-fill mode fullscreen is left alone');
  console.log('PASS: fullscreen on any site goes to the viewer.');
+})().catch(error=>{console.error(error);process.exit(1);});
+// YouTube and Twitch: the viewer is asked to work the stream out while the video plays
+// in the page, so a fullscreen press only waits for the stream itself (a short lead).
+(async()=>{
+ const vm=require('vm');
+ const calls=[];let onMessage,waits=0;
+ const page={time:100,playing:true};
+ const frameApi={
+  info:()=>({area:1,playing:page.playing,time:page.time,duration:600,live:false,src:'blob:https://www.youtube.com/x',volume:80,muted:false,rate:1,subs:[],url:'https://www.youtube.com/watch?v=abc123&list=PL9&t=4s',agent:'UA'}),
+  sync:o=>({time:o.target,paused:false}),hold:()=>true,settle:()=>true,release:()=>true};
+ const tab={id:7,url:'https://www.youtube.com/watch?v=abc123&list=PL9&t=4s',title:'A video - YouTube'};
+ const sandbox={console,URL,setTimeout:(f,ms)=>setTimeout(f,Math.min(ms||0,20)),clearTimeout,
+  fetch:(url,init)=>{const route=url.replace(/^http:\/\/127\.0\.0\.1:\d+/,''),body=JSON.parse(init.body);calls.push({route,body});
+   const answer=route==='/prepare'?{prepared:'ready'}:route==='/play'?{session:1,version:1,status:'loading',ready:false}:
+    route==='/wait'?(++waits<3?{session:1,version:2,status:'playing',ready:true}:new Promise(()=>{})):route==='/next'?new Promise(()=>{}):{};
+   return Promise.resolve(answer).then(value=>({json:async()=>value}));},
+  browser:{action:{onClicked:{addListener(){}},setBadgeText:async()=>{},setTitle:async()=>{}},
+   runtime:{onMessage:{addListener:f=>onMessage=f},onConnect:{addListener(){}},getBrowserInfo:async()=>({name:'Firefox'}),getManifest:()=>({host_permissions:[]})},
+   storage:{local:{get:async()=>({}),set:async()=>{}},session:{get:async()=>({}),set:async()=>{}},onChanged:{addListener(){}}},
+   tabs:{get:async()=>tab,onRemoved:{addListener(){}},sendMessage:async()=>{}},
+   scripting:{executeScript:async({target,func,args})=>func?[{frameId:0,result:func.toString().includes('__fillBrowserMedia')?frameApi[args[0]]?.(args[1]):false}]:[]}}};
+ vm.runInNewContext(fs.readFileSync(path.join(p,'background.js'),'utf8'),sandbox);
+ const settle=ms=>new Promise(resolve=>setTimeout(resolve,ms||60));
+ await onMessage({type:'fill-browser-viewer',event:'playing'},{tab,url:tab.url,frameId:0});
+ await settle();
+ const prepared=calls.filter(c=>c.route==='/prepare');
+ assert.strictEqual(prepared.length,1,'A YouTube video playing in a tab is worked out ahead');
+ assert.strictEqual(prepared[0].body.url,'https://www.youtube.com/watch?v=abc123','Only the video itself, not the playlist or the moment');
+ await onMessage({type:'fill-browser-viewer',event:'playing'},{tab:{...tab,id:8,url:'https://www.youtube.com/'},url:'https://www.youtube.com/',frameId:0});
+ await settle();
+ assert.strictEqual(calls.filter(c=>c.route==='/prepare').length,1,'A home-page preview is not worked out');
+ await onMessage({type:'fill-browser-command',command:'toggle'},{tab});
+ await settle(150);
+ const play=calls.find(c=>c.route==='/play');
+ assert(play,'The press hands the video over');
+ assert.strictEqual(play.body.url,'https://www.youtube.com/watch?v=abc123');
+ assert(!('prepared' in play.body),'The viewer is not sent the add-on\'s own note');
+ assert(play.body.hold&&play.body.time>100&&play.body.time<102.5,'A worked-out video only needs a short lead (got '+play.body.time+')');
+ assert(calls.some(c=>c.route==='/pause'&&c.body.paused===false),'The viewer is let go once the page reaches that moment');
+ console.log('PASS: YouTube worked out ahead; the press waits only for the stream.');
 })().catch(error=>{console.error(error);process.exit(1);});
