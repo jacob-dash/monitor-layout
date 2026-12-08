@@ -1,0 +1,63 @@
+{
+  "manifest": {
+    "api_version": 1,
+    "id": "messenger-dock-theme",
+    "name": "Messenger Dock",
+    "version": "1.0.0",
+    "author": "Messenger Dock",
+    "license": "MIT",
+    "source": "",
+    "kind": "theme"
+  },
+  "theme": {
+    "dark": {
+      "colors": {
+        "base": "#1B1A18",
+        "sidebar": "#1F1E1B",
+        "chat": "#22211E",
+        "raised": "#2A2926",
+        "hover": "#2E2C29",
+        "selected": "#33312D",
+        "border": "#33312D",
+        "text_strong": "#F5F2EC",
+        "text": "#ECE8E1",
+        "muted": "#A39D92",
+        "link": "#E58B6D",
+        "accent": "#D97757",
+        "accent_text": "#1B1A18",
+        "positive": "#7FBF8F",
+        "warning": "#D9A657",
+        "danger": "#E06C6C",
+        "mention_bg": "#493129",
+        "mention_text": "#F2C4B3"
+      }
+    },
+    "light": {
+      "colors": {
+        "base": "#F3EFE8",
+        "sidebar": "#ECE8E1",
+        "chat": "#FAF8F4",
+        "raised": "#FFFFFF",
+        "hover": "#E4DFD6",
+        "selected": "#D9D3C8",
+        "border": "#CFC8BC",
+        "text_strong": "#1B1A18",
+        "text": "#33312D",
+        "muted": "#6F695F",
+        "link": "#B96348",
+        "accent": "#B96348",
+        "accent_text": "#FFFFFF",
+        "positive": "#3F8F57",
+        "warning": "#A9761F",
+        "danger": "#C74549",
+        "mention_bg": "#F4DDD3",
+        "mention_text": "#8A3F28"
+      }
+    },
+    "style": {
+      "widget_radius": 6,
+      "window_radius": 0,
+      "menu_radius": 8
+    }
+  }
+}
