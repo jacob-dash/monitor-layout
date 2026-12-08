@@ -134,6 +134,23 @@ def economise(window, low):
     return bool(done)
 
 
+def zoom(window, factor):
+    """Set the page zoom of a pywebview window (1.0 = 100%), as Ctrl and the mouse wheel would. A smaller zoom
+    gives the page a wider layout in the same window. Returns True once it has taken."""
+    done = []
+    def apply():
+        view = window.native.browser.webview
+        if view.CoreWebView2 is not None:  # None while the browser inside is still starting
+            view.ZoomFactor = float(factor)
+            done.append(True)
+    try:
+        from System import Func, Type
+        window.native.Invoke(Func[Type](apply))  # on the window's own thread
+    except Exception:
+        return False  # the window is not up yet, or is closing
+    return bool(done)
+
+
 def run_script(window, script, wait=2000):
     """Run JavaScript in a pywebview window's page and return what it evaluates to (None when the window is
     not up, the script threw, or nothing came back within wait milliseconds). pywebview's own evaluate_js
