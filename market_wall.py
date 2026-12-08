@@ -4,6 +4,7 @@ import base64
 from concurrent.futures import ThreadPoolExecutor
 import ctypes as c
 import ctypes.wintypes
+import datetime
 from http.server import ThreadingHTTPServer
 import json
 import math
@@ -18,6 +19,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+from zoneinfo import ZoneInfo
 
 from deskkit import app, appwindow, net, registry, store, wallwindow, win
 from deskkit.localserver import LocalHandler
@@ -77,6 +79,13 @@ pool = ThreadPoolExecutor(max_workers=6)
 live = {}  # symbol -> (price, time it traded) from the streaming feeds
 listeners = set()  # one queue per open wall page; every tick is pushed to all of them
 sockets = {}  # feed name -> its open websocket, closed to make the feed resubscribe
+# Finnhub's free stock feed is the backup to Yahoo's unofficial one: it moves a stock only when Yahoo has not
+# for FINNHUB_GAP seconds (all of them, if Yahoo's stream is down). The key lives in this PC's app data, never
+# in the repo; without it the wall runs on Yahoo alone. The free plan carries at most 50 symbols.
+FINNHUB_KEY = Path(os.environ.get('LOCALAPPDATA') or BASE) / 'market-wall' / 'finnhub.key'
+FINNHUB_GAP, FINNHUB_MAX = 20, 50
+NEW_YORK = ZoneInfo('America/New_York')
+yahoo_at = {}  # symbol -> when Yahoo last streamed a regular-session trade for it
 
 fetch = net.get_json  # every feed the wall reads answers in JSON
 
@@ -258,7 +267,7 @@ def fields(data):
             break
     return out
 
-def feed(name, url, subscribe, read, wanted, always=()):
+def feed(name, url, subscribe, read, wanted, always=(), headers=None, limit=None):
     """Keep one streaming connection open for the symbols it should carry, reconnecting when it drops."""
     try:
         import websocket
@@ -268,6 +277,7 @@ def feed(name, url, subscribe, read, wanted, always=()):
         with lock:
             symbols = [entry['symbol'] for entry in state['symbols'] if wanted(entry['symbol'])]
         symbols += [symbol for symbol in always if symbol not in symbols]
+        symbols = symbols[:limit]
         if symbols:
             def opened(socket, symbols=symbols):
                 for message in subscribe(symbols):
@@ -277,7 +287,7 @@ def feed(name, url, subscribe, read, wanted, always=()):
                     read(json.loads(message))
                 except (ValueError, KeyError, TypeError, IndexError):
                     pass  # Not a price message.
-            sockets[name] = websocket.WebSocketApp(url, header=['User-Agent: '+net.AGENT, 'Origin: https://finance.yahoo.com'],
+            sockets[name] = websocket.WebSocketApp(url, header=headers or ['User-Agent: '+net.AGENT],
                                                    on_open=opened, on_message=received)
             sockets[name].run_forever(ping_interval=30, ping_timeout=10)
         time.sleep(2)
@@ -293,7 +303,36 @@ def read_yahoo(message):
         return
     if not is_crypto(symbol) or symbol not in live:  # Coinbase is the faster source for the coins it lists.
         stamp = data.get(3, 0)
+        yahoo_at[symbol] = time.time()
         tick(symbol, float(data[2]), (stamp >> 1 ^ -(stamp & 1))/1000 or time.time())  # field 3 is a zigzag-encoded time in ms
+
+def is_stock(symbol):
+    """A plain US ticker Finnhub carries (BRK-B on the wall is BRK.B there); not futures, indexes, FX or coins."""
+    return bool(re.fullmatch(r'[A-Z]{1,5}(-[A-Z])?', symbol))
+
+def regular_session(at):
+    """Whether a time (seconds) falls in the regular US session, 9:30-16:00 New York time on a weekday."""
+    now = datetime.datetime.fromtimestamp(at, NEW_YORK)
+    return now.weekday() < 5 and (9, 30) <= (now.hour, now.minute) < (16, 0)
+
+def finnhub_subscribe(symbols):
+    return [dict(type='subscribe', symbol=symbol.replace('-', '.')) for symbol in symbols]
+
+def read_finnhub(message):
+    if message.get('type') != 'trade':
+        return  # pings and errors
+    now = time.time()
+    for trade in message['data']:
+        symbol, at = trade['s'].replace('.', '-'), trade['t']/1000
+        # Same rule as Yahoo's: only regular-session trades move a stock. And only when Yahoo has gone quiet on it.
+        if regular_session(at) and now - yahoo_at.get(symbol, 0) >= FINNHUB_GAP:
+            tick(symbol, float(trade['p']), at)
+
+def finnhub_key():
+    try:
+        return FINNHUB_KEY.read_text(encoding='utf-8').strip() or None
+    except OSError:
+        return None
 
 def read_coinbase(message):
     if message.get('type') == 'ticker':
@@ -971,7 +1010,13 @@ def main():
             follower.start()
         threading.Thread(target=feed, daemon=True, args=(
             'yahoo', 'wss://streamer.finance.yahoo.com/?version=2',
-            lambda symbols: [dict(subscribe=symbols)], read_yahoo, lambda symbol: True, [symbol for symbol, _ in STRIP])).start()
+            lambda symbols: [dict(subscribe=symbols)], read_yahoo, lambda symbol: True, [symbol for symbol, _ in STRIP],
+            ['User-Agent: '+net.AGENT, 'Origin: https://finance.yahoo.com'])).start()
+        key = finnhub_key()
+        if key:
+            threading.Thread(target=feed, daemon=True, args=(
+                'finnhub', 'wss://ws.finnhub.io?token='+urllib.parse.quote(key),
+                finnhub_subscribe, read_finnhub, is_stock), kwargs=dict(limit=FINNHUB_MAX)).start()
         threading.Thread(target=feed, daemon=True, args=(
             'coinbase', 'wss://ws-feed.exchange.coinbase.com',
             lambda symbols: [dict(type='subscribe', product_ids=[symbol], channels=['ticker']) for symbol in symbols],

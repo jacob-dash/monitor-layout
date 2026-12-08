@@ -61,6 +61,7 @@ WATCH_SAMPLES, WATCH_MAX_LAG, WATCH_EVERY, WATCH_SETTLE = 120, 45, 300, 30
 # (scaled to the tile, not cropped), without a place label, and never taken off by the automatic finder.
 NOVA = f"http://127.0.0.1:{registry.PORTS['nova']}"
 DASHBOARDS = [
+    dict(title='Status', url=NOVA+'/status', by='Nova', about='Public status page: grouped health and response times'),
     dict(title='App Monitor', url=NOVA+'/dashboard', by='Nova', about='Service health and response times'),
     dict(title='Research', url=NOVA+'/research', by='Nova', about='Open investigations'),
 ]

@@ -223,6 +223,38 @@ class Streaming(unittest.TestCase):
         self.assertEqual(wall.live['AAPL'][0], 200.0)
         self.assertNotIn('SPY', wall.live)
 
+    # Tuesday 2026-12-08 at 11:00 and at 20:00 New York time (EST, UTC-5).
+    OPEN, CLOSED = 1796745600, 1796778000
+
+    def finnhub(self, symbol, price, at):
+        wall.read_finnhub(dict(type='trade', data=[dict(s=symbol, p=price, t=at*1000, v=1)]))
+
+    def test_finnhub_fills_in_only_while_yahoo_is_quiet(self):
+        wall.yahoo_at.clear()
+        with patch.object(wall.time, 'time', return_value=self.OPEN+5):
+            self.finnhub('NVDA', 180.0, self.OPEN)          # Yahoo never sent NVDA: Finnhub moves it
+            wall.yahoo_at['AAPL'] = self.OPEN               # Yahoo did, five seconds ago: Finnhub waits
+            self.finnhub('AAPL', 300.0, self.OPEN)
+        with patch.object(wall.time, 'time', return_value=self.OPEN+wall.FINNHUB_GAP):
+            self.finnhub('AAPL', 301.0, self.OPEN+19)       # and takes over once Yahoo has gone quiet
+        self.assertEqual(wall.live['NVDA'][0], 180.0)
+        self.assertEqual(wall.live['AAPL'], (301.0, self.OPEN+19))
+
+    def test_finnhub_moves_stocks_only_in_the_regular_session(self):
+        wall.yahoo_at.clear()
+        self.finnhub('MSFT', 400.0, self.CLOSED)
+        self.finnhub('MSFT', 400.0, self.OPEN+4*86400)      # Saturday
+        self.assertNotIn('MSFT', wall.live)
+
+    def test_finnhub_names_and_noise(self):
+        wall.yahoo_at.clear()
+        self.finnhub('BRK.B', 500.0, self.OPEN)
+        wall.read_finnhub(dict(type='ping'))
+        self.assertEqual(wall.live['BRK-B'][0], 500.0)
+        self.assertEqual(wall.finnhub_subscribe(['BRK-B']), [dict(type='subscribe', symbol='BRK.B')])
+        self.assertTrue(all(map(wall.is_stock, ['SPY', 'BRK-B', 'GOOGL'])))
+        self.assertFalse(any(map(wall.is_stock, ['ES=F', '^VIX', 'DX-Y.NYB', 'BTC-USD', 'EURUSD=X'])))
+
     def test_futures_and_coins_always_move(self):
         wall.read_yahoo(streamed('ES=F', 6000.0, 18))
         wall.read_yahoo(streamed('DOGE-EUR', 0.5, 41, 1))
