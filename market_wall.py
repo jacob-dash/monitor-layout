@@ -562,6 +562,13 @@ PRESS_CALL = """((click) => {
           buttons: all.length, near: found ? undefined : near};
 })(%%s)""" % json.dumps([[words.lower(), doing] for words, doing in CALL_BUTTONS])
 CALL_WAIT = 1.5  # seconds the wall waits for the site window's answer; the window looks four times a second
+# The site window only covers the chart tiles, about 1080 CSS pixels wide, where a web app lays itself out as
+# for a small laptop or tablet (names cut short, headers wrapped). It is zoomed out until its page is at least
+# this wide, the layout it has in a full-width browser.
+SITE_WIDTH = 1440
+# Parked off the screen, the site is only told to use less memory once it has been out of sight this long, so a
+# quick swap back to it is not slowed by paged-out memory.
+SITE_THRIFTY_AFTER = 300
 calls = dict(asked=0, answered=0, pressed=False, at=0.0, dry=False, seen=None)
 call_heard = threading.Condition()
 
@@ -686,7 +693,7 @@ def run_site():
             pass  # the wall stops waiting by itself
     def follow():
         nonlocal address, heard
-        placed, dressed, quiet, again, noted, thrifty = None, False, 0, 0, '', None
+        placed, dressed, quiet, again, noted, thrifty, zoomed, parked = None, False, 0, 0, '', None, None, time.time()
         while quiet < 120:
             time.sleep(0.25)
             try:
@@ -748,9 +755,18 @@ def run_site():
                 else:
                     # Parked at the same size, so the page inside does not lay itself out again at every swap.
                     user.SetWindowPos(page, None, -32000, -32000, width, height, 0x0004 | 0x0010)
-            # Parked, the site is told to keep as little in memory as it can; shown, it goes back to normal.
-            if thrifty != (not place[0]) and wallwindow.economise(site, not place[0]):
-                thrifty = not place[0]
+            if place[0]:
+                parked = None
+            elif parked is None:
+                parked = time.time()
+            # Parked for a while, the site is told to keep as little in memory as it can; shown, it goes back to normal.
+            low = parked is not None and time.time()-parked > SITE_THRIFTY_AFTER
+            if thrifty != low and wallwindow.economise(site, low):
+                thrifty = low
+            # Zoomed out to a desktop-width layout (tiles are in the wall's CSS pixels, the same scale as the site's).
+            want = round(min(1.0, tiles['width']/SITE_WIDTH), 2) if tiles.get('width') else 1.0
+            if want != zoomed and wallwindow.zoom(site, want):
+                zoomed = want
             wallwindow.fill(site)
         try:
             site.destroy()

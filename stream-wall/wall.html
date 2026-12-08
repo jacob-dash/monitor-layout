@@ -325,8 +325,14 @@ poll();
 // every 15 minutes once it has played 2 hours. The tile with sound waits until 6 hours so listening is
 // rarely interrupted. A restarted live stream comes back at the live edge after a second or two.
 const REFRESH_AFTER = 2 * 3600e3, REFRESH_AUDIO_AFTER = 6 * 3600e3, REFRESH_GAP = 15 * 60e3;
+// Safety net for the whole page: whatever the renderer holds on to (it once reached 5.5 GB in two days), a
+// page that has been up 20 hours loads itself again, unseen under the black-out cover, or else at 5 a.m.
+// The tiles come back at the live edge within a few seconds.
+const PAGE_BORN = Date.now(), PAGE_RELOAD_AFTER = 20 * 3600e3, PAGE_RELOAD_HOUR = 5;
 let lastRefresh = Date.now();
 setInterval(() => {
+  if (latest && Date.now() - PAGE_BORN > PAGE_RELOAD_AFTER && (latest.covered || new Date().getHours() === PAGE_RELOAD_HOUR))
+    return location.reload();
   if (!latest || latest.covered || Date.now() - lastRefresh < REFRESH_GAP) return;
   const due = tiles.filter((tile) => tile.engine === 'original' && Date.now() - tile.born > (tile.audio ? REFRESH_AUDIO_AFTER : REFRESH_AFTER))
                    .sort((a, b) => a.born - b.born)[0];
