@@ -28,7 +28,38 @@ def shared_browser():
     c.windll.user32.SetProcessDpiAwarenessContext(c.c_void_p(-4))  # per-monitor v2; harmless when already set
     os.environ['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = ARGUMENTS
     DATA.mkdir(parents=True, exist_ok=True)
+    untap_requests()
     return dict(private_mode=False, storage_path=str(DATA))
+
+
+def untap_requests():
+    """Stop pywebview from watching every request its windows make. Once a window is up, pywebview subscribes
+    to WebResourceRequested (for every address) and WebResourceResponseReceived, only to fill its
+    request_sent and response_received events, which nothing here uses. The second one is built on the
+    browser's DevTools network log, and that log keeps a record of every request the page has made for as
+    long as the page lives: the stream wall's page (an HLS segment every few seconds per tile, a state poll
+    every 1.5 s) grew past 5 GB in two days, and the YouTube players' process by about 2 GB an hour. Each
+    request also made a round trip into Python. So both are taken off again as soon as pywebview has set
+    them up. Safe to call more than once."""
+    from webview.platforms import edgechromium
+    chrome = edgechromium.EdgeChrome
+    if getattr(chrome.on_webview_ready, 'untapped', False):
+        return
+    ready = chrome.on_webview_ready
+
+    def on_webview_ready(self, sender, args):
+        ready(self, sender, args)
+        core = sender.CoreWebView2 if args.IsSuccess else None
+        if core is None:
+            return
+        try:
+            core.WebResourceResponseReceived -= self.on_web_resource_response
+            core.WebResourceRequested -= self.on_web_resource_request
+            core.RemoveWebResourceRequestedFilter('*', edgechromium.CoreWebView2WebResourceContext.All)
+        except Exception:
+            pass  # a pywebview that no longer sets these up
+    on_webview_ready.untapped = True
+    chrome.on_webview_ready = on_webview_ready
 
 _user = c.windll.user32
 _user.FindWindowExW.restype = c.c_void_p
