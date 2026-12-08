@@ -49,7 +49,7 @@ The `.cmd` files find Python through `_python.cmd` (`PEPSI_PYTHON` if set, else 
 
 ## Layout
 
-`left-monitor.json` stores each panel's executable, window class and physical pixel bounds, plus monitors whose taskbar should stay hidden (`hide_taskbars`). Re-capture it on any other machine.
+`left-monitor.json` stores each panel's executable, window class and physical pixel bounds, plus monitors whose taskbar should stay hidden (`hide_taskbars`). It holds full paths on this machine, so it is not in the repo: capture it on each machine (`Save current layout.cmd`).
 
 ```powershell
 python screen_layout.py capture

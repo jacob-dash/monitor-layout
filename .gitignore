@@ -22,7 +22,6 @@
 /rust/target/
 !/.github/
 !/market-ticker.json
-!/left-monitor.json
 !/video-viewer.json
 !/desktop-tools.json
 !/newsmap-theme.json
