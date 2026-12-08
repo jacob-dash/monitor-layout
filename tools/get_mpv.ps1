@@ -30,10 +30,18 @@ try {
   Invoke-WebRequest 'https://raw.githubusercontent.com/Samillion/ModernZ/main/extras/pause-indicator-lite/pause_indicator_lite.lua' -OutFile (Join-Path $skin 'pause_indicator_lite.lua')
   "installed $skin"
   # yt-dlp: what mpv works YouTube and Twitch streams out with. Without it those fall back to window fill.
-  Invoke-WebRequest 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe' -OutFile (Join-Path $dest 'yt-dlp.exe')
+  # The unpacked build (a folder), which starts a second or more sooner than the one-file yt-dlp.exe:
+  # that one unpacks itself again at every run, and every fullscreen press of a YouTube video runs it.
+  $zip = Join-Path $work 'yt-dlp_win.zip'
+  Invoke-WebRequest 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_win.zip' -OutFile $zip
+  $ytdlp = Join-Path $dest 'yt-dlp'
+  Remove-Item $ytdlp -Recurse -Force -ErrorAction SilentlyContinue
+  Expand-Archive $zip $ytdlp -Force
   # It needs a JavaScript runtime for YouTube; Node (already installed for the add-on tests) is the one used.
-  Set-Content (Join-Path $dest 'yt-dlp.conf') '--js-runtimes node' -Encoding ascii
-  "installed $dest\yt-dlp.exe"
+  Set-Content (Join-Path $ytdlp 'yt-dlp.conf') '--js-runtimes node' -Encoding ascii
+  # The one-file build from before, kept working for a viewer that has not been rebuilt.
+  Copy-Item (Join-Path $ytdlp 'yt-dlp.conf') (Join-Path $dest 'yt-dlp.conf') -Force
+  "installed $ytdlp\yt-dlp.exe"
 } finally {
   Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
 }

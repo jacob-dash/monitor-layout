@@ -21,8 +21,12 @@
   // finishing: a held video sent to its last moment so the site moves on by itself.
   // asked: the video the viewer was last told about, while it is still being handed over.
   let held = null, finishing = null, lastReport = 0, asked = null;
+  // A track with no file of its own (VidLink lists its languages that way and loads them
+  // itself) reads as the page's own address: those are left out, and the background
+  // script falls back to the subtitle files the page fetched.
   const subtitles = v => [...v.querySelectorAll('track')]
-    .filter(t => /^(subtitles|captions)$/.test(t.kind || 'subtitles') && /^https?:/.test(t.src))
+    .filter(t => /^(subtitles|captions)$/.test(t.kind || 'subtitles') && (t.getAttribute('src') || '').trim() &&
+      /^https?:/.test(t.src) && t.src.split('#')[0] !== location.href.split('#')[0])
     .map(t => ({url: t.src, label: t.label || '', lang: t.srclang || '',
       selected: !!t.track && t.track.mode === 'showing', preferred: !!t.default}));
   // AnimDL's player page shows its subtitles itself (from files it fetches, with no
@@ -203,4 +207,8 @@
     // viewer when this tab is the one the viewer is showing.
     send({type: 'fill-browser-viewer', event: 'playing'});
   }, true);
+  // Already playing when this script arrived (a page opened straight on a video starts
+  // it before then): the background script can have the viewer work it out ahead.
+  const already = main();
+  if (already && !already.paused && !already.ended) send({type: 'fill-browser-viewer', event: 'present'});
 })();

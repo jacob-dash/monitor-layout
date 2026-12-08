@@ -53,9 +53,10 @@ const asked=new Map();     // request id -> headers, until the answer shows what
 let session=null;          // what the viewer is showing: {id,tabId,frameId,version,detached,ended}
 let busy=false, watching=false, saving=0;
 // How long the viewer took to have a picture ready the last two times, in seconds
-// (YouTube and Twitch are worked out by yt-dlp first, which takes longer). The
-// quicker of the two is what the next hand-over allows for.
-const leads={site:[2.9,2.9],list:[2,2]};
+// (YouTube and Twitch are worked out by yt-dlp first, which takes longer, unless
+// the viewer did that while the video played in the page: "ready"). The quicker
+// of the two is what the next hand-over allows for.
+const leads={site:[2.9,2.9],list:[2,2],ready:[1.6,1.6]};
 browser.storage?.local.get('leads').then(kept=>{
   for(const kind of Object.keys(leads))if(Array.isArray(kept.leads?.[kind])&&kept.leads[kind].length===2)leads[kind]=kept.leads[kind];
 }).catch(()=>{});
@@ -140,6 +141,47 @@ browser.tabs?.onRemoved.addListener(tabId=>{
   });
 });
 
+// A YouTube or Twitch video's own address, the same however the page was reached
+// (only the video, not the playlist or the moment the link carried). '' for pages
+// that are not one video (the home page, a channel's list of videos).
+function streamAddress(address){
+  let u;
+  try{u=new URL(address);}catch(error){return '';}
+  if(!STREAM_SITE.test(u.hostname))return '';
+  if(/(^|\.)youtu\.be$/.test(u.hostname))return u.pathname.length>1?'https://www.youtube.com/watch?v='+encodeURIComponent(u.pathname.slice(1)):'';
+  if(/twitch\.tv$/.test(u.hostname)){
+    // A channel's live stream, a past broadcast or a clip.
+    const path=u.pathname.replace(/\/+$/,'');
+    const one=/^\/videos\/\d+$|^\/\w+\/clip\/[\w-]+$/.test(path)||(u.hostname.startsWith('clips.')&&/^\/[\w-]+$/.test(path))||
+      (/^\/\w+$/.test(path)&&!/^\/(directory|search|settings|downloads|subscriptions|inventory|drops|wallet|turbo|friends|messages|videos|p)$/.test(path));
+    return one?u.origin+path:'';
+  }
+  const video=u.searchParams.get('v');
+  if(u.pathname==='/watch'&&video)return 'https://www.youtube.com/watch?v='+encodeURIComponent(video);
+  if(/^\/(shorts|embed|live)\/[\w-]+/.test(u.pathname))return u.origin+u.pathname;
+  return '';
+}
+// The viewer works a YouTube or Twitch video out with yt-dlp while it plays in the
+// page (five seconds or more), so a fullscreen press only has the stream to open.
+// Only once it has played for a moment: Shorts start a video at every scroll.
+const preparing=new Map();  // tab id -> timer
+function prepareSoon(tab,frameUrl,frameId){
+  const url=streamAddress(frameUrl);
+  if(!url)return;
+  clearTimeout(preparing.get(tab.id));
+  preparing.set(tab.id,setTimeout(async()=>{
+    preparing.delete(tab.id);
+    if(await mode()!=='viewer')return;
+    // Scrolled or clicked on to another video meanwhile: that one asks for itself.
+    if(frameId===0){
+      const now=await browser.tabs.get(tab.id).catch(()=>null);
+      if(!now||streamAddress(now.url)!==url)return;
+    }
+    viewer('/prepare',{url}).catch(()=>{});
+  },1500));
+}
+browser.tabs?.onRemoved.addListener(tabId=>{clearTimeout(preparing.get(tabId));preparing.delete(tabId);});
+
 // ---- handing a tab's video to the viewer ----
 // Run one of viewer.js's functions in a frame (or in every frame when frameId is null).
 async function inFrames(tabId,frameId,name,argument){
@@ -160,10 +202,11 @@ async function request(tab,frame){
   try{host=new URL(info.url).hostname;}catch(error){}
   // YouTube and Twitch: the viewer works the stream out from the page's address.
   if(STREAM_SITE.test(host)){
-    // Only the video itself, not the playlist or the moment the link carried.
-    let url=info.url;
-    try{const video=new URL(url).searchParams.get('v');if(/youtube\.com$/.test(host)&&video)url='https://www.youtube.com/watch?v='+encodeURIComponent(video);}catch(error){}
-    return {...common,url};
+    const url=streamAddress(info.url)||info.url;
+    // Already worked out while it played (prepareSoon), or started now; /play waits for it.
+    // "wait": YouTube serves a worked-out stream only a few seconds after yt-dlp has it.
+    const answer=await viewer('/prepare',{url}).catch(()=>({}));
+    return {...common,url,prepared:answer.prepared||'',wait:+answer.wait||0};
   }
   const record=seen.get(tab.id)||{lists:[],subs:[]};
   const pageHeaders={Referer:info.url,'User-Agent':info.agent};
@@ -243,8 +286,10 @@ async function popOut(tab,automatic){
     // A video that is playing keeps playing in the page while the viewer gets it
     // ready a little further on; the page stops when it reaches that moment and the
     // viewer carries on from it, so there is no gap. (handOver, below.)
-    const info=frame.result, kind=ask.headers?'list':'site', started=Date.now();
-    const target=info.time+((started-read)/1000+Math.min(...leads[kind])+0.3)*(info.rate||1);
+    const info=frame.result, kind=ask.headers?'list':ask.prepared==='ready'?'ready':'site', started=Date.now();
+    const wait=Math.min(ask.wait||0,15);
+    delete ask.prepared;delete ask.wait;
+    const target=info.time+((started-read)/1000+wait+Math.min(...leads[kind])+0.3)*(info.rate||1);
     const smooth=info.playing&&!info.live&&info.time>0&&(!info.duration||info.duration-target>5);
     if(smooth){ask.time=target;ask.hold=true;}
     const before=session;
@@ -258,7 +303,8 @@ async function popOut(tab,automatic){
     session={id:answer.session,tabId:tab.id,frameId:frame.frameId,version:answer.version};
     save();watch();poll();
     // Not waited for: a new video in the tab meanwhile takes over from it.
-    if(smooth)handOver(tab.id,frame.frameId,answer,target,kind,started).catch(()=>{});
+    // Its clock starts after YouTube's wait, so that is not learnt as the time a picture takes.
+    if(smooth)handOver(tab.id,frame.frameId,answer,target,kind,started+wait*1000).catch(()=>{});
     if(!automatic)await flag(tab,'');
     return {active:true};
   }finally{busy=false;}
@@ -416,6 +462,8 @@ browser.runtime.onMessage.addListener((message,sender)=>{
   const tab=sender.tab;
   if(message.type==='fill-browser-mode')return mode();
   if(message.type==='fill-browser-viewer'){
+    if(message.event==='playing'||message.event==='present')prepareSoon(tab,sender.url||tab.url,sender.frameId);
+    if(message.event==='present')return;
     return ready.then(async()=>{
       if(!session||session.tabId!==tab.id)return;
       if(message.event==='takeback'){
