@@ -445,7 +445,16 @@ fn appearance_one(hwnd: isize, attribute: &str, number: u32, force: bool) -> Res
     unsafe {
         if !force {
             let mut current = 0u32;
-            if DwmGetWindowAttribute(h(hwnd), id, &mut current as *mut u32 as *mut c_void, 4).is_ok() && current == number {
+            if id.0 == 2 {
+                // DWMWA_NCRENDERING_POLICY (1 = off: no frame and no drop shadow) can only be set; its state
+                // is read back as DWMWA_NCRENDERING_ENABLED (1). Without this check it would be set again
+                // on every pass, and each set makes Windows redo the window's frame.
+                if DwmGetWindowAttribute(h(hwnd), DWMWINDOWATTRIBUTE(1), &mut current as *mut u32 as *mut c_void, 4).is_ok()
+                    && (current == 0) == (number == 1)
+                {
+                    return Ok(());
+                }
+            } else if DwmGetWindowAttribute(h(hwnd), id, &mut current as *mut u32 as *mut c_void, 4).is_ok() && current == number {
                 return Ok(());
             }
         }
