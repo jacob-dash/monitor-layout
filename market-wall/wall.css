@@ -1,12 +1,14 @@
 /* The Market Wall's page (wall.html, wall.js). Three areas: a strip across the top, the chart tiles, and the
    movers down the right. Tiles and cells meet edge to edge; the 1px gaps show the line colour behind them. */
 :root {
-  --canvas: #191a19; --line: #2b2e2b; --edge: #424640; --raised: rgba(35, 38, 35, .97);
-  --text: #f0eee8; --soft: #bcbfb5; --muted: #969c91;
+  /* T3 Code's theme (NewsMap): the wall sits right above T3 and reads as one surface with it. --surface is T3's
+     header and sidebar (the strip, the movers, the gaps between tiles), --canvas its chat area (the tiles). */
+  --surface: #22211e; --canvas: #1b1a18; --line: #3a3834; --edge: #4a4742; --raised: rgba(42, 41, 38, .97);
+  --text: #ece8e1; --soft: #b8b2a8; --muted: #9c968c;
   --up: #8acaa0; --down: #ed8582; --accent: #dca47c;
   --accent-faint: rgba(217, 119, 87, .1); --accent-press: rgba(217, 119, 87, .2);
 }
-html, body { height: 100%; margin: 0; background: var(--canvas); color: var(--text); overflow: hidden;
+html, body { height: 100%; margin: 0; background: var(--surface); color: var(--text); overflow: hidden;
              font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
 body { display: grid; grid-template-columns: minmax(0, 1fr) clamp(170px, 15.5vw, 220px); grid-template-rows: auto minmax(0, 1fr); gap: 1px; background: var(--line); }
 .up { color: var(--up); } .down { color: var(--down); }
@@ -16,7 +18,7 @@ body { display: grid; grid-template-columns: minmax(0, 1fr) clamp(170px, 15.5vw,
    change (right). Second band, lower: breadth under the first two columns, the eleven sectors as heat cells,
    then the square buttons. The buttons take their width from the sectors (--site is the site button's,
    0 while there is none), and the breadth cell is worked out so it still ends exactly under the second column. */
-#strip { grid-column: 1 / -1; min-width: 0; background: var(--canvas); display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto auto; }
+#strip { grid-column: 1 / -1; min-width: 0; background: var(--surface); display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto auto; }
 #strip-data { display: contents; }
 .futures { grid-column: 1 / -1; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); border-bottom: 1px solid var(--line); }
 .fut { padding: 6px 11px 5px; border-right: 1px solid var(--line); min-width: 0; white-space: nowrap; overflow: hidden; }
@@ -39,11 +41,11 @@ body { display: grid; grid-template-columns: minmax(0, 1fr) clamp(170px, 15.5vw,
 .bcell .v { display: flex; gap: 10px; font-size: 11.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .bcell .wait { color: var(--muted); }
 .split { position: absolute; left: 0; right: 0; bottom: 0; height: 1px; background: var(--down); }
-.split i { display: block; height: 100%; background: var(--up); border-right: 2px solid var(--canvas); box-sizing: border-box; }
+.split i { display: block; height: 100%; background: var(--up); border-right: 2px solid var(--surface); box-sizing: border-box; }
 /* Each sector is a cell filled with the colour of its day (--heat), stronger the further it has moved. The
    cells share the width left over, so they come out nearly equal and no name is ever cut short. */
 .sectors { display: flex; gap: 1px; min-width: 0; background: var(--line); }
-.sec { flex: 1 1 auto; justify-content: center; padding: 0 3px 1px; background: linear-gradient(var(--heat), var(--heat)) var(--canvas); }
+.sec { flex: 1 1 auto; justify-content: center; padding: 0 3px 1px; background: linear-gradient(var(--heat), var(--heat)) var(--surface); }
 .sec .l { color: #c9c3b9; }
 .sec b { font-weight: 600; font-variant-numeric: tabular-nums; }
 
@@ -81,7 +83,7 @@ body.compact .bcell .l, body.compact .bcell .v, body.compact .sec { font-size: 1
 #nova { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; z-index: 3; background: var(--canvas); }
 
 /* ---- The movers: three lists that share the column's height, each row tinted by the size of its move -------- */
-#side { background: var(--canvas); min-height: 0; overflow: hidden; display: flex; flex-direction: column; padding: 2px 0 6px; }
+#side { background: var(--surface); min-height: 0; overflow: hidden; display: flex; flex-direction: column; padding: 2px 0 6px; }
 .list { flex: 1 1 0; display: flex; flex-direction: column; min-height: 0; }
 .list h3 { margin: 0; padding: 5px 12px 2px; font-size: 10.5px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .07em; }
 .list h3 small { float: right; font-size: 10px; font-weight: 500; letter-spacing: 0; text-transform: none; }
@@ -99,12 +101,12 @@ body.compact .bcell .l, body.compact .bcell .v, body.compact .sec { font-size: 1
 /* ---- The chart tiles ------------------------------------------------------------------------------------------
    Sizes inside a tile are fractions of the tile (cqw/cqh), so they sit on a child of it (.in), and a wall of
    fewer, wider tiles reads from further away. */
-#grid { min-width: 0; min-height: 0; display: grid; gap: 6px; padding: 6px; background: #101210; }
+#grid { min-width: 0; min-height: 0; display: grid; gap: 6px; padding: 6px; background: var(--surface); }
 #empty { grid-column: 1 / -1; grid-row: 1 / -1; background: var(--canvas); display: grid; place-items: center; color: var(--muted); font-size: 16px;
          text-align: center; padding: 0 40px; }
 .tile { background: var(--canvas); min-width: 0; min-height: 0; overflow: hidden; container-type: size;
         border: 1px solid var(--line); border-radius: 7px; transition: border-color .15s; }
-.tile:hover { border-color: #62695b; }
+.tile:hover { border-color: #5a564f; }
 .tile.stale .price { opacity: .5; }
 .in { height: 100%; display: flex; flex-direction: column; padding: 3.5cqh 4cqw 0; box-sizing: border-box; }
 .row { display: flex; align-items: baseline; gap: 3cqw; white-space: nowrap; line-height: 1.2; }
