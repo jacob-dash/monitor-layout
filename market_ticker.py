@@ -1,6 +1,6 @@
 """Strip along the bottom of the left monitor: the weather from Nova's morning brief at the left end, Claude's
-weekly limits at the right end ("right": "today" in market-ticker.json puts today's calendar back there), and
-hardware figures (CPU, GPU, VRAM, RAM, disk, network) in the middle, or, with "middle": "prices", the
+weekly limits at the right end ("right": "today" in market-ticker.json puts today's calendar back there), Nova's
+mic beside them (click it to switch her listening on or off), and hardware figures (CPU, GPU, VRAM, RAM, disk, network) in the middle, or, with "middle": "prices", the
 scrolling price tape. The prices and weather need no account or API key; the Claude limits read Claude
 Code's own sign-in."""
 import argparse
@@ -24,12 +24,14 @@ CONFIG = BASE / 'market-ticker.json'
 STOP = BASE / 'market-ticker.stop'
 STATE = BASE / 'market-ticker-state.json'
 NOVA = f"http://127.0.0.1:{registry.PORTS['nova']}"
-WEATHER_WIDTH, TODAY_WIDTH, CLAUDE_WIDTH = 660, 600, 220
+WEATHER_WIDTH, TODAY_WIDTH, CLAUDE_WIDTH, MIC_WIDTH = 660, 600, 220, 52
 NOW_WIDTH = 410    # the current-weather tile inside WEATHER_WIDTH; the hours take the rest
 # NewsMap's palette (public/style.css): --text, --muted, --border, --accent, --bg, --surface, --text-2.
 TEXT, DIM, LINE, ACCENT, BACK = '#ece8e1', '#8a847a', '#3a3834', '#d97757', '#1b1a18'
 SURFACE, TEXT_2 = '#22211e', '#b8b2a8'
 WARN, BAD, RAIN = '#d9a657', '#e06c6c', '#6b9ce3'
+GREEN = '#7fbf8f'
+F24 = 0x87    # Nova's mic key ("listen_hotkey", plugins/hotkeys.py), as nova_mic_button.py sends it
 GAP, INSET = 6, 6    # between tiles, and above and below them
 
 PAIRS = (('RAM', 'VRAM'), ('DOWN', 'UP'))    # figures that share one tile, a row each
@@ -134,6 +136,39 @@ def weather_icon(code, day, size):
         else:
             stroke(.16, .76, .84, .76, .07, DIM)
             stroke(.3, .9, .7, .9, .07, DIM)
+    return image.resize((size, size), Image.LANCZOS)
+
+def mic_look(state):
+    """What Nova's GET /api/mic answer (None when she is down) looks like on the strip:
+    'down', 'off' (no page has the mic on, or none is open), 'listening' or 'hearing' (you are mid-sentence)."""
+    if not state:
+        return 'down'
+    if state.get('hearing'):
+        return 'hearing'
+    return 'listening' if state.get('listening') else 'off'
+
+def mic_icon(look, size):
+    """A flat microphone in the strip's colours as a PIL image: struck through and dim when she isn't
+    listening, the accent while she listens, green with sound waves while she hears you, faint when she is down."""
+    from PIL import Image, ImageDraw
+    color = {'down': LINE, 'off': DIM, 'listening': ACCENT, 'hearing': GREEN}[look]
+    s = size * 4
+    image = Image.new('RGBA', (s, s))
+    draw = ImageDraw.Draw(image)
+    line = round(s * .075)
+    draw.rounded_rectangle((s * .38, s * .1, s * .62, s * .58), radius=s * .12, fill=color)
+    draw.arc((s * .26, s * .26, s * .74, s * .7), 0, 180, fill=color, width=line)
+    draw.line((s * .5, s * .7, s * .5, s * .84), fill=color, width=line)
+    draw.line((s * .36, s * .86, s * .64, s * .86), fill=color, width=line)
+    if look == 'off':
+        gap = round(s * .07)    # a gap either side of the stroke, so it reads over the glyph
+        draw.line((s * .2, s * .14, s * .8, s * .86), fill=(0, 0, 0, 0), width=line + gap * 2)
+        draw.line((s * .2, s * .14, s * .8, s * .86), fill=color, width=line)
+    elif look == 'hearing':
+        for r in (.36, .48):
+            box = (s * (.5 - r), s * (.36 - r), s * (.5 + r), s * (.36 + r))
+            draw.arc(box, -35, 35, fill=color, width=line)
+            draw.arc(box, 145, 215, fill=color, width=line)
     return image.resize((size, size), Image.LANCZOS)
 
 def fetch_brief():
@@ -286,6 +321,10 @@ class Ticker:
             right_width = TODAY_WIDTH if self.use_brief else 0
             self.right_mode = 'today' if self.use_brief else None
         self.right = self.width - right_width
+        # Nova's mic, just left of the right end; the middle stops at middle_end.
+        self.use_mic = self.config.get('mic', True)
+        self.middle_end = self.right - MIC_WIDTH - GAP if self.use_mic else self.right
+        self.mic_state, self.mic_wake = None, threading.Event()
         self.claude, self.claude_error = None, None
         self.temp_font = fonts.Font(family='Segoe UI', size=-30, weight='bold')
         self.metric_font = fonts.Font(family='Segoe UI', size=-22, weight='bold')
@@ -312,6 +351,7 @@ class Ticker:
         self.menu.add_separator()
         self.menu.add_command(label='Close strip and restore taskbar', command=self.close)
         self.canvas.bind('<Button-3>', lambda e: self.menu.tk_popup(e.x_root, e.y_root))
+        self.canvas.bind('<Button-1>', self.click)
         self.canvas.bind('<Enter>', lambda e: setattr(self, 'hovered', True))
         self.canvas.bind('<Leave>', lambda e: setattr(self, 'hovered', False))
         self.root.bind('<Escape>', lambda e: self.close())
@@ -334,6 +374,8 @@ class Ticker:
             threading.Thread(target=self.poll_brief, daemon=True).start()
         if self.right_mode == 'claude':
             threading.Thread(target=self.poll_claude, daemon=True).start()
+        if self.use_mic:
+            threading.Thread(target=self.poll_mic, daemon=True).start()
         self.root.after(0, self.draw)
         self.root.after(1000, self.housekeeping)
 
@@ -355,6 +397,57 @@ class Ticker:
                     self.brief_error = str(error)
                 wait = 60
             self.shutdown.wait(wait)
+
+    def poll_mic(self):
+        """Nova's mic state about once a second (GET /api/mic: a few dozen bytes over one kept-alive
+        connection), every 5 s while she is down."""
+        import http.client
+        connection = None
+        while not self.shutdown.is_set():
+            try:
+                connection = connection or http.client.HTTPConnection('127.0.0.1', registry.PORTS['nova'], timeout=2)
+                connection.request('GET', '/api/mic')
+                reply = connection.getresponse()
+                body = reply.read()
+                state = json.loads(body) if reply.status == 200 else None
+            except Exception:
+                state = None
+                if connection:
+                    connection.close()
+                connection = None
+            with self.lock:
+                self.mic_state = state
+            self.mic_wake.wait(self.config.get('mic_refresh_seconds', 1) if state else 5)
+            self.mic_wake.clear()
+
+    def mic_box(self):
+        x0 = self.middle_end + GAP
+        return x0, x0 + MIC_WIDTH
+
+    def click(self, event):
+        """A click on the mic presses Nova's mic key, as the mouse's side button does."""
+        x0, x1 = self.mic_box()
+        if not self.use_mic or not x0 <= event.x <= x1:
+            return
+        with self.lock:
+            if self.mic_state is None:
+                return
+        user = c.windll.user32
+        user.keybd_event.argtypes = [w.BYTE, w.BYTE, w.DWORD, c.c_size_t]
+        user.keybd_event(F24, 0, 0, 0)
+        user.keybd_event(F24, 0, 2, 0)    # KEYEVENTF_KEYUP
+        self.root.after(300, self.mic_wake.set)    # show the new state without waiting for the next poll
+
+    def draw_mic(self):
+        x0, x1 = self.mic_box()
+        with self.lock:
+            look = mic_look(self.mic_state)
+        key = ('mic', look)
+        if key not in self.emoji_cache:
+            from PIL import ImageTk
+            self.emoji_cache[key] = ImageTk.PhotoImage(mic_icon(look, 30))
+        self.tile(x0, x1)
+        self.canvas.create_image((x0 + x1) / 2, self.height / 2, image=self.emoji_cache[key])
 
     def poll_claude(self):
         from deskkit import claude_usage
@@ -407,14 +500,16 @@ class Ticker:
         if self.prices:    # cover the tape where it runs under the ends, fading into them
             if self.left:
                 self.canvas.create_rectangle(0, 0, self.left, self.height, fill=BACK, outline='')
-            if self.right < self.width:
-                self.canvas.create_rectangle(self.right, 0, self.width, self.height, fill=BACK, outline='')
+            if self.middle_end < self.width:
+                self.canvas.create_rectangle(self.middle_end, 0, self.width, self.height, fill=BACK, outline='')
             self.canvas.create_image(self.left, 0, image=self.edge_left, anchor='nw')
-            self.canvas.create_image(self.right - 28, 0, image=self.edge_right, anchor='nw')
+            self.canvas.create_image(self.middle_end - 28, 0, image=self.edge_right, anchor='nw')
         if self.use_brief:
             self.draw_brief()
         if self.right_mode == 'claude':
             self.draw_claude()
+        if self.use_mic:
+            self.draw_mic()
 
     def emoji(self, icon, size):
         """A colour emoji as a Tk image (Tk itself draws them flat or not at all)."""
@@ -645,7 +740,7 @@ class Ticker:
         canvas, center = self.canvas, self.height / 2
         canvas.delete('all')
         tiles = stat_tiles(self.hardware.modules(), self.config.get('disks', False))
-        start, end = max(self.left, 8), min(self.right, self.width - 8)
+        start, end = max(self.left, 8), min(self.middle_end, self.width - 8)
         needs = [self.tile_need(members) for members in tiles]
         while len(needs) > 1 and sum(needs) + GAP * (len(needs) - 1) > end - start:
             needs.pop()    # too narrow for them all: the last figures go first

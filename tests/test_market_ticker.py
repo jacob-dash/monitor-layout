@@ -72,3 +72,16 @@ class Remaining(unittest.TestCase):
 
     def test_celsius(self):
         self.assertEqual([t.celsius(f) for f in (32, 55, 70, 14, -40)], [0, 13, 21, -10, -40])
+
+
+class Mic(unittest.TestCase):
+    def test_looks(self):
+        states = [None, {'listening': False, 'hearing': False, 'pages': 0}, {'listening': False, 'pages': 1},
+                  {'listening': True, 'hearing': False}, {'listening': True, 'hearing': True}]
+        self.assertEqual([t.mic_look(s) for s in states], ['down', 'off', 'off', 'listening', 'hearing'])
+
+    def test_icon_per_look(self):
+        for look in ('down', 'off', 'listening', 'hearing'):
+            image = t.mic_icon(look, 30)
+            self.assertEqual(image.size, (30, 30))
+            self.assertIsNotNone(image.getbbox())
