@@ -26,7 +26,7 @@ static class Checks {
     [STAThread] static void Main() {
         Native.SetProcessDpiAwarenessContext(new IntPtr(-4));
         Application.EnableVisualStyles();
-        using(var form=new DockForm(new Preferences {PasswordsEnabled=false,MailEnabled=false,NotesEnabled=false,BlueDialEnabled=false,DiscordProfiles=new List<DiscordProfile>{DockForm.InstalledDiscord("Discord","Discord.exe","Personal"),DockForm.InstalledDiscord("DiscordPTB","DiscordPTB.exe","Work")}})) {
+        using(var form=new DockForm(new Preferences {PasswordsEnabled=false,MailEnabled=false,T3Enabled=false,NotesEnabled=false,BlueDialEnabled=false,DiscordProfiles=new List<DiscordProfile>{DockForm.InstalledDiscord("Discord","Discord.exe","Personal"),DockForm.InstalledDiscord("DiscordPTB","DiscordPTB.exe","Work")}})) {
             var header=(HeaderWindow)Field(form,"header");
             try {
                 var bar=(Panel)Field(form,"bar");
@@ -222,31 +222,54 @@ static class Checks {
         try {
             foreach(string version in new[]{"1.0.9","1.0.10"}){string directory=Path.Combine(versionRoot,"app-"+version);Directory.CreateDirectory(directory);File.WriteAllText(Path.Combine(directory,"Discord.exe"),"");}
             isolatedA.Folder=versionRoot;
-            var serein=DockForm.UseSerein(new DiscordProfile {Name="Work",InstanceId="0123456789abcdef0123456789abcdef"});
-            var sereinB=DockForm.UseSerein(new DiscordProfile {Name="Home",InstanceId="fedcba9876543210fedcba9876543210"});
-            Assert(serein.Serein && DockForm.DiscordLabel(serein)=="Discord - Work" && serein.Executable!=sereinB.Executable && serein.DataFolder!=sereinB.DataFolder,"Serein accounts share a program or data folder");
-            Assert(DockForm.SereinAccountName(serein.InstanceId)=="cz.viceverse.s01234" && DockForm.SereinAccountName(sereinB.InstanceId)=="cz.viceverse.sfedcb","Serein accounts share one name, so only one could run");
-            var sereinBytes=System.Text.Encoding.ASCII.GetBytes("head|"+DockForm.SereinName+"|tail");
-            var renamed=System.Text.Encoding.ASCII.GetString(DockForm.RenameSerein(sereinBytes,"cz.viceverse.s01234"));
-            Assert(renamed=="head|cz.viceverse.s01234|tail","Serein copy is renamed incorrectly");
-            bool sereinRefused=false;try{DockForm.RenameSerein(System.Text.Encoding.ASCII.GetBytes(DockForm.SereinName+" "+DockForm.SereinName),"cz.viceverse.s01234");}catch(InvalidDataException){sereinRefused=true;}
-            Assert(sereinRefused,"An unexpected Serein build is patched blindly");
-            sereinRefused=false;try{DockForm.RenameSerein(System.Text.Encoding.ASCII.GetBytes("nothing here"),"cz.viceverse.s01234");}catch(InvalidDataException){sereinRefused=true;}
-            Assert(sereinRefused,"A program without the Serein name is accepted");
-            string sereinRoot=Path.Combine(versionRoot,"serein-check"),sereinProgram=Path.Combine(sereinRoot,"base","serein.exe"),sereinTemplate=Path.Combine(sereinRoot,"template");
-            Directory.CreateDirectory(Path.GetDirectoryName(sereinProgram));File.WriteAllBytes(sereinProgram,sereinBytes);
-            Directory.CreateDirectory(Path.Combine(sereinTemplate,"extensions"));File.WriteAllText(Path.Combine(sereinTemplate,"extensions","look.json"),"look");
-            serein.Folder=Path.Combine(sereinRoot,"a");serein.Executable=Path.Combine(serein.Folder,"serein.exe");serein.DataFolder=Path.Combine(serein.Folder,"data");
-            var sereinLaunch=DockForm.SereinStartInfo(serein,sereinProgram,sereinTemplate);
-            Assert(!sereinLaunch.UseShellExecute && sereinLaunch.FileName==serein.Executable && sereinLaunch.EnvironmentVariables["SEREIN_DATA_DIR"]==serein.DataFolder,"Serein account does not start with its own data folder");
-            Assert(File.ReadAllText(serein.Executable)==renamed && File.ReadAllText(Path.Combine(serein.DataFolder,"extensions","look.json"))=="look","Serein account is missing its own program copy or the dock's look");
-            File.WriteAllText(Path.Combine(serein.DataFolder,"extensions","look.json"),"mine");var firstCopy=File.GetLastWriteTimeUtc(serein.Executable);
-            DockForm.SereinStartInfo(serein,sereinProgram,sereinTemplate);
-            Assert(File.ReadAllText(Path.Combine(serein.DataFolder,"extensions","look.json"))=="mine" && File.GetLastWriteTimeUtc(serein.Executable)==firstCopy,"Starting Serein again resets the account's settings");
-            File.WriteAllBytes(sereinProgram,System.Text.Encoding.ASCII.GetBytes("newer|"+DockForm.SereinName+"|tail"));
-            DockForm.SereinStartInfo(serein,sereinProgram,sereinTemplate);
-            Assert(File.ReadAllText(serein.Executable).StartsWith("newer"),"A Serein update does not reach the account's copy");
-            Assert(DockForm.MatchesProfile(serein,serein.Executable) && !DockForm.MatchesProfile(serein,sereinProgram),"Serein tab matches another account's program");
+            var phoenix=DockForm.UsePhoenix(new DiscordProfile {Name="Work",InstanceId="0123456789abcdef0123456789abcdef"});
+            var phoenixB=DockForm.UsePhoenix(new DiscordProfile {Name="Home",InstanceId="fedcba9876543210fedcba9876543210"});
+            Assert(phoenix.Phoenix && DockForm.DiscordLabel(phoenix)=="Discord - Work" && phoenix.Folder!=phoenixB.Folder && phoenix.DataFolder!=phoenixB.DataFolder,"Phoenix accounts share an app copy or data folder");
+            // A Serein account tab keeps its identity; the shared Serein tab becomes the main install.
+            var oldAccount=DockForm.MigrateSerein(new DiscordProfile {Name="MH",Serein=true,InstanceId=phoenix.InstanceId,Accent="#123456",Pinned=true});
+            var oldMain=DockForm.MigrateSerein(new DiscordProfile {Name="REAL LIFE",Serein=true,Folder="C:\\old\\Serein",Executable="C:\\old\\Serein\\serein.exe",Closed=true});
+            Assert(oldAccount.Phoenix && !oldAccount.Serein && oldAccount.Name=="MH" && oldAccount.Accent=="#123456" && oldAccount.Pinned && oldAccount.Folder==phoenix.Folder,"A Serein account tab loses its identity when moved to Phoenix");
+            Assert(oldMain.Phoenix && !oldMain.Serein && oldMain.Name=="REAL LIFE" && oldMain.Closed && String.IsNullOrEmpty(oldMain.InstanceId) && oldMain.Folder==DockForm.PhoenixApp,"The shared Serein tab does not become the main Phoenix install");
+            // Fake install: an account gets a hard-linked copy, refreshed when the main install changes.
+            string phoenixRoot=Path.Combine(versionRoot,"phoenix-check"),mainApp=Path.Combine(phoenixRoot,"main"),launcher=Path.Combine(phoenixRoot,"sunbird.exe"),accountLauncher=Path.Combine(phoenixRoot,"dock","phoenix-inject.exe"),loader=Path.Combine(phoenixRoot,"phoenix.dll");
+            Directory.CreateDirectory(Path.Combine(mainApp,"modules"));File.WriteAllText(Path.Combine(mainApp,"Discord.exe"),"v1");File.WriteAllText(Path.Combine(mainApp,"modules","m.dll"),"m");File.WriteAllText(Path.Combine(mainApp,"gone.txt"),"x");
+            phoenix.Folder=Path.Combine(phoenixRoot,"a","app");phoenix.DataFolder=Path.Combine(phoenixRoot,"a","data");
+            var plain=DockForm.PhoenixStartInfo(phoenix,mainApp,launcher,accountLauncher,loader);
+            Assert(plain.FileName==Path.Combine(phoenix.Folder,"Discord.exe") && plain.Arguments.Contains("--multi-instance") && File.ReadAllText(Path.Combine(phoenix.Folder,"modules","m.dll"))=="m","Phoenix account does not start its own app copy without Sunbird");
+            Assert(plain.EnvironmentVariables["LIBDISCORD_DATA_DIR"]==phoenix.DataFolder && plain.EnvironmentVariables["SUNBIRD_DISCORD"]==phoenix.Folder && plain.EnvironmentVariables["PHOENIX_HOME"]==Path.Combine(phoenix.DataFolder,"sunbird") && !plain.UseShellExecute,"Phoenix account shares the main data folder");            Directory.CreateDirectory(Path.GetDirectoryName(accountLauncher));File.WriteAllText(accountLauncher,"inject");File.WriteAllText(loader,"MZ");File.WriteAllText(launcher,"SUNBIRD_CHANNELSUNBIRD_SITE");
+            var injected=DockForm.PhoenixStartInfo(phoenix,mainApp,launcher,accountLauncher,loader);
+            Assert(injected.FileName==accountLauncher && injected.Arguments.StartsWith("\""+loader+"\" -- --multi-instance"),"A released launcher that cannot take an install is used for an account");
+            File.WriteAllText(launcher,"SUNBIRD_CHANNELSUNBIRD_DISCORDSUNBIRD_SITE");
+            var released=DockForm.PhoenixStartInfo(phoenix,mainApp,launcher,accountLauncher,loader);
+            Assert(released.FileName==launcher && released.Arguments.StartsWith("-- --multi-instance"),"A launcher that reads SUNBIRD_DISCORD is not used for accounts");
+            File.Delete(Path.Combine(mainApp,"gone.txt"));File.WriteAllText(Path.Combine(mainApp,"Discord.exe"),"v2 newer");
+            DockForm.PhoenixStartInfo(phoenix,mainApp,launcher,accountLauncher,loader);
+            Assert(File.ReadAllText(Path.Combine(phoenix.Folder,"Discord.exe"))=="v2 newer" && !File.Exists(Path.Combine(phoenix.Folder,"gone.txt")),"A Phoenix update does not reach the account's copy");
+            var main=DockForm.InstalledPhoenix("");main.Folder=mainApp;
+            var mainLaunch=DockForm.PhoenixStartInfo(main,mainApp,launcher,accountLauncher,loader);
+            Assert(mainLaunch.FileName==launcher && mainLaunch.Arguments=="" && !mainLaunch.EnvironmentVariables.ContainsKey("LIBDISCORD_DATA_DIR"),"The main Phoenix tab does not start through Sunbird with Phoenix's own data");
+            // T3 colours: every Sunbird home gets the theme and plugin, but a choice made there is kept.
+            string look=Path.Combine(phoenixRoot,"look"),mainHome=Path.Combine(phoenixRoot,"main-home"),accountHome=Path.Combine(phoenix.DataFolder,"sunbird");
+            Directory.CreateDirectory(look);File.WriteAllText(Path.Combine(look,DockForm.PhoenixThemeFile),":root{--accent:#d97757}");File.WriteAllText(Path.Combine(look,"desktop-themes.wasm"),"wasm");
+            File.WriteAllText(Path.Combine(look,"plugins.json"),"{\"enabled\":[\"desktop-themes\"]}");
+            DockForm.PhoenixStartInfo(phoenix,mainApp,launcher,accountLauncher,loader,mainHome,look);DockForm.PhoenixStartInfo(main,mainApp,launcher,accountLauncher,loader,mainHome,look);
+            foreach(string home in new[]{accountHome,mainHome})
+                Assert(File.ReadAllText(Path.Combine(home,"themes",DockForm.PhoenixThemeFile)).Contains("#d97757") && File.ReadAllText(Path.Combine(home,"themes.json")).Contains(DockForm.PhoenixThemeFile) && File.Exists(Path.Combine(home,"plugins","desktop-themes.wasm")) && File.ReadAllText(Path.Combine(home,"plugins.json")).Contains("\"enabled\":[\"desktop-themes\"]"),"A Discord tab does not get T3's colours: "+home);
+            // A plugin added to the bundle later reaches homes that were already seeded, with its settings.
+            File.WriteAllText(Path.Combine(look,"no-ads.wasm"),"wasm");File.WriteAllText(Path.Combine(look,"plugins.json"),"{\"enabled\":[\"desktop-themes\",\"no-ads\"],\"settings\":{\"no-ads\":{\"gift\":false}}}");
+            DockForm.PhoenixStartInfo(main,mainApp,launcher,accountLauncher,loader,mainHome,look);
+            string mainChoices=File.ReadAllText(Path.Combine(mainHome,"plugins.json"));
+            Assert(File.Exists(Path.Combine(mainHome,"plugins","no-ads.wasm")) && mainChoices.Contains("\"enabled\":[\"desktop-themes\",\"no-ads\"]") && mainChoices.Contains("\"no-ads\":{\"gift\":false}"),"A newly bundled plugin does not reach a Discord tab: "+mainChoices);
+            File.WriteAllText(Path.Combine(accountHome,"themes.json"),"{\"active\":\"mine.theme.css\"}");File.WriteAllText(Path.Combine(accountHome,"plugins.json"),"{\"disabled\":[\"desktop-themes\"]}");File.WriteAllText(Path.Combine(look,DockForm.PhoenixThemeFile),":root{--accent:#123456}");
+            DockForm.PhoenixStartInfo(phoenix,mainApp,launcher,accountLauncher,loader,mainHome,look);
+            File.WriteAllText(Path.Combine(mainHome,"plugins.json"),"{\"enabled\":[\"desktop-themes\"],\"disabled\":[\"no-ads\"]}");DockForm.PhoenixStartInfo(main,mainApp,launcher,accountLauncher,loader,mainHome,look);
+            Assert(File.ReadAllText(Path.Combine(mainHome,"plugins.json"))=="{\"enabled\":[\"desktop-themes\"],\"disabled\":[\"no-ads\"]}","A plugin turned off in Sunbird is turned back on");
+            Assert(File.ReadAllText(Path.Combine(accountHome,"themes.json")).Contains("mine") && File.ReadAllText(Path.Combine(accountHome,"plugins.json")).Contains("disabled") &&File.ReadAllText(Path.Combine(accountHome,"themes",DockForm.PhoenixThemeFile)).Contains("#123456"),"Seeding T3's colours overrides a theme choice or misses a theme update");
+            Assert(DockForm.MatchesProfile(phoenix,Path.Combine(phoenix.Folder,"Discord.exe")) && !DockForm.MatchesProfile(phoenix,Path.Combine(mainApp,"Discord.exe")),"Phoenix account tab matches the main install's process");
+            string junction=Path.Combine(phoenixRoot,"via-junction");
+            using(var mklink=System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe","/c mklink /J \""+junction+"\" \""+Path.Combine(phoenixRoot,"a")+"\"") {UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true})) mklink.WaitForExit();
+            Assert(DockForm.MatchesProfile(phoenix,Path.Combine(junction,"app","Discord.exe")) && !DockForm.MatchesProfile(phoenix,Path.Combine(junction,"data","Discord.exe")),"A Phoenix started through a junction is not recognised as its account");
+            Directory.Delete(junction);
             var launch=DockForm.IsolatedStartInfo(isolatedA);
             Assert(launch.FileName==Path.Combine(versionRoot,"app-1.0.10","Discord.exe"),"Isolated account launches a stale version");
             Assert(!launch.UseShellExecute && launch.Arguments=="--multi-instance --disable-gpu-compositing --user-data-dir=\""+Path.Combine(DockForm.IsolatedDataRoot(isolatedA),"discord")+"\"","Isolated launcher lost its environment or instance flag");
@@ -274,11 +297,13 @@ static class Checks {
             Assert(saved.TelegramClosed && saved.ActiveDiscord==2 && saved.Selected==2 && saved.DiscordProfiles[1].Name=="Work" && saved.DiscordProfiles[1].Closed,"Account selection and tab names did not round-trip");
             Assert(saved.DiscordProfiles[1].InstanceId==isolatedB.InstanceId && saved.DiscordProfiles[1].InstanceProcessId==1234 && saved.DiscordProfiles[1].InstanceProcessStartUtcTicks==5678,"Isolated account identity/process ownership did not persist");
         }
-        using(var mailDock=new DockForm(new Preferences {PasswordsEnabled=false,NotesEnabled=false,DiscordProfiles=new List<DiscordProfile>{DockForm.InstalledDiscord("Discord","Discord.exe","Personal")}})) {
+        using(var mailDock=new DockForm(new Preferences {PasswordsEnabled=false,NotesEnabled=false,T3Enabled=false,DiscordProfiles=new List<DiscordProfile>{DockForm.InstalledDiscord("Discord","Discord.exe","Personal")}})) {
             var mailTabs=(List<TabButton>)Field(mailDock,"tabs");
             var mailProfiles=(List<DiscordProfile>)Field(mailDock,"profiles");
             Assert(mailTabs.Count==4 && mailTabs[2].Text=="Mail" && mailTabs[2].Mail && !mailTabs[0].Mail && !mailTabs[1].Mail,"Mail tab missing or mislabeled");
             Assert(mailTabs[3].BlueDial && mailTabs[3].Text=="Phone" && mailTabs[3].AccessibleName=="Phone" && mailProfiles[3].BlueDial,"Phone tab missing or inserted ahead of an existing tab");
+            var t3=DockForm.InstalledT3();
+            Assert(t3.T3 && t3.Name==DockForm.T3Name && DockForm.MatchesProfile(t3,t3.Executable) && !DockForm.MatchesProfile(t3,Path.Combine(t3.Folder,"resources","resource-monitor","t3-resource-monitor.exe")),"T3 Code tab matches the wrong executable");
             Assert(mailProfiles[2].Mail && mailProfiles[2].Executable=="mailspring.exe" && mailProfiles[2].Folder.EndsWith("Mailspring",StringComparison.OrdinalIgnoreCase),"Mail tab does not target Mailspring");
             var isDiscord=mailDock.GetType().GetMethod("IsDiscordClient",BindingFlags.Instance|BindingFlags.NonPublic);
             Assert(!(bool)isDiscord.Invoke(mailDock,new object[]{2}) && (bool)isDiscord.Invoke(mailDock,new object[]{0}),"Mail tab is treated as a Discord account");
@@ -287,7 +312,7 @@ static class Checks {
             using(var stream=new MemoryStream()) {
                 mailProfiles[3].Name="BlueDial"; // Previously saved display name.
                 mailProfiles[3].Closed=true;
-                serializer.Serialize(stream,new Preferences {DiscordProfiles=mailProfiles.Where(p=>p!=null).ToList(),TabOrder=new List<int>{0,3,2,1}}); stream.Position=0;
+                serializer.Serialize(stream,new Preferences {T3Enabled=false,DiscordProfiles=mailProfiles.Where(p=>p!=null).ToList(),TabOrder=new List<int>{0,3,2,1}}); stream.Position=0;
                 var restored=(Preferences)serializer.Deserialize(stream);
                 Assert(restored.MailEnabled && restored.DiscordProfiles.Count(p=>p.Mail)==1,"Mail tab did not round-trip");
                 using(var reopened=new DockForm(restored)) {

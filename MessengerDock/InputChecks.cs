@@ -14,6 +14,7 @@ static class InputChecks {
     [DllImport("user32.dll", CharSet=CharSet.Unicode, SetLastError=true)] static extern IntPtr CreateDesktop(string name,IntPtr device,IntPtr mode,uint flags,uint access,IntPtr attributes);
     [DllImport("user32.dll")] static extern bool CloseDesktop(IntPtr desktop);
     [DllImport("user32.dll")] static extern IntPtr GetFocus();
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr window,uint command);
     [DllImport("user32.dll")] static extern IntPtr GetCapture();
     [DllImport("user32.dll")] static extern IntPtr SetCapture(IntPtr window);
     [DllImport("gdi32.dll")] static extern int GetRgnBox(IntPtr region,out Native.Rect bounds);
@@ -57,7 +58,7 @@ static class InputChecks {
 
     }
     class TestDock : DockForm {
-        public TestDock() : base(new Preferences {PasswordsEnabled=false,MailEnabled=false,NotesEnabled=false,BlueDialEnabled=false,DiscordProfiles=new List<DiscordProfile>{new DiscordProfile {Name="Test",Executable="Missing.exe",TitleBarHeightDip=32}}}) {}
+        public TestDock() : base(new Preferences {PasswordsEnabled=false,MailEnabled=false,T3Enabled=false,NotesEnabled=false,BlueDialEnabled=false,DiscordProfiles=new List<DiscordProfile>{new DiscordProfile {Name="Test",Executable="Missing.exe",TitleBarHeightDip=32}}}) {}
         // Skip production startup: no watchdog, hotkeys or real client discovery.
         protected override void OnShown(EventArgs e) {}
         // Noninteractive desktops have no system foreground window. Exercise
@@ -294,6 +295,15 @@ static class InputChecks {
                 Pump(300);
                 Assert(navigationClicks==5 && (int)Field(dock,"invokingDiscordControl")==0,"Navigation recursively invoked the dock header");
                 CheckEditor(dock,external,externalEdit,"Editor after navigation clicks");
+                // A client that closes or restarts itself takes the tab strip's owner with it. Windows then
+                // leaves the strip unowned, and raising the dock hides its own tabs. The next poll repairs it.
+                Native.SetStyle(sharedHeader.Handle,-8,IntPtr.Zero);
+                Native.SetWindowPos(dock.Handle,IntPtr.Zero,0,0,0,0,0x0013); Pump(50);
+                Call(dock,"Poll"); Pump(50);
+                Assert(Native.GetStyle(sharedHeader.Handle,-8)==client.Handle,"An orphaned tab strip was not given back its owner");
+                bool stripAbove=false; for(var below=GetWindow(sharedHeader.Handle,2);below!=IntPtr.Zero;below=GetWindow(below,2)) if(below==dock.Handle) stripAbove=true;
+                Assert(stripAbove && sharedHeader.Visible,"An orphaned tab strip stayed hidden behind the dock");
+                CheckEditor(dock,external,externalEdit,"Editor after the tab strip was repaired");
                 Native.ShowWindow(client.Handle,6);
                 external.Activate(); externalEdit.Focus(); externalEdit.Select(3,12); SetCapture(externalEdit.Handle);
                 Call(dock,"Poll"); Pump(200);

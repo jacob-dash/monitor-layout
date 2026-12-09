@@ -21,7 +21,7 @@ static class PolishChecks {
         var a=new DiscordProfile {Name="Personal test",Executable="Missing.exe",Folder="C:\\Missing",InstanceId=Guid.NewGuid().ToString("N"),Pinned=true,Accent="#6ac8b2",LaunchAtStartup=false};
         var b=new DiscordProfile {Name="Team test",Executable="Missing.exe",Folder="C:\\Missing",InstanceId=Guid.NewGuid().ToString("N"),Closed=true,StartupConfigured=true};
         var removed=new DiscordProfile {Name="Removed test",Executable="Missing.exe",Folder="C:\\Missing",InstanceId=Guid.NewGuid().ToString("N"),Removed=true};
-        var settings=new Preferences {PasswordsEnabled=false,MailEnabled=false,NotesEnabled=false,BlueDialEnabled=false,CloseToTray=true,StartWithWindows=true,MinimizeToTray=true,Vault=new VaultOptions {AutoLockMinutes=10,BackupReminderDays=7,LastBackupUtcTicks=DateTime.UtcNow.Ticks},DiscordProfiles=new List<DiscordProfile>{new DiscordProfile {Name="Legacy",Closed=true},a,b,removed}};
+        var settings=new Preferences {PasswordsEnabled=false,MailEnabled=false,T3Enabled=false,NotesEnabled=false,BlueDialEnabled=false,CloseToTray=true,StartWithWindows=true,MinimizeToTray=true,Vault=new VaultOptions {AutoLockMinutes=10,BackupReminderDays=7,LastBackupUtcTicks=DateTime.UtcNow.Ticks},DiscordProfiles=new List<DiscordProfile>{new DiscordProfile {Name="Legacy",Closed=true},a,b,removed}};
         using(var buffer=new MemoryStream()) {
             var serializer=new XmlSerializer(typeof(Preferences));serializer.Serialize(buffer,settings);buffer.Position=0;var saved=(Preferences)serializer.Deserialize(buffer);
             Assert(saved.CloseToTray&&saved.MinimizeToTray&&saved.StartWithWindows,"Tray/startup choices did not persist");

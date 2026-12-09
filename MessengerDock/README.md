@@ -4,9 +4,9 @@ A Windows desktop host for Discord, Telegram, email, iPhone calls and texts, and
 
 ## Features
 
-- Embed the full native Discord and Telegram desktop clients.
+- Embed Discord Phoenix (Discord's native client, with the [Sunbird](https://sunbird.tools) plugin layer) and the Telegram desktop client.
 - Read and send email in a **Mail** tab that hosts the Mailspring desktop client, which stays signed in.
-- Add isolated regular Discord accounts with separate persistent login and settings folders.
+- Add more Discord accounts, each with its own Phoenix copy and data folder.
 - Rename, reorder, close, and reopen account tabs; switch with Ctrl+Tab or Ctrl+1 through Ctrl+9.
 - Use native move, resize, maximize, and corner-snap actions.
 - Manage encrypted logins with favorites, tags, search, password generation, and local password-health checks.
@@ -23,7 +23,15 @@ Requires Windows 10/11 x64, .NET Framework 4.x with its framework C# compiler, a
 
 Or build once and use **Start Messenger Dock.cmd**. The generated MessengerDock.exe is excluded from Git; KeePass.exe and KeePassLibN.x64.dll are included runtime dependencies.
 
-To add another full desktop Discord session, choose **+ > New Discord account**. Sign in directly in the new Discord window. Each account retains its own data; credentials are never copied from another account. There is no fixed account limit, but every client uses RAM and CPU. Global shortcuts, overlays, and Discord updates may affect multi-instance behavior.
+## Discord tabs (Phoenix + Sunbird)
+
+Discord tabs run Discord Phoenix from `%LOCALAPPDATA%\DiscordPhoenix\app` with Sunbird's `phoenix.dll` loaded. Install both first: see the Phoenix section of [README.txt](README.txt). Phoenix is an unreleased alpha, and Sunbird is unofficial.
+
+The tab without an account of its own runs the main install through `%LOCALAPPDATA%\Sunbird\sunbird.exe`, which also updates Sunbird. **+ > New Discord account** adds an account with a hard-linked copy of the app folder and its own data folder under `PhoenixAccounts/<account-id>`, started with `--multi-instance --no-tray`. A new account can open on an account that is already signed in on this PC. Switch it with Phoenix's **Add account**, not **Log out**; that data folder then reopens the new account. Each account takes about 150 to 250 MB.
+
+Every Discord tab uses T3 Code's NewsMap colours and hides the Nitro, Shop and Quests rows in the DM list. On each launch the dock copies `phoenix-theme/t3-newsmap.theme.css` and Sunbird's `desktop-themes` and `no-ads` plugins into that tab's Sunbird home, and turns each plugin on once, as `phoenix-theme/plugins.json` says. A plugin turned off in Sunbird stays off. The plugin files are downloaded, not kept in git (see README.txt).
+
+Tabs saved by the earlier Serein-based dock move over automatically. Each account tab keeps its name, colour and position, and signs in once in Phoenix.
 
 ## Phone tab
 
@@ -40,6 +48,10 @@ While docked, Phone uses the dock's taskbar and Alt+Tab behavior. Switching tabs
 ```
 
 The script installs [Mailspring](https://getmailspring.com) per user through winget and adds the **Messenger Dock** theme from `mailspring-theme/`, which matches the dock palette. Rerun it after quitting Mailspring to reapply the theme. Until an account exists, Mailspring shows its own account-setup window; the Mail tab docks the inbox automatically once setup finishes. Compose pop-outs, account setup, and other secondary Mailspring windows stay ordinary windows. `MessengerDock.exe --select mail` switches to the tab. Mail accounts and messages live in `%APPDATA%\Mailspring`, managed by Mailspring.
+
+## T3 Code tab
+
+The **T3 Code** tab docks the installed T3 Code desktop app (`%LOCALAPPDATA%\Programs\t3code`). It attaches to a running T3 Code window or starts the app, and keeps watching so a restarted T3 Code docks again by itself. Exiting Messenger Dock gives T3 Code back its own window. `MessengerDock.exe --select t3` switches to the tab. `T3Enabled` set to `false` in `preferences.xml` removes the tab.
 
 ## Notes tab
 
@@ -64,7 +76,8 @@ Fresh isolated accounts use Discord's normal desktop startup route. Existing acc
 Runtime data stays under `%LOCALAPPDATA%\MessengerDock`, outside this repository:
 
 - `Passwords.kdbx`: encrypted KeePass database; `.bak` holds the prior encrypted version.
-- `DiscordAccounts/<account-id>`: isolated Discord and optional Vencord data.
+- `PhoenixAccounts/<account-id>`: a Discord account's Phoenix app copy (`app`) and data (`data`).
+- `DiscordAccounts/<account-id>`: isolated Electron Discord and optional Vencord data (older tabs).
 - `preferences.xml`, `recovery.xml`, and diagnostic logs.
 
 Do not commit or share account data folders, vaults, recovery keys, or personal screenshots. The `.gitignore` excludes common local data and generated outputs. Forgotten vault master passwords cannot be recovered. The vault has not had an independent security audit. Browser autofill, cloud sync, sharing, and online breach monitoring are not implemented.

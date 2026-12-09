@@ -42,6 +42,8 @@ const CLASS: &str = "PepsiVideoViewer";
 const POLL: Duration = Duration::from_secs(25);
 const SHOW: u32 = WM_APP + 1;
 const HIDE: u32 = WM_APP + 2;
+/// With "hide_idle": put the window away once nothing is playing (the player stays ready behind it).
+const IDLE: u32 = WM_APP + 3;
 const MOUSE_LEFT_WINDOW: u32 = 0x02A3; // WM_MOUSELEAVE
 
 static LOG: OnceLock<Option<PathBuf>> = OnceLock::new();
@@ -531,6 +533,9 @@ struct Settings {
     topmost: bool,
     /// Keep the window up (black) and the player ready between videos, so the next one starts at once.
     stay_open: bool,
+    /// With stay_open: hide the window between videos instead of leaving it up black, so what is under it
+    /// (the Market Wall) shows; the player is still kept ready.
+    hide_idle: bool,
     mpv_folders: Vec<PathBuf>,
     mpv_log: Option<String>,
     ytdl: Option<String>,
@@ -770,6 +775,7 @@ fn events(shared: Arc<Shared>, mpv: &'static Mpv, player: Player) {
                     if !shared.settings.stay_open {
                         mpv.run(handle, &["quit"]);
                     }
+                    shared.post(IDLE);
                 }
             }
             EVENT_PROPERTY if !event.data.is_null() => {
@@ -816,6 +822,7 @@ fn events(shared: Arc<Shared>, mpv: &'static Mpv, player: Player) {
                             }
                             false
                         });
+                        shared.post(IDLE);
                     }
                     _ => {}
                 }
@@ -843,6 +850,7 @@ fn events(shared: Arc<Shared>, mpv: &'static Mpv, player: Player) {
     // Give back what the player used; the helper is back to waiting.
     pepsi::release_startup_memory();
     if shared.settings.stay_open {
+        shared.post(IDLE);
         // Kept ready, but the player went away (its own quit): bring another up.
         thread::spawn(move || warm_up(&shared));
     }
@@ -1000,7 +1008,9 @@ fn stop(shared: &Shared) -> Value {
 
 /// With "stay_open": put the black window up and get the player going before any video is asked for.
 fn warm_up(shared: &Arc<Shared>) {
-    shared.post(SHOW);
+    if !shared.settings.hide_idle {
+        shared.post(SHOW);
+    }
     let started = Instant::now();
     let ready = shared.library().map(|mpv| unsafe { &*(mpv as *const Mpv) }).and_then(|mpv: &'static Mpv| {
         let mut player = shared.player.lock().unwrap();
@@ -1340,6 +1350,13 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
             }
             LRESULT(0)
         }
+        IDLE => {
+            // Only if no new video has started meanwhile.
+            if shared.settings.hide_idle && !matches!(shared.snapshot().status, "loading" | "playing" | "ended") {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+            }
+            LRESULT(0)
+        }
         WM_CLOSE => {
             let shared = shared.clone();
             thread::spawn(move || stop(&shared));
@@ -1381,7 +1398,7 @@ fn main() {
     };
 
     // video-viewer.json: {"bounds": [left, top, right, bottom], "topmost": true, "port": 8798,
-    // "stay_open": false, "max_height": 1080, "accent": "#D97757", "mpv_dir": "...", "ytdl": "...\\yt-dlp.exe"}; every entry is optional.
+    // "stay_open": false, "hide_idle": false, "max_height": 1080, "accent": "#D97757", "mpv_dir": "...", "ytdl": "...\\yt-dlp.exe"}; every entry is optional.
     let saved: Value = std::fs::read_to_string(base.join("video-viewer.json"))
         .ok()
         .and_then(|text| serde_json::from_str(&text).ok())
@@ -1413,6 +1430,7 @@ fn main() {
             bounds,
             topmost: saved.get("topmost").and_then(Value::as_bool).unwrap_or(true),
             stay_open: saved.get("stay_open").and_then(Value::as_bool).unwrap_or(false),
+            hide_idle: saved.get("hide_idle").and_then(Value::as_bool).unwrap_or(false),
             mpv_folders,
             mpv_log: option("--mpv-log"),
             test,

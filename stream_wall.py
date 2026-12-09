@@ -3,7 +3,6 @@ import argparse
 import ctypes as c
 from http.server import ThreadingHTTPServer
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
@@ -781,6 +780,11 @@ def act(request):
 
 class Handler(LocalHandler):
     port, pages = PORT, PAGES
+    # Keep-alive: the wall's players ask for a playlist or segment several times a second. Every answer carries a
+    # Content-Length (reply(), and the media proxy closes the connection when it has none to pass on). An idle
+    # connection is closed after the timeout, so a page left open does not hold a server thread for ever.
+    protocol_version = 'HTTP/1.1'
+    timeout = 30
 
     def do_GET(self):
         global players, player_status
@@ -817,6 +821,9 @@ class Handler(LocalHandler):
                     snapshot = json.loads(status)
                     if isinstance(snapshot, list) and len(snapshot) <= SLOTS:
                         player_status = snapshot
+                reloading = query.get('reloading', [''])[0]
+                if reloading:
+                    note('wall page reloads itself: ' + reloading[:120])
                 if 'panel=1' in url.query:
                     global panel_open
                     panel_open = time.time()  # The wall's picker panel is covering tiles right now.
@@ -877,6 +884,7 @@ class Handler(LocalHandler):
 
     def do_POST(self):
         if not self.trusted() or self.path != '/api/action':
+            self.close_connection = True  # its body is not read, so the connection cannot carry another request
             return self.reply(403, dict(error='Forbidden'))
         try:
             act(self.body())

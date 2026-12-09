@@ -268,7 +268,7 @@ static class VaultChecks {
                 Call(control,"LockVault");Assert(Shown(resetButton) && !Shown(confirmBox.Parent),"Locking after reset didn't return to unlock");
                 masterBox.Text=changedMaster;Call(control,"UnlockOrCreate");Assert(store.IsOpen,"New master password doesn't open the reset vault");
             }
-            using(var dock=new DockForm(new Preferences {PasswordsEnabled=true,MailEnabled=false,NotesEnabled=false,BlueDialEnabled=false,DiscordProfiles=new List<DiscordProfile>{new DiscordProfile {Name="Test",Executable="Missing.exe"}}},System.IO.Path.Combine(directory,"dock.kdbx"))) {
+            using(var dock=new DockForm(new Preferences {PasswordsEnabled=true,MailEnabled=false,T3Enabled=false,NotesEnabled=false,BlueDialEnabled=false,DiscordProfiles=new List<DiscordProfile>{new DiscordProfile {Name="Test",Executable="Missing.exe"}}},System.IO.Path.Combine(directory,"dock.kdbx"))) {
                 var header=(Form)Field(dock,"header");
                 try {
                     var tabs=(List<TabButton>)Field(dock,"tabs");var profiles=(List<DiscordProfile>)Field(dock,"profiles");int index=profiles.FindIndex(p=>p!=null && p.PasswordManager);

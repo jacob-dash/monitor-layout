@@ -1,12 +1,13 @@
-FILL BROWSER VIDEO 1.6.5
+FILL BROWSER VIDEO 1.6.8
 
 VIDEO VIEWER (Firefox)
 In Firefox the player's fullscreen button, the F key, a double-click on the
 video, the toolbar button and Alt+Shift+V hand the video to the Video Viewer
 helper (bin\video_viewer.exe in the Pepsi folder). It plays there, in the place
 video-viewer.json names, from where the page had got to, with the page's
-subtitles; the page's own copy is paused. Press the same button again to take
-the video back into the page. In the viewer: Esc or q closes it and the page is
+subtitles; the page's own copy is paused and covered, so it shows no second
+picture (nor the site's ambient glow around it) and a click on it does nothing. To take the video back into the page,
+press the toolbar button, Alt+Shift+V or F, or close the viewer. In the viewer: Esc or q closes it and the page is
 moved to where the viewer got to; mpv's keys and on-screen controls work (space,
 arrows, m, v for subtitles, j to change subtitle track, 9/0 volume). When an
 episode ends the page is sent to its end too, and if the site starts the next

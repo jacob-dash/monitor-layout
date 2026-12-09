@@ -21,6 +21,62 @@
   // finishing: a held video sent to its last moment so the site moves on by itself.
   // asked: the video the viewer was last told about, while it is still being handed over.
   let held = null, finishing = null, lastReport = 0, asked = null;
+  // While the viewer has the video, the page's copy is covered: it does not show a
+  // second (frozen) picture, and a click on it does nothing, so it cannot pull the
+  // video back by accident. Taking it back is the toolbar button, Alt+Shift+V, the
+  // F key, or closing the viewer.
+  let cover = null;
+  const uncover = () => {
+    if (!cover) return;
+    clearInterval(cover.timer);
+    for (const [el, was] of cover.glow) el.style.setProperty('visibility', was[0], was[1]);
+    window.removeEventListener('scroll', cover.place, true);
+    window.removeEventListener('resize', cover.place);
+    cover.el.remove();
+    cover = null;
+  };
+  const coverUp = v => {
+    uncover();
+    const el = document.createElement('div');
+    el.setAttribute('data-fill-browser-cover', '');
+    el.setAttribute('style', 'all:initial;position:fixed;z-index:2147483647;display:none;align-items:center;' +
+      'justify-content:center;background:#0d0d0d;color:#6b6b6b;font:13px "Segoe UI",sans-serif;cursor:default;user-select:none');
+    el.textContent = 'Playing in Video Viewer';
+    const swallow = event => { event.preventDefault(); event.stopPropagation(); event.stopImmediatePropagation(); };
+    for (const type of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click', 'dblclick', 'touchstart', 'touchend']) {
+      el.addEventListener(type, swallow, true);
+    }
+    const place = () => {
+      const r = v.getBoundingClientRect();
+      const left = Math.max(0, r.left), top = Math.max(0, r.top);
+      const width = Math.min(innerWidth, r.left + r.width) - left, height = Math.min(innerHeight, r.top + r.height) - top;
+      if (!v.isConnected || width < 2 || height < 2) { el.style.display = 'none'; return; }
+      Object.assign(el.style, {display: 'flex', left: left + 'px', top: top + 'px', width: width + 'px', height: height + 'px'});
+    };
+    // A site's "ambient" glow (YouTube's cinematic lighting) is a blurred, larger copy of the picture
+    // drawn on its own canvas behind the player: it would shine out around the cover. Anything like
+    // that lying over the video (not the video's own frame or the boxes holding it) is hidden too.
+    const glow = new Map();
+    const dim = () => {
+      const r = v.getBoundingClientRect();
+      for (const one of document.querySelectorAll('canvas, video, [id*="cinematic" i], [class*="cinematic" i], [id*="ambient" i]')) {
+        if (one === v || one === el || glow.has(one) || one.contains(v)) continue;
+        const e = one.getBoundingClientRect();
+        const w = Math.min(r.left + r.width, e.left + e.width) - Math.max(r.left, e.left);
+        const h = Math.min(r.top + r.height, e.top + e.height) - Math.max(r.top, e.top);
+        if (w <= 0 || h <= 0 || w * h < 0.3 * r.width * r.height) continue;
+        glow.set(one, [one.style.getPropertyValue('visibility'), one.style.getPropertyPriority('visibility')]);
+        one.style.setProperty('visibility', 'hidden', 'important');
+      }
+    };
+    let ticks = 0;
+    const tick = () => { place(); if (ticks++ % 4 === 0) dim(); };
+    (document.body || document.documentElement).appendChild(el);
+    cover = {el, place, glow, timer: setInterval(tick, 250)};
+    window.addEventListener('scroll', place, {capture: true, passive: true});
+    window.addEventListener('resize', place, {passive: true});
+    tick();
+  };
   // A track with no file of its own (VidLink lists its languages that way and loads them
   // itself) reads as the page's own address: those are left out, and the background
   // script falls back to the subtitle files the page fetched.
@@ -123,8 +179,9 @@
       const mine = held = {video: v, src: v.currentSrc, changed: false, at: Date.now()};
       asked = null;
       // A new video loaded into the same element is no longer the one handed over.
-      v.addEventListener('emptied', () => { mine.changed = true; }, {once: true});
+      v.addEventListener('emptied', () => { mine.changed = true; if (held === mine) uncover(); }, {once: true});
       v.pause();
+      coverUp(v);
       return true;
     },
     // The viewer has the video waiting at `target`: play on until then, and stop there
@@ -158,6 +215,7 @@
     release(options) {
       const mine = held, o = options || {};
       held = null;
+      uncover();
       if (!mine || mine.changed || !mine.video.isConnected) return false;
       const v = mine.video;
       if (Number.isFinite(o.time) && o.time > 0 && Number.isFinite(v.duration)) {
@@ -171,6 +229,7 @@
     finish() {
       const mine = held;
       held = null;
+      uncover();
       if (!mine || mine.changed || !mine.video.isConnected) return false;
       const v = mine.video;
       if (!Number.isFinite(v.duration)) return false;
@@ -191,14 +250,12 @@
       finishing = null;
     }
     if (held && v === held.video && !held.changed && v.currentSrc === held.src) {
-      // The handed-over video started again in the page. A press of the page's
-      // play button takes it back from the viewer; anything else is kept quiet.
-      const pressed = navigator.userActivation && navigator.userActivation.isActive && Date.now() - held.at > 1500;
-      if (pressed) send({type: 'fill-browser-viewer', event: 'takeback'});
-      else v.pause();
+      // The handed-over video started again in the page (the site itself, or a key
+      // press): kept quiet. It only comes back on purpose (see the cover above).
+      v.pause();
       return;
     }
-    if (held && v === held.video) held = null;
+    if (held && v === held.video) { held = null; uncover(); }
     // Still being handed over, and only starting again after a wait for its stream.
     if (asked && v === asked.video && v.currentSrc === asked.src) return;
     if (Date.now() - lastReport < 1500) return;

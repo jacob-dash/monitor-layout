@@ -1,0 +1,25 @@
+/**
+ * @name T3 NewsMap
+ * @description Discord Phoenix in T3 Code's NewsMap colours, to match Messenger Dock.
+ * @mode dark
+ * @version 1
+ */
+:root {
+  /* Surfaces: T3's canvas behind the server rail and chat, its sidebar colour for the channel list. */
+  --bg-tertiary: #1b1a18;
+  --bg-secondary: #22211e;
+  --bg-primary: #1b1a18;
+  --bg-elevated: #2a2926;
+  --channeltextarea-background: #22211e;
+
+  /* T3's accent (the orange Messenger Dock uses for its Discord tabs). */
+  --accent: #d97757;
+
+  /* Text: T3's text, muted text, placeholder and a dimmer step. */
+  --text-1: #ece8e1;
+  --text-2: #b8b2a8;
+  --text-3: #8a847a;
+  --text-4: #6f6a62;
+
+  --ui-border-color: #3a3834;
+}

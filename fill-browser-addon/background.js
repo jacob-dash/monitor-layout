@@ -466,12 +466,6 @@ browser.runtime.onMessage.addListener((message,sender)=>{
     if(message.event==='present')return;
     return ready.then(async()=>{
       if(!session||session.tabId!==tab.id)return;
-      if(message.event==='takeback'){
-        const current=session;
-        session=null;save();
-        const state=await viewer('/stop').catch(()=>({}));
-        await inFrames(current.tabId,current.frameId,'release',{time:state.time,play:true});
-      }
       if(message.event==='playing'){
         // The next episode started in the tab the viewer is showing: send it on.
         // Its playlist may not have been asked for yet, so allow it a moment.

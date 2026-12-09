@@ -331,8 +331,13 @@ const REFRESH_AFTER = 2 * 3600e3, REFRESH_AUDIO_AFTER = 6 * 3600e3, REFRESH_GAP 
 const PAGE_BORN = Date.now(), PAGE_RELOAD_AFTER = 20 * 3600e3, PAGE_RELOAD_HOUR = 5;
 let lastRefresh = Date.now();
 setInterval(() => {
-  if (latest && Date.now() - PAGE_BORN > PAGE_RELOAD_AFTER && (latest.covered || new Date().getHours() === PAGE_RELOAD_HOUR))
-    return location.reload();
+  if (latest && Date.now() - PAGE_BORN > PAGE_RELOAD_AFTER && (latest.covered || new Date().getHours() === PAGE_RELOAD_HOUR)) {
+    // Say so in the server's log first (stream-wall.log); reload whether or not that answer comes.
+    const why = `up ${Math.round((Date.now() - PAGE_BORN) / 3600e3)} h, ${latest.covered ? 'under the cover' : 'night hour'}`;
+    fetch('/api/state?' + new URLSearchParams({reloading: why}), {signal: AbortSignal.timeout(3000)})
+      .catch(() => {}).finally(() => location.reload());
+    return;
+  }
   if (!latest || latest.covered || Date.now() - lastRefresh < REFRESH_GAP) return;
   const due = tiles.filter((tile) => tile.engine === 'original' && Date.now() - tile.born > (tile.audio ? REFRESH_AUDIO_AFTER : REFRESH_AFTER))
                    .sort((a, b) => a.born - b.born)[0];

@@ -138,5 +138,110 @@ class Caching(unittest.TestCase):
         self.assertEqual(lookup.call_count, 2)
 
 
+class FakeResponse:
+    def __init__(self, status, body=b'', headers=None):
+        self.status, self.reason, self.body = status, 'X', body
+        self.headers = dict(headers or {})
+        self.will_close = False
+
+    def getheader(self, name):
+        return self.headers.get(name)
+
+    def read(self, amount=None):
+        data, self.body = self.body[:amount], self.body[amount:]
+        return data
+
+    def isclosed(self):
+        return not self.body
+
+
+class FakeConnection:
+    made = []
+    script = []   # (path, response or exception), answered in order
+
+    def __init__(self, host, timeout=None, context=None):
+        self.host, self.closed = host, False
+        FakeConnection.made.append(self)
+
+    def request(self, method, target, headers=None):
+        self.target = target
+        path, self.answer = FakeConnection.script.pop(0)
+        assert target == path, (target, path)
+
+    def getresponse(self):
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+    def close(self):
+        self.closed = True
+
+
+class Upstream(unittest.TestCase):
+    def setUp(self):
+        FakeConnection.made, FakeConnection.script = [], []
+        with media._idle_lock:
+            media._idle.clear()
+        patcher = patch.object(media.http.client, 'HTTPSConnection', FakeConnection)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def read(self, url):
+        with media._fetch(url, {}) as (response, final):
+            return response.read(1 << 20), final
+
+    def test_connections_are_reused_and_redirects_followed(self):
+        FakeConnection.script = [('/a?x=1', FakeResponse(302, headers={'Location': 'https://rr2.googlevideo.com/b'})),
+                                 ('/b', FakeResponse(200, b'one')),
+                                 ('/c', FakeResponse(206, b'two'))]
+        self.assertEqual(self.read('https://rr1.googlevideo.com/a?x=1'), (b'one', 'https://rr2.googlevideo.com/b'))
+        self.assertEqual(self.read('https://rr2.googlevideo.com/c'), (b'two', 'https://rr2.googlevideo.com/c'))
+        self.assertEqual([c.host for c in FakeConnection.made], ['rr1.googlevideo.com', 'rr2.googlevideo.com'])
+
+    def test_redirect_off_the_cdn_and_errors_are_refused(self):
+        FakeConnection.script = [('/a', FakeResponse(302, headers={'Location': 'https://example.com/x'}))]
+        with self.assertRaises(ValueError):
+            self.read('https://rr1.googlevideo.com/a')
+        FakeConnection.script = [('/a', FakeResponse(403))]
+        with self.assertRaises(OSError):
+            self.read('https://rr1.googlevideo.com/a')
+
+    def test_a_dropped_idle_connection_is_retried_once(self):
+        FakeConnection.script = [('/a', FakeResponse(200, b'one')), ('/a', ConnectionResetError()), ('/a', FakeResponse(200, b'two'))]
+        self.read('https://rr1.googlevideo.com/a')
+        self.assertEqual(self.read('https://rr1.googlevideo.com/a')[0], b'two')
+        self.assertEqual(len(FakeConnection.made), 2)
+        self.assertTrue(FakeConnection.made[0].closed)
+
+    def test_a_segment_without_length_is_sent_on_chunked(self):
+        import io
+
+        class Handler:
+            headers, request_version, protocol_version, close_connection = {}, 'HTTP/1.1', 'HTTP/1.1', False
+            sent = []
+            wfile = io.BytesIO()
+            send_response = end_headers = lambda self, *a: None
+
+            def send_header(self, name, value):
+                self.sent.append((name, value))
+
+        url = 'https://rr1.googlevideo.com/seg'
+        query = {'url': [url], 'sig': [media.media_url(url).rsplit('sig=', 1)[1]]}
+        FakeConnection.script = [('/seg', FakeResponse(200, b'x' * 40000, {'Content-Type': 'video/mp2t'}))]
+        handler = Handler()
+        media.proxy(handler, query)
+        self.assertIn(('Transfer-Encoding', 'chunked'), handler.sent)
+        self.assertFalse(handler.close_connection)
+        self.assertEqual(handler.wfile.getvalue(), b'8000\r\n' + b'x' * 32768 + b'\r\n1c40\r\n' + b'x' * 7232 + b'\r\n0\r\n\r\n')
+        self.assertEqual(len(media._idle['rr1.googlevideo.com']), 1)
+
+    def test_a_partly_read_answer_does_not_go_back_to_the_pool(self):
+        FakeConnection.script = [('/a', FakeResponse(200, b'0123456789'))]
+        with media._fetch('https://rr1.googlevideo.com/a', {}) as (response, _):
+            response.read(4)
+        self.assertTrue(FakeConnection.made[0].closed)
+        self.assertEqual(media._idle, {})
+
+
 if __name__ == '__main__':
     unittest.main()
