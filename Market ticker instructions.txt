@@ -25,6 +25,12 @@ read only). If that sign-in has lapsed the card asks you to open Claude Code; a 
 amber dot means the figures are from the last good check. Set "right": "today" in
 market-ticker.json to put today's calendar back there instead.
 
+Nova's mic: since 2026-12-08 a mic icon sits just left of the Claude limits. Struck
+through and grey: she is not listening (or no page of hers is open); orange: listening;
+green with sound waves: she hears you speaking; faint: Nova is down. Click it to switch
+her listening on or off (it sends F24, her mic key). It reads Nova's /api/mic about once a
+second. Set "mic" to false in market-ticker.json to drop it.
+
 Weather and today: the left end of the strip shows the current weather (in °F with
 °C beside it, also for feels-like and each coming hour), today's high/low and the
 next few hours; with "right": "today" the right end shows today's
