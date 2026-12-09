@@ -33,3 +33,6 @@ Thumbs.db
 Desktop.ini
 /MonitorPrivacy.exe
 /MonitorPrivacy.status
+
+# Sunbird plugin, downloaded from assets.sunbird.tools (third-party binary)
+/phoenix-theme/*.wasm

@@ -37,9 +37,11 @@ function graphics(tile) {
   candles.forEach(([open, top, bottom, close, , traded], i) => {
     const x = 2 + i * step + step / 2, colour = close >= open ? 'var(--up)' : 'var(--down)';
     const a = y(Math.max(open, close)), b = y(Math.min(open, close));
-    marks += `<line x1="${x.toFixed(2)}" x2="${x.toFixed(2)}" y1="${y(top).toFixed(2)}" y2="${y(bottom).toFixed(2)}" stroke="${colour}" stroke-width="1.5"/>` +
-             `<rect x="${(x - body / 2).toFixed(2)}" y="${a.toFixed(2)}" width="${body.toFixed(2)}" height="${Math.max(b - a, 0.5).toFixed(2)}" fill="${colour}"/>`;
-    if (traded) { const h = Math.min(1, traded / peak) * (100 - VOLUME_TOP); volume += `<rect x="${(x - body / 2).toFixed(2)}" y="${(100 - h).toFixed(2)}" width="${body.toFixed(2)}" height="${h.toFixed(2)}" fill="${colour}" opacity=".3"/>`; }
+    // The newest candle's marks are named, so a streamed price can move them in place (see repaint).
+    const newest = i === candles.length - 1;
+    marks += `<line${newest ? ' class="lw"' : ''} x1="${x.toFixed(2)}" x2="${x.toFixed(2)}" y1="${y(top).toFixed(2)}" y2="${y(bottom).toFixed(2)}" stroke="${colour}" stroke-width="1.5"/>` +
+             `<rect${newest ? ' class="lb"' : ''} x="${(x - body / 2).toFixed(2)}" y="${a.toFixed(2)}" width="${body.toFixed(2)}" height="${Math.max(b - a, 0.5).toFixed(2)}" fill="${colour}"/>`;
+    if (traded) { const h = Math.min(1, traded / peak) * (100 - VOLUME_TOP); volume += `<rect${newest ? ' class="lv"' : ''} x="${(x - body / 2).toFixed(2)}" y="${(100 - h).toFixed(2)}" width="${body.toFixed(2)}" height="${h.toFixed(2)}" fill="${colour}" opacity=".3"/>`; }
   });
   // Faint guides at the range's high, middle and low; the dashed line is what the change is measured against.
   const guides = [high, (high + low) / 2, low].map((v) => `<line x1="0" x2="100" y1="${y(v).toFixed(2)}" y2="${y(v).toFixed(2)}" stroke="#ece8e1" stroke-width="1" opacity=".09"/>`).join('');
@@ -49,21 +51,52 @@ function graphics(tile) {
   const svg = `<svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">${guides}${divider}` +
     `<line x1="0" x2="100" y1="${y(tile.start).toFixed(2)}" y2="${y(tile.start).toFixed(2)}" stroke="#8a847a" stroke-width="1" stroke-dasharray="3 4" opacity=".75"/>${volume}${marks}</svg>`;
   // Price axis: the last price always; the reference line, the high and the low when there is room for them.
-  const placed = [], ticks = [];
   const rows = getComputedStyle(grid).gridTemplateRows.split(' ').length;
   const axisHeight = element(tile.symbol)?.querySelector('.axis')?.clientHeight || grid.clientHeight / rows * .6;
   // Reserve actual text height, including the last-price pill, even on short dense tiles.
   const clearance = 2200 / Math.max(35, axisHeight);
-  const add = (value, cls, text) => { const top = y(value); if (placed.some((t) => Math.abs(t - top) < clearance)) return; placed.push(top); ticks.push(`<span class="tick ${cls}" style="top:clamp(.85em, ${top.toFixed(2)}%, 100% - .85em)">${text}</span>`); };
-  add(tile.price, 'last ' + (tile.change >= 0 ? 'up' : 'down'), axisNum(tile.price));
-  add(tile.start, 'prev', axisNum(tile.start));
-  add(high, '', axisNum(high));
-  add(low, '', axisNum(low));
+  const ticks = axisTicks(tile, high, low, y, clearance);
+  // What was drawn, so a streamed price that changes neither the scale nor which labels fit is drawn in place.
+  tile.drawn = {low, high, clearance, labels: ticks.map((t) => t.name).join()};
   // The newest candle is stamped with the latest trade's time; label it where its bar starts instead.
   const stamp = (i) => i < candles.length - 1 || candles.length < 3 ? candles[i][4] : 2 * candles[i - 1][4] - candles[i - 2][4];
   const at = (i) => tickTime(stamp(Math.min(candles.length - 1, i)), tile.range);
   const times = candles.length > 2 ? `<span>${at(0)}</span><span>${at(Math.floor(candles.length / 2))}</span><span>${at(candles.length - 1)}</span>` : '';
-  return `<div class="g"><div class="plot">${svg}</div><div class="axis">${ticks.join('')}</div><div class="times">${times}</div></div>`;
+  return `<div class="g"><div class="plot">${svg}</div><div class="axis">${ticks.map(tickHtml).join('')}</div><div class="times">${times}</div></div>`;
+}
+function axisTicks(tile, high, low, y, clearance) {
+  const placed = [], ticks = [];
+  const add = (name, value, cls, text) => { const top = y(value); if (placed.some((t) => Math.abs(t - top) < clearance)) return; placed.push(top); ticks.push({name, cls, text, top}); };
+  add('last', tile.price, 'last ' + (tile.change >= 0 ? 'up' : 'down'), axisNum(tile.price));
+  add('prev', tile.start, 'prev', axisNum(tile.start));
+  add('high', high, '', axisNum(high));
+  add('low', low, '', axisNum(low));
+  return ticks;
+}
+const tickTop = (top) => `clamp(.85em, ${top.toFixed(2)}%, 100% - .85em)`;
+const tickHtml = (t) => `<span class="tick ${t.cls}" style="top:${tickTop(t.top)}">${t.text}</span>`;
+// A streamed price moves only the newest candle and the last-price label. When it leaves the scale and the
+// shown labels as they were, those few attributes are changed in place; otherwise it returns false and the
+// chart is drawn again (at most once a second per tile, see paint). Rebuilding the whole SVG on every tick
+// is what grew the renderer to ~700 MB.
+function repaint(tile, el) {
+  const drawn = tile.drawn, candles = tile.candles || [], g = el.querySelector('.chart .g');
+  const wick = g?.querySelector('.lw'), bar = g?.querySelector('.lb'), label = g?.querySelector('.tick.last');
+  if (!drawn || !candles.length || !wick || !bar || !label) return false;
+  const {low, high, y} = scale(tile);
+  if (low !== drawn.low || high !== drawn.high) return false;
+  const ticks = axisTicks(tile, high, low, y, drawn.clearance);
+  if (ticks.map((t) => t.name).join() !== drawn.labels) return false;
+  const [open, top, bottom, close] = candles[candles.length - 1], colour = close >= open ? 'var(--up)' : 'var(--down)';
+  const a = y(Math.max(open, close)), b = y(Math.min(open, close));
+  wick.setAttribute('y1', y(top).toFixed(2)); wick.setAttribute('y2', y(bottom).toFixed(2)); wick.setAttribute('stroke', colour);
+  bar.setAttribute('y', a.toFixed(2)); bar.setAttribute('height', Math.max(b - a, 0.5).toFixed(2)); bar.setAttribute('fill', colour);
+  g.querySelector('.lv')?.setAttribute('fill', colour);
+  const last = ticks[0];
+  label.className = 'tick ' + last.cls;
+  label.style.top = tickTop(last.top);
+  label.textContent = last.text;
+  return true;
 }
 let ranges = [];
 // What each range button means, spelled out on every tile.
@@ -121,7 +154,13 @@ async function poll(soon) {
   if (!soon) { clearTimeout(polling); polling = setTimeout(poll, 15000); }
 }
 // A change made on the control page shows at once rather than at the next refresh.
-setInterval(async () => { try { const s = await (await fetch('/api/state')).json(); setSite(s.site); setLive(s.obs); if (s.version !== version) poll(true); if (!PREVIEW && s.version >= seen) show(s.view || 'wall'); } catch (error) {} }, 2000);
+// The thin strip is as tall as the room Exodus leaves above itself (market_wall.py measures it once Exodus has
+// shown its smallest height), between 10 and 18 pixels, so Exodus never has to be moved up over it.
+function setRoom(room) {
+  const fits = Number.isFinite(room?.exodus) ? Math.max(10, Math.min(18, Math.floor(room.exodus))) : 18;
+  document.body.style.setProperty('--compact', `${fits}px`);
+}
+setInterval(async () => { try { const s = await (await fetch('/api/state')).json(); setSite(s.site); setLive(s.obs); setRoom(s.room); if (s.version !== version) poll(true); if (!PREVIEW && s.version >= seen) show(s.view || 'wall'); } catch (error) {} }, 2000);
 
 // Nova shares this window. Her page is loaded behind the wall as soon as she answers, without being asked
 // for, and stays loaded, so she hears and talks whichever of the two is showing and swapping is instant.
@@ -194,9 +233,10 @@ function put(next) {
     app.button.title = (name === 'obs' && live ? `OBS is ${live}. ` : '') + (next === name ? 'Back to the charts' : `Show ${app.label} over the charts (starts it if it is not running)`);
   }
   nova.hidden = next !== 'nova';
-  // Exodus will not be made shorter than 700 of its own pixels (1050 on this monitor), and the wall is 1080
-  // tall: while it is up the strip shrinks to one thin band (sectors and buttons), so Exodus fits between it
-  // and whatever is below the wall instead of hanging over it. The tiles move up; the server is told (reportTiles).
+  // Exodus will not be made shorter than 700 of its own pixels (1050 on this monitor), and the wall is 1068
+  // tall: while it is up the strip shrinks to one thin band (sectors and buttons), as tall as the room left
+  // (setRoom), so Exodus fits between it and whatever is below the wall instead of hanging over either.
+  // The tiles move up; the server is told (reportTiles).
   document.body.classList.toggle('compact', next === 'exodus');
   tellNova();
   if (PREVIEW) return;
@@ -274,7 +314,9 @@ addEventListener('message', (event) => { if (event.origin === NOVA && event.data
 // Live prices: the server pushes every trade it hears the moment it arrives. The price, the change and the
 // newest candle are updated in place; nothing waits for a refresh.
 const pending = new Set();
+const REDRAW_GAP = 1000;   // a tile's whole chart is drawn again at most this often
 function paint() {
+  const now = Date.now();
   for (const symbol of pending) {
     const tile = tiles.get(symbol), el = element(symbol);
     if (!tile || !el) continue;
@@ -282,6 +324,14 @@ function paint() {
     price.innerHTML = money(tile.price, tile.currency);
     change.innerHTML = changeText(tile);
     change.className = 'change ' + (tile.change >= 0 ? 'up' : 'down');
+    if (repaint(tile, el)) continue;
+    const wait = (tile.redrawn || 0) + REDRAW_GAP - now;
+    if (wait > 0) {
+      // Too soon for another full drawing: do it once the gap is over, with the newest price by then.
+      if (!tile.redrawLater) tile.redrawLater = setTimeout(() => { tile.redrawLater = null; if (!pending.size) requestAnimationFrame(paint); pending.add(symbol); }, wait);
+      continue;
+    }
+    tile.redrawn = now;
     box.querySelector('.g').outerHTML = graphics(tile);
   }
   pending.clear();
@@ -357,6 +407,16 @@ function readout(target, clientX) {
 }
 grid.addEventListener('mousemove', (event) => { pointer = [event.clientX, event.clientY]; readout(event.target, event.clientX); });
 grid.addEventListener('mouseleave', () => { pointer = null; for (const box of grid.querySelectorAll('.chart.hover')) box.classList.remove('hover'); });
+// Safety net for the whole page, as on the Stream Wall: whatever the renderer holds on to (it reached ~710 MB
+// and ~5,400 handles), a page that has been up 20 hours loads itself again, but only unseen or at night: while
+// another window (the site, Exodus, OBS) covers the charts, or else at 5 a.m. Never while Nova is showing, nor
+// while she has been busy in the last minutes, since her page is part of this one. The view is kept by the
+// server, so the wall comes back as it was.
+const PAGE_BORN = Date.now(), PAGE_RELOAD_AFTER = 20 * 3600e3, PAGE_RELOAD_HOUR = 5;
+setInterval(() => {
+  if (Date.now() - PAGE_BORN < PAGE_RELOAD_AFTER || view === 'nova' || Date.now() - lastActive < QUIET_FOR) return;
+  if (view !== 'wall' || new Date().getHours() === PAGE_RELOAD_HOUR) location.reload();
+}, 60e3);
 // The strip and the movers column. Strip prices also tick live; breadth, sectors and movers refresh every half minute.
 const strip = new Map();
 const signed = (value) => `${value >= 0 ? '+' : '−'}${Math.abs(value).toFixed(2)}%`;

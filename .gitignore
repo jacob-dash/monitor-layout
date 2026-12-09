@@ -41,9 +41,9 @@
 !/MessengerDock/README.md
 !/MessengerDock/.gitignore
 !/MessengerDock/Start Messenger Dock.cmd
-!/MessengerDock/dock.serein-extension
+!/MessengerDock/phoenix-theme/
+/MessengerDock/phoenix-theme/*.wasm
 !/MessengerDock/vencord/
-!/MessengerDock/serein-theme.py
 !/MessengerDock/mailspring-theme/
 !/MessengerDock/*LICENSE.txt
 !/MessengerDock/*NOTICE.txt

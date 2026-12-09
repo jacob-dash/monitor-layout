@@ -130,7 +130,8 @@ namespace MessengerDock {
                 DateTime since;
                 if(i!=selected||!CanManageAccount(i)||clients[i]==null||!connectedAt.TryGetValue(i,out since)||DateTime.UtcNow-since<TimeSpan.FromSeconds(45))continue;
                 if(WindowCaption(new IntPtr(clients[i].Handle)).Length>0)continue;
-                var saved=clients[i];clients[i]=null;connectedAt.Remove(i);saved.Restore(false);PersistClients();deadlines[i]=DateTime.MinValue;
+                // The tab strip is owned by this window; take it back before the window is released.
+                var saved=clients[i];clients[i]=null;connectedAt.Remove(i);ReownHeader();saved.Restore(false);PersistClients();deadlines[i]=DateTime.MinValue;
                 connectionErrors[i]="Discord opened a window but did not finish loading. Retry or restart this account to recover.";
             }
         }

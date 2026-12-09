@@ -557,6 +557,15 @@ def _follow_app(view):
         now = appwindow.outline(window)
         if now and now[1] > -30000 and now[1]+now[3] > bottom and now[3] > box[3]:
             least = now[3]  # it would not shrink: placed by its own height from the next look on
+        if least and area.get('scale'):
+            # The room it leaves above itself, in the page's pixels: the thin strip (compact, wall.js) is made
+            # exactly that tall, so the app is not moved up over it and the strip's words are not cut through.
+            # Kept in the state, so a restart of the wall starts at the right height.
+            fits = max(0, min(where[3]-least, where[3]) / area['scale'])
+            with lock:
+                if abs((state.get('room') or {}).get(view, -1) - fits) > 0.5:
+                    state.setdefault('room', {})[view] = round(fits, 1)
+                    save()
     if held:
         appwindow.let_go(held, was)
     if hidden and known:
@@ -823,7 +832,7 @@ def show_wall():
     browser = wallwindow.shared_browser()
     import webview
     window = webview.create_window(registry.TITLES['market_wall'], f'http://localhost:{PORT}/wall', frameless=True, easy_drag=False,
-                                   x=3840, y=0, width=1280, height=720, background_color='#1b1a18')
+                                   x=-2160, y=0, width=1280, height=720, background_color='#1b1a18')
     def until_stopped():
         while not STOP.exists():
             time.sleep(1)

@@ -127,20 +127,48 @@ Keys are protected attachments inside the encrypted KDBX file, named like the
 files on disk, so KeePassXC can read them too. Importing doesn't remove the files
 in your .ssh folder; delete them yourself if the vault should be the only copy.
 
-SEREIN (LIGHT DISCORD CLIENT)
-Every Discord account tab runs Serein, a native Discord client, instead of
-the regular desktop app. It uses far less memory. Serein is unofficial and
-not approved by Discord.
-Serein allows one running copy, so the dock gives each account its own copy
-of the program under its own name, plus its own data folder, in
-%LOCALAPPDATA%/MessengerDock/SereinAccounts. The first account uses the
-original in Serein and SereinData. Each tab signs in once.
-+ > New Discord account adds another Serein account. New accounts start from
-SereinTemplate: the dock's colours, no second title strip, and no tray icon,
-so closing a tab quits that account.
-To update Serein, replace serein.exe in the Serein folder while the dock is
-closed. The dock remakes each account's copy on its next start.
-serein-theme.py rebuilds the look and the template; see the top of that file.
+DISCORD PHOENIX + SUNBIRD
+Every Discord tab runs Discord Phoenix, Discord's native (Rust) desktop client,
+with the Sunbird plugin layer (https://sunbird.tools) loaded into it. Phoenix is
+an unreleased alpha and Sunbird is unofficial; neither is approved by Discord.
+Install: Phoenix's files go in %LOCALAPPDATA%/DiscordPhoenix/app (Sunbird's
+Updater tab, or Discord's pinned package from web/discord.json in the Sunbird
+repo, checked against its SHA-256). Run Sunbird's launcher once; it installs
+itself to %LOCALAPPDATA%/Sunbird with phoenix.dll. Defender's ML scan may
+quarantine the unsigned launcher (it injects phoenix.dll); an exclusion for
+that folder keeps it.
+A tab without its own account runs that install through sunbird.exe, which
+also keeps Sunbird up to date. Every other account gets a hard-linked copy of
+the app folder (no extra disk) and its own data folder in
+%LOCALAPPDATA%/MessengerDock/PhoenixAccounts/<account-id>, started with
+--multi-instance --no-tray. Sunbird's launcher recognises a running Discord by
+its exact path, which is why each account needs its own copy. The copy is
+refreshed from the main install whenever that account is stopped.
+Released Sunbird launchers up to 0.8.0 always start the main install, so
+accounts start through a launcher built from Sunbird's source (commit aa9c5bc
+or later) at %LOCALAPPDATA%/Sunbird/dock/phoenix-inject.exe
+(cargo build --release -p phoenix-inject). Once the official sunbird.exe reads
+SUNBIRD_DISCORD, the dock uses it instead, without any change.
+Logins: Phoenix keeps tokens in the Windows credential store, one per Discord
+user id, and each data folder reopens the account it last used. A new account
+tab may open on an account that is already signed in on this PC: use Phoenix's
+Add account (or switch account) there, not Log out, which would also sign that
+account out of the other tabs. Each account shows Sunbird's welcome once; leave
+"Start Sunbird on login" off, since the dock starts Discord.
+A Sunbird restart (an update, or Ctrl+R) starts the account again without
+--no-tray, so it shows a tray icon until its next start from the dock.
+Colours and DM list: every Discord tab uses T3 Code's NewsMap palette and hides
+the Nitro, Shop and Quests rows. phoenix-theme/ next to the dock holds the
+theme (t3-newsmap.theme.css), Sunbird plugins (desktop-themes.wasm, which
+themes need, and no-ads.wasm, which hides those rows; the Gift button is left
+alone) and plugins.json, the plugins to turn on and their settings. Plugins
+come from https://assets.sunbird.tools/plugins/<name>.wasm; check each CRC
+against https://sunbird.tools/version.json. They are not kept in git. On each
+launch the dock copies the theme and plugins into that tab's Sunbird home
+(themes/, plugins/), writes themes.json if missing, and adds each plugin from
+plugins.json to the home's plugins.json once (dock-plugins.txt records it).
+Another theme, or a plugin turned off in Sunbird, stays that way; edits to the
+theme file reach every tab on its next start.
 
 ISOLATED DISCORD ACCOUNTS
 Choose + > New Discord account to create another full regular desktop

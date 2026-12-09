@@ -2,7 +2,7 @@ LEFT MONITOR LAYOUT
 
 Your current portrait monitor layout is saved in left-monitor.json:
   LibreWolf: top, y=0 to 1068
-  T3 Code: middle, y=1068 to 2418
+  Messenger Dock (T3 Code is one of its tabs): middle, y=1068 to 2418
   NewsMap: bottom, y=2418 to 3768
 
 Double-click Restore layout.cmd to put open windows back once.
@@ -17,14 +17,18 @@ Set restore_minimized=false to leave minimized panels alone in Keep mode.
 Keep mode pauses while a mouse button is held. Restore also restores minimized windows. Open the three apps first;
 this utility does not launch apps or change their internal panes or browser tabs.
 Only saved apps are managed. The other two displays are not captured.
-Messenger Dock is the exception: it is pinned to the bottom-left quarter of the
-right monitor by a hand-added entry in left-monitor.json (the one with "monitor").
+Messenger Dock is the exception: it is pinned to the left monitor's middle slot
+(where T3 Code used to sit; T3 Code now runs as a tab inside the dock) by a
+hand-added entry in left-monitor.json (the one with "monitor"). The right
+monitor's bottom-left quarter, where the dock used to be, is now free.
 Recapturing keeps that entry; edit its "bounds" to move the dock, or delete
 the entry to unpin it. It is left alone while minimized.
 The Stream Wall window is pinned the same way to the right half of the right
-monitor, edge to edge with the dock and ending above the taskbar. Start it
+monitor, ending above the taskbar. Start it
 with Start stream wall.cmd (see README.md). The Market Wall window sits in
-the top-left quarter, above the dock (Start market wall.cmd).
+the left monitor's top slot, over LibreWolf (Start market wall.cmd). The Video
+Viewer uses the same slot: it covers the Market Wall while a video plays and
+hides when the video closes ("hide_idle" in video-viewer.json).
 A managed app moved to another screen will be returned to its saved position.
 If several windows of one app are open after restarting it, the utility uses
 an exact title match or skips an ambiguous match. Recapture if needed.
@@ -46,7 +50,7 @@ Advanced usage (from this folder):
 The launchers use your installed Anaconda Python; no extra packages are needed.
 Keep these files together. The JSON stores local app paths and window titles.
 
-T3 Code, NewsMap and LibreWolf taskbar buttons are hidden while their panels are on the
+Messenger Dock, NewsMap and LibreWolf taskbar buttons are hidden while their panels are on the
 left monitor. A background taskbar helper reapplies this if Windows re-adds
 a button. Their window styles and Alt+Tab behavior are unchanged. Run
 Show app taskbar buttons.cmd to restore buttons and stop the helper.

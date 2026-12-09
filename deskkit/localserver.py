@@ -52,4 +52,7 @@ class LocalHandler(BaseHTTPRequestHandler):
 
     def body(self, limit=65536):
         """The JSON a page posted, read up to the limit."""
-        return json.loads(self.rfile.read(min(int(self.headers.get('Content-Length', 0)), limit)))
+        length = int(self.headers.get('Content-Length', 0))
+        if length > limit:
+            self.close_connection = True  # the rest stays unread, so a kept-alive connection could not be reused
+        return json.loads(self.rfile.read(min(length, limit)))

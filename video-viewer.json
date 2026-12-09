@@ -1,2 +1,2 @@
-{"bounds": [-2160, 0, 0, 1068], "topmost": true, "stay_open": true, "max_height": 1080,
+{"bounds": [-2160, 0, 0, 1068], "topmost": true, "stay_open": true, "hide_idle": true, "max_height": 1080,
  "accent": "#a89cff", "skin": {"jump_buttons": "yes", "jump_amount": "10"}}

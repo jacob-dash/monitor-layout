@@ -224,9 +224,14 @@ console.log('PASS: player types incl. 1anime/ArtPlayer; control containers and c
  assert.strictEqual(await pick(['https://cdn.example/ep2/audio/index.m3u8','https://cdn.example/ep1/master.m3u8','https://cdn.example/ep2/master.m3u8']),'https://cdn.example/ep2/master.m3u8','A separate audio playlist leads to its quality list too');
  assert.strictEqual(await pick(['https://cdn.example/solo.m3u8','https://cdn.example/ep1/master.m3u8']),'https://cdn.example/solo.m3u8','An older episode\'s list is not used for a newer single playlist');
  assert.strictEqual(await pick(['https://cdn.example/gone.m3u8']),'https://cdn.example/gone.m3u8','An unreadable playlist is still passed on');
- assert(media.hold());assert(paused,'The page\'s copy is paused while the viewer shows it');
+ const glow=w.document.createElement('canvas');glow.getBoundingClientRect=()=>({width:1400,height:800,left:-200,top:-100});w.document.body.appendChild(glow);
+ assert(media.hold());assert(glow.style.visibility==='hidden','An ambient glow canvas over the video is hidden with it');assert(paused,'The page\'s copy is paused while the viewer shows it');
+ const cover=()=>w.document.querySelector('[data-fill-browser-cover]');
+ assert(cover()&&cover().style.display==='flex'&&cover().style.width==='1000px','The page copy is covered while the viewer shows it');
+ let reached=false;v.addEventListener('click',()=>{reached=true;});cover().dispatchEvent(new w.MouseEvent('click',{bubbles:true}));assert(!reached,'A click on the cover does not reach the page');
  v.play();assert(paused,'The site starting it again by itself is kept quiet');assert(!sent.length);
- media.release({time:300});assert.strictEqual(time,300,'The page continues from where the viewer got to');assert(paused);
+ active=true;v.play();assert(paused,'A click or key that plays the page copy does not take the video back');assert(!sent.length);active=false;
+ media.release({time:300});assert.strictEqual(time,300,'The page continues from where the viewer got to');assert(paused);assert(!cover(),'The cover goes when the page takes the video back');assert.strictEqual(glow.style.visibility,'','The glow comes back with it');
  media.hold();media.finish();assert(time>1399&&!paused,'At the end the page is sent to its end, playing');assert(!sent.length,'That push is not taken for a new video');
  time=3;v.dispatchEvent(new w.Event('playing'));assert.strictEqual(sent.at(-1).event,'playing','The next video in the same element is reported');
  dom.window.close();

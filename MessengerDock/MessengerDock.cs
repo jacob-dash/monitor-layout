@@ -94,8 +94,10 @@ namespace MessengerDock {
             var h=new IntPtr(Handle);
             OriginalNcPolicy=FrameValue(h,2,0); OriginalCornerPreference=FrameValue(h,33,0); OriginalBorderColor=FrameValue(h,34,-1);
         }
-        public void HideFrame() {
-            var h=new IntPtr(Handle); int composited=2,noBorder=-2,square=1;
+        // shadow=false turns DWM non-client rendering off instead of forcing it on: the window then casts no
+        // drop shadow onto the panel below the dock (T3 Code's darkened NewsMap's top rows while it was focused).
+        public void HideFrame(bool shadow=true) {
+            var h=new IntPtr(Handle); int composited=shadow?2:1,noBorder=-2,square=1;
             Native.DwmSetWindowAttribute(h,2,ref composited,4);
             Native.DwmSetWindowAttribute(h,34,ref noBorder,4);
             Native.DwmSetWindowAttribute(h,33,ref square,4);
@@ -144,12 +146,14 @@ namespace MessengerDock {
     }
     public class DiscordProfile {
         public string Name="", Executable="Discord.exe", Folder="", Updater="";
-        public bool Closed,PasswordManager,Mail,Notes,BlueDial,Removed,Pinned,Serein;
+        public bool Closed,PasswordManager,Mail,Notes,BlueDial,Removed,Pinned,Phoenix,T3;
+        // Read only to move tabs saved by the Serein-based dock over to Phoenix; always saved as false.
+        public bool Serein;
         public bool LaunchAtStartup=true,StartupConfigured;
         public string Accent="";
         public int TitleBarHeightDip, ContentTitleBarHeightDip;
         public string InstanceId;
-        public string DataFolder=""; // Serein: where this account keeps its data
+        public string DataFolder=""; // Phoenix account: its own LIBDISCORD_DATA_DIR
         public int InstanceProcessId;
         public long InstanceProcessStartUtcTicks;
     }
@@ -158,7 +162,7 @@ namespace MessengerDock {
         public bool Maximized,TelegramClosed; public bool DiscordTitleBar, TelegramTitleBar;
         public List<DiscordProfile> DiscordProfiles=new List<DiscordProfile>();
         public List<int> TabOrder=new List<int>();
-        public bool PasswordsEnabled=true,MailEnabled=true,NotesEnabled=true,BlueDialEnabled=true;
+        public bool PasswordsEnabled=true,MailEnabled=true,NotesEnabled=true,BlueDialEnabled=true,T3Enabled=true;
         // NewsMap listens on its own port and only answers its public host name.
         public string NotesUrl="http://127.0.0.1:3001", NotesHost="localhost:3000";
         public bool CloseToTray,MinimizeToTray,StartWithWindows,HideTaskbarButton;
@@ -279,7 +283,7 @@ namespace MessengerDock {
         }
         public event EventHandler CloseRequested;
         readonly bool telegram,vault;
-        public bool Mail,Notes,BlueDial;
+        public bool Mail,Notes,BlueDial,T3;
         public TabButton(string name,bool isTelegram,bool isVault=false) {
             Text=name; telegram=isTelegram; vault=isVault; FlatStyle=FlatStyle.Flat; FlatAppearance.BorderSize=0;
             BackColor=Chrome.Color("#1b1a18"); ForeColor=Chrome.Color("#b8b2a8");
@@ -298,7 +302,7 @@ namespace MessengerDock {
         }
         protected override void OnMouseEnter(EventArgs e) { hover=true; Invalidate(); base.OnMouseEnter(e); }
         protected override void OnMouseLeave(EventArgs e) { hover=false; down=false; Invalidate(); base.OnMouseLeave(e); }
-        protected override void OnMouseDown(MouseEventArgs e) { suppressClick=false; DragAnchorX=e.X; dragOrigin=PointToScreen(e.Location); closePressed=e.Button==MouseButtons.Left && e.X>=Width-(int)(24*Height/26f); down=true; Invalidate(); base.OnMouseDown(e); }
+        protected override void OnMouseDown(MouseEventArgs e) { suppressClick=false; DragAnchorX=e.X; dragOrigin=PointToScreen(e.Location); closePressed=e.Button==MouseButtons.Left && !T3 && e.X>=Width-(int)(24*Height/26f); down=true; Invalidate(); base.OnMouseDown(e); }
         protected override void OnMouseMove(MouseEventArgs e) {
             base.OnMouseMove(e);
             if(e.Button!=MouseButtons.Left || closePressed || !Capture) return;
@@ -329,6 +333,10 @@ namespace MessengerDock {
             } else if(BlueDial) {
                 using(var phone=new Font("Segoe MDL2 Assets",15*s,FontStyle.Regular,GraphicsUnit.Pixel))
                     TextRenderer.DrawText(g,"\uE717",phone,new Rectangle((int)(8*s),(int)(4*s),(int)(21*s),(int)(19*s)),Chrome.Color("#7fbf8f"),TextFormatFlags.NoPadding|TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);
+            } else if(T3) {
+                using(var brush=new SolidBrush(Chrome.Color("#ece8e1"))) using(var tile=Chrome.Round(new RectangleF(10*s,5*s,16*s,16*s),3*s)) g.FillPath(brush,tile);
+                using(var mark=new Font("Segoe UI Variable Text",8.5f*s,FontStyle.Bold,GraphicsUnit.Pixel))
+                    TextRenderer.DrawText(g,"T3",mark,new Rectangle((int)(10*s),(int)(5*s),(int)(16*s),(int)(16*s)),BackColor,TextFormatFlags.NoPadding|TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);
             } else if(Mail) {
                 using(var brush=new SolidBrush(Chrome.Color("#d9a657"))) using(var envelope=Chrome.Round(new RectangleF(10*s,7*s,16*s,12*s),2*s)) g.FillPath(brush,envelope);
                 using(var pen=new Pen(BackColor,1.4f*s)) g.DrawLines(pen,new[]{new PointF(11*s,8.5f*s),new PointF(18*s,14*s),new PointF(25*s,8.5f*s)});
@@ -340,7 +348,7 @@ namespace MessengerDock {
             if(!Accent.IsEmpty)using(var accent=new SolidBrush(Accent))g.FillEllipse(accent,22*s,18*s,5*s,5*s);
             if(Pinned)using(var pin=new Pen(InactiveText,1.2f*s)){g.DrawLine(pin,5*s,7*s,5*s,15*s);g.DrawLine(pin,3*s,9*s,7*s,9*s);}
             float closeX=Width-13*s,closeY=Height/2f;
-            using(var pen=new Pen(hover?ActiveText:InactiveText,1.1f*s)) { g.DrawLine(pen,closeX-3*s,closeY-3*s,closeX+3*s,closeY+3*s); g.DrawLine(pen,closeX+3*s,closeY-3*s,closeX-3*s,closeY+3*s); }
+            if(!T3) using(var pen=new Pen(hover?ActiveText:InactiveText,1.1f*s)) { g.DrawLine(pen,closeX-3*s,closeY-3*s,closeX+3*s,closeY+3*s); g.DrawLine(pen,closeX+3*s,closeY-3*s,closeX-3*s,closeY+3*s); }
             if(Focused && ShowFocusCues) using(var p=Chrome.Round(new RectangleF(3,3,Width-6,Height-6),6*s)) using(var pen=new Pen(Chrome.Color("#8a847a"))) { pen.DashStyle=DashStyle.Dot; g.DrawPath(pen,p); }
         }
     }
@@ -443,15 +451,30 @@ namespace MessengerDock {
     // next one, which brings that strip inside the dock; this cover sits on the strip in the app's own colour.
     // It never takes focus and lets every click through to the app beneath.
     public class EdgeCover : Form {
-        public EdgeCover() {
+        // A solid cover also takes the clicks on what it hides (T3 Code's own close button) instead of passing them on.
+        readonly bool solid;
+        public EdgeCover(bool solid=false) {
+            this.solid=solid;
             Text="Messenger Dock Edge"; FormBorderStyle=FormBorderStyle.None; ShowInTaskbar=false;
             StartPosition=FormStartPosition.Manual; AutoScaleMode=AutoScaleMode.None; BackColor=Color.FromArgb(18,18,20);
         }
         protected override bool ShowWithoutActivation { get { return true; } }
         protected override CreateParams CreateParams {
-            get { var p=base.CreateParams; p.ExStyle|=0x08000080|0x00080000|0x00000020; return p; } // no-activate, tool, layered, click-through
+            get { var p=base.CreateParams; p.ExStyle|=0x08000080|0x00080000|(solid?0:0x00000020); return p; } // no-activate, tool, layered, click-through unless solid
         }
         protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); Native.SetLayeredWindowAttributes(Handle,0,255,2); }
+        // The bottom cover shows the app's own row of pixels just above it, stretched down, so it continues
+        // every column (T3 Code's lighter sidebar and its main area) instead of one flat colour.
+        Bitmap row;
+        public void ShowRow(Bitmap fresh) { var old=row; row=fresh; if(old!=null) old.Dispose(); Invalidate(); }
+        protected override void OnPaint(PaintEventArgs e) {
+            if(row==null) { base.OnPaint(e); return; }
+            e.Graphics.InterpolationMode=System.Drawing.Drawing2D.InterpolationMode.NearestNeighbor;
+            e.Graphics.PixelOffsetMode=System.Drawing.Drawing2D.PixelOffsetMode.Half;
+            e.Graphics.DrawImage(row,new Rectangle(0,0,Width,Height));
+        }
+        protected override void OnPaintBackground(PaintEventArgs e) { if(row==null) base.OnPaintBackground(e); }
+        protected override void Dispose(bool disposing) { if(disposing && row!=null) { row.Dispose(); row=null; } base.Dispose(disposing); }
     }
     public class NativeHeaderLayout {
         public int Height, NavigationWidth, SystemWidth, UtilityWidth;
@@ -499,8 +522,8 @@ namespace MessengerDock {
         readonly Panel bar=new BufferedPanel();
         readonly Panel headerSlot=new Panel();
         readonly HeaderWindow header=new HeaderWindow();
-        readonly EdgeCover leftEdge=new EdgeCover(), rightEdge=new EdgeCover();
-        Rectangle leftStrip, rightStrip; int stripsFor=-1;
+        readonly EdgeCover leftEdge=new EdgeCover(), rightEdge=new EdgeCover(), bottomEdge=new EdgeCover(), cornerEdge=new EdgeCover(true);
+        Rectangle leftStrip, rightStrip, bottomStrip, cornerStrip; int stripsFor=-1;
         readonly ChromeButton minimize=new ChromeButton("Minimize","min"), maximize=new ChromeButton("Maximize","max"), close=new ChromeButton("Close Messenger Dock","close");
         readonly ChromeButton addClient=new ChromeButton("Add client","plus"), tabOverflow=new ChromeButton("All tabs","down"),
             navigationBack=new ChromeButton("Go back","back"), navigationForward=new ChromeButton("Go forward","forward");
@@ -540,13 +563,13 @@ namespace MessengerDock {
             Bounds=new Rectangle(preferences.X,preferences.Y,Math.Max(MinimumSize.Width,preferences.Width),Math.Max(MinimumSize.Height,preferences.Height));
             if(!Screen.AllScreens.Any(s=>Rectangle.Intersect(s.WorkingArea,Bounds).Width>150 && Rectangle.Intersect(s.WorkingArea,Bounds).Height>100)) CenterToScreen();
             Bounds=ConstrainToWorkArea(Bounds,Screen.FromRectangle(Bounds).WorkingArea);
-            var savedProfiles=preferences.DiscordProfiles ?? new List<DiscordProfile>();
-            var primary=savedProfiles.FirstOrDefault() ?? InstalledDiscord("Discord", "Discord.exe", "");
+            var savedProfiles=(preferences.DiscordProfiles ?? new List<DiscordProfile>()).Select(MigrateSerein).ToList();
+            var primary=savedProfiles.FirstOrDefault() ?? InstalledPhoenix("");
             profiles.Add(primary); profiles.Add(null);
             foreach(var profile in savedProfiles.Skip(1)) {
                 if(profile==null || String.IsNullOrWhiteSpace(profile.Executable) || profiles.Where(p=>p!=null).Any(p=>SameClient(p,profile))) continue;
                 if(profile.BlueDial)profile.Name=BlueDialClient.DisplayName;
-                profiles.Add(profile); names.Add(profile.PasswordManager?"Passwords":profile.Mail?"Mail":profile.Notes?"Notes":profile.BlueDial?BlueDialClient.DisplayName:"Discord"); clients.Add(null); deadlines.Add(DateTime.MinValue);
+                profiles.Add(profile); names.Add(profile.PasswordManager?"Passwords":profile.T3?T3Name:profile.Mail?"Mail":profile.Notes?"Notes":profile.BlueDial?BlueDialClient.DisplayName:"Discord"); clients.Add(null); deadlines.Add(DateTime.MinValue);
             }
             if(preferences.PasswordsEnabled && !profiles.Any(p=>p!=null && p.PasswordManager)) {
                 profiles.Add(new DiscordProfile {Name="Passwords",Executable="@passwords",PasswordManager=true});
@@ -564,11 +587,17 @@ namespace MessengerDock {
                 profiles.Add(new DiscordProfile {Name=BlueDialClient.DisplayName,Executable="@bluedial",BlueDial=true});
                 names.Add(BlueDialClient.DisplayName); clients.Add(null); deadlines.Add(DateTime.MinValue);
             }
+            bool t3Added=false;
+            if(preferences.T3Enabled && !profiles.Any(p=>p!=null && p.T3)) {
+                profiles.Add(InstalledT3());
+                names.Add(T3Name); clients.Add(null); deadlines.Add(DateTime.MinValue); t3Added=true;
+            }
             foreach(var p in profiles.Where(p=>p!=null && !p.PasswordManager)){if(!p.LaunchAtStartup)p.Closed=true;else if(p.StartupConfigured)p.Closed=false;}
             tabOrder.AddRange(NormalizeTabOrder(preferences.TabOrder,clients.Count));
             NormalizePinnedOrder();
             activeDiscord=preferences.ActiveDiscord>=0 && preferences.ActiveDiscord<clients.Count && IsDiscordClient(preferences.ActiveDiscord)?preferences.ActiveDiscord:0;
             selected=preferences.Selected>=0 && preferences.Selected<clients.Count?preferences.Selected:0;
+            if(t3Added) selected=profiles.FindIndex(p=>p!=null && p.T3); // T3 Code opens in front the first time it joins.
             if(IsClientClosed(selected)) selected=Enumerable.Range(0,clients.Count).FirstOrDefault(i=>!IsClientClosed(i));
             // The app icon is the same orange controller mark the Discord tabs use.
             using(var bitmap=new Bitmap(64,64)) {
@@ -658,7 +687,7 @@ namespace MessengerDock {
         int S(float value) { return (int)Math.Round(value*uiScale); }
         bool AnyMenuVisible() { return menu.Visible || addMenu.Visible || overflowMenu.Visible; }
         void CreateClientTab(int index) {
-            var tab=new TabButton(ClientLabel(index),index==1,IsVaultClient(index)) {Mail=IsMailClient(index),Notes=IsNotesClient(index),BlueDial=IsBlueDialClient(index)};
+            var tab=new TabButton(ClientLabel(index),index==1,IsVaultClient(index)) {Mail=IsMailClient(index),Notes=IsNotesClient(index),BlueDial=IsBlueDialClient(index),T3=IsT3Client(index)};
             tab.Font=new Font("Segoe UI Variable Text",9f); tabs.Add(tab); if(!tabOrder.Contains(index)) tabOrder.Add(index); tabStrip.Controls.Add(tab);
             tab.ReorderMoved+=(s,e)=>DragTab(index,tab.PointToScreen(e.Location));
             tab.ReorderFinished+=(s,e)=>{ EndTabDrag(); SavePreferences(); };
@@ -718,7 +747,7 @@ namespace MessengerDock {
             close.Bounds=new Rectangle(right-width,0,width,height); maximize.Bounds=new Rectangle(right-width*2,0,width,height);
             minimize.Bounds=new Rectangle(right-width*3,0,width,height);
             navigationBack.Bounds=new Rectangle(S(6),0,S(30),height); navigationForward.Bounds=new Rectangle(S(36),0,S(30),height);
-            navigationBack.Visible=navigationForward.Visible=IsDiscordClient(selected) && !profiles[selected].Serein;
+            navigationBack.Visible=navigationForward.Visible=IsDiscordClient(selected) && !profiles[selected].Phoenix;
             int start=S(76), total=0;
             var widths=tabs.Select((t,i)=>IsClientClosed(i)?0:Math.Max(S(94),Math.Min(S(360),TextRenderer.MeasureText(t.Text,t.Font,Size.Empty,TextFormatFlags.NoPadding|TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix).Width+S(66)))).ToArray();
             foreach(int tabWidth in widths) if(tabWidth>0) total+=tabWidth+S(4);
@@ -892,75 +921,182 @@ namespace MessengerDock {
         public static DiscordProfile InstalledMail() {
             var profile=InstalledDiscord("Mailspring","mailspring.exe","Mail"); profile.Mail=true; return profile;
         }
-        // Serein is a native Discord client; every Discord account tab runs it.
-        // Serein allows one running copy per name, and keeps saved logins under
-        // that same name. Each account therefore gets its own copy of the
-        // program with its own name, and its own data folder.
-        public const string SereinName="cz.viceverse.serein";
-        // Serein draws its own 36 DIP title strip (window buttons, back and forward). The dock crops it,
-        // as it crops official Discord's; Serein's native-title-bar setting fights the dock over the frame.
-        public const int SereinTitleDip=36;
-        public static string SereinFolder { get { return Path.Combine(Storage.Folder,"Serein"); } }
-        public static string SereinDataFolder { get { return Path.Combine(Storage.Folder,"SereinData"); } }
-        public static string SereinTemplateFolder { get { return Path.Combine(Storage.Folder,"SereinTemplate"); } }
-        public static string SereinProgram { get { return Path.Combine(SereinFolder,"serein.exe"); } }
-        public static string SereinAccountName(string instanceId) {
-            Guid id;
-            if(!Guid.TryParseExact(instanceId,"N",out id)) throw new ArgumentException("Invalid Discord account profile.");
-            return SereinName.Substring(0,SereinName.Length-5)+id.ToString("N").Substring(0,5);
+        // T3 Code is an Electron app installed per user without Squirrel's Update.exe,
+        // so its tab starts the executable directly and docks its main window like Mail.
+        public const string T3Name="T3 Code";
+        public static DiscordProfile InstalledT3() {
+            string root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Programs","t3code");
+            return new DiscordProfile {Name=T3Name,Folder=root,Executable=Path.Combine(root,"T3 Code (Beta).exe"),T3=true};
         }
-        // Turns an account profile into a Serein account. A new InstanceId
-        // gives a new account; an existing one keeps its tab and name.
-        public static DiscordProfile UseSerein(DiscordProfile profile) {
+        // Every Discord tab runs Discord Phoenix, Discord's native (Rust) client, with the Sunbird
+        // plugin layer (sunbird.tools) loaded into it. Phoenix installs to %LOCALAPPDATA%\DiscordPhoenix\app
+        // and keeps its data beside it; Sunbird's launcher and phoenix.dll live in %LOCALAPPDATA%\Sunbird.
+        // The first tab runs that install through the official launcher, which also updates Sunbird.
+        // Every other account gets a hard-linked copy of the app folder (no extra disk) and its own data
+        // folder (LIBDISCORD_DATA_DIR), started with --multi-instance: Sunbird's launcher recognises a
+        // running Discord by its exact path, and Phoenix reopens the account each data folder last used.
+        // Login tokens stay in the Windows credential store, one entry per Discord user id.
+        public static string LocalAppData { get { return Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData); } }
+        public static string PhoenixApp { get { return Path.Combine(LocalAppData,"DiscordPhoenix","app"); } }
+        public static string SunbirdFolder { get { return Path.Combine(LocalAppData,"Sunbird"); } }
+        public static string SunbirdLauncher { get { return Path.Combine(SunbirdFolder,"sunbird.exe"); } }
+        public static string SunbirdLoader { get { return Path.Combine(SunbirdFolder,"phoenix.dll"); } }
+        // Sunbird's launcher built from source: released launchers up to 0.8.0 always start the main
+        // install. Used only until the official launcher reads SUNBIRD_DISCORD (checked on every launch).
+        public static string SunbirdAccountLauncher { get { return Path.Combine(SunbirdFolder,"dock","phoenix-inject.exe"); } }
+        // Phoenix draws a 32 DIP strip (back, forward, the page title) above its content. The dock crops
+        // it like Electron Discord's title bar and hides its own back/forward buttons, which drive
+        // Electron Discord's buttons through UI Automation and cannot reach Phoenix's.
+        public const int PhoenixTitleDip=32;
+        public const string PhoenixWindowClass="Zed::Window";
+        static readonly string[] PhoenixNames={"Discord.exe","DiscordDevelopment.exe","DiscordCanary.exe","DiscordPTB.exe"};
+        // Phoenix's executable in an app folder. Package 2.0.2 renamed Discord.exe to DiscordDevelopment.exe.
+        public static string PhoenixExecutable(string app) {
+            return PhoenixNames.Select(n=>Path.Combine(app,n)).Where(File.Exists).OrderByDescending(f=>File.GetLastWriteTimeUtc(f)).FirstOrDefault();
+        }
+        public static DiscordProfile InstalledPhoenix(string name) {
+            string app=PhoenixApp;
+            return new DiscordProfile {Name=name,Phoenix=true,Folder=app,Executable=PhoenixExecutable(app)??Path.Combine(app,"Discord.exe"),Updater=""};
+        }
+        public static string PhoenixAccountRoot(DiscordProfile profile) {
             Guid id;
             if(!Guid.TryParseExact(profile.InstanceId,"N",out id)) throw new ArgumentException("Invalid Discord account profile.");
-            string root=Path.Combine(Storage.Folder,"SereinAccounts",id.ToString("N"));
-            profile.Serein=true;profile.Folder=root;profile.Executable=Path.Combine(root,"serein.exe");profile.DataFolder=Path.Combine(root,"data");profile.Updater="";
+            return Path.Combine(Storage.Folder,"PhoenixAccounts",id.ToString("N"));
+        }
+        // Turns an account profile into a Phoenix account. A new InstanceId gives a new account;
+        // an existing one (a tab from the Serein dock) keeps its tab, name and colour.
+        public static DiscordProfile UsePhoenix(DiscordProfile profile) {
+            string root=PhoenixAccountRoot(profile);
+            profile.Phoenix=true;profile.Serein=false;profile.Folder=Path.Combine(root,"app");profile.Executable=Path.Combine(profile.Folder,"Discord.exe");profile.DataFolder=Path.Combine(root,"data");profile.Updater="";
             profile.TitleBarHeightDip=profile.ContentTitleBarHeightDip=0;profile.InstanceProcessId=0;profile.InstanceProcessStartUtcTicks=0;
             return profile;
         }
-        public static byte[] RenameSerein(byte[] program,string name) {
-            var from=System.Text.Encoding.ASCII.GetBytes(SereinName);var to=System.Text.Encoding.ASCII.GetBytes(name);
-            if(to.Length!=from.Length) throw new ArgumentException("The Serein name must keep its length.");
-            int found=-1;
-            for(int i=0;i<=program.Length-from.Length;i++) {
-                if(program[i]!=from[0]) continue;
-                int k=1;while(k<from.Length && program[i+k]==from[k])k++;
-                if(k<from.Length) continue;
-                if(found>=0) throw new InvalidDataException("This Serein version stores its name more than once. Update Messenger Dock before using it.");
-                found=i;i+=from.Length-1;
+        // Tabs saved by the Serein dock: the shared first tab becomes the main Phoenix install,
+        // every account tab a Phoenix account with its old identity.
+        public static DiscordProfile MigrateSerein(DiscordProfile profile) {
+            if(profile==null || !profile.Serein) return profile;
+            if(String.IsNullOrEmpty(profile.InstanceId)) {
+                var main=InstalledPhoenix(profile.Name);main.Closed=profile.Closed;main.Pinned=profile.Pinned;main.Accent=profile.Accent;main.Removed=profile.Removed;
+                main.LaunchAtStartup=profile.LaunchAtStartup;main.StartupConfigured=profile.StartupConfigured;return main;
             }
-            if(found<0) throw new InvalidDataException("This Serein version does not carry the expected name. Update Messenger Dock before using it.");
-            var copy=(byte[])program.Clone();Buffer.BlockCopy(to,0,copy,found,to.Length);return copy;
+            return UsePhoenix(profile);
         }
-        // The account's own copy of the program, refreshed when Serein is updated.
-        public static void PrepareSerein(DiscordProfile profile,string program) {
-            if(String.Equals(profile.Executable,program,StringComparison.OrdinalIgnoreCase)) return;
-            if(!File.Exists(program)) throw new FileNotFoundException("Serein was not found in "+Path.GetDirectoryName(program)+".");
-            var source=new FileInfo(program);var copy=new FileInfo(profile.Executable);
-            if(copy.Exists && copy.Length==source.Length && copy.LastWriteTimeUtc==source.LastWriteTimeUtc) return;
-            Directory.CreateDirectory(Path.GetDirectoryName(profile.Executable));
-            string temporary=profile.Executable+".new";
-            File.WriteAllBytes(temporary,RenameSerein(File.ReadAllBytes(program),SereinAccountName(profile.InstanceId)));
-            File.SetLastWriteTimeUtc(temporary,source.LastWriteTimeUtc);
-            if(File.Exists(profile.Executable)) File.Delete(profile.Executable);
-            File.Move(temporary,profile.Executable);
+        [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern bool CreateHardLink(string link,string target,IntPtr security);
+        // Brings an account's app folder in line with the main install: hard links where possible (same
+        // volume), copies otherwise. Files the main install dropped are removed. Runs only while that
+        // account's Phoenix is stopped, since a running exe cannot be replaced.
+        public static void SyncPhoenixCopy(string source,string copy) {
+            if(!Directory.Exists(source)) throw new DirectoryNotFoundException("Discord Phoenix is not installed. Install it, then click Retry.");
+            Directory.CreateDirectory(copy);
+            var wanted=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach(string file in Directory.GetFiles(source,"*",SearchOption.AllDirectories)) {
+                string rel=file.Substring(source.TrimEnd('\\').Length+1);wanted.Add(rel);
+                var from=new FileInfo(file);var to=new FileInfo(Path.Combine(copy,rel));
+                if(to.Exists && to.Length==from.Length && to.LastWriteTimeUtc==from.LastWriteTimeUtc) continue;
+                Directory.CreateDirectory(to.DirectoryName);
+                if(to.Exists) to.Delete();
+                if(!CreateHardLink(to.FullName,from.FullName,IntPtr.Zero)) {File.Copy(from.FullName,to.FullName);File.SetLastWriteTimeUtc(to.FullName,from.LastWriteTimeUtc);}
+            }
+            foreach(string file in Directory.GetFiles(copy,"*",SearchOption.AllDirectories))
+                if(!wanted.Contains(file.Substring(copy.TrimEnd('\\').Length+1))) try{File.Delete(file);}catch(IOException){}catch(UnauthorizedAccessException){}
         }
-        static void CopyFolder(string from,string to) {
-            Directory.CreateDirectory(to);
-            foreach(string file in Directory.GetFiles(from)) File.Copy(file,Path.Combine(to,Path.GetFileName(file)),false);
-            foreach(string folder in Directory.GetDirectories(from)) CopyFolder(folder,Path.Combine(to,Path.GetFileName(folder)));
+        // A launcher from aa9c5bc on reads SUNBIRD_DISCORD, so it can start an account's own copy.
+        public static bool LauncherTakesInstall(string launcher) {
+            try {
+                var bytes=File.ReadAllBytes(launcher);var key=System.Text.Encoding.ASCII.GetBytes("SUNBIRD_DISCORD");
+                // Rust packs string literals back to back, so only the name itself is matched.
+                for(int i=0;i<=bytes.Length-key.Length;i++){int k=0;while(k<key.Length&&bytes[i+k]==key[k])k++;if(k==key.Length)return true;}
+            } catch(IOException){} catch(UnauthorizedAccessException){}
+            return false;
         }
-        public static ProcessStartInfo SereinStartInfo(DiscordProfile profile) { return SereinStartInfo(profile,SereinProgram,SereinTemplateFolder); }
-        public static ProcessStartInfo SereinStartInfo(DiscordProfile profile,string program,string template) {
-            PrepareSerein(profile,program);
-            if(!File.Exists(profile.Executable)) throw new FileNotFoundException("Serein was not found in "+profile.Folder+".");
-            string data=String.IsNullOrEmpty(profile.DataFolder)?SereinDataFolder:profile.DataFolder;
-            // A new account starts from the template: the dock's theme and no second title strip.
-            if(!Directory.Exists(data) && Directory.Exists(template)) CopyFolder(template,data);
-            Directory.CreateDirectory(data);
-            var start=new ProcessStartInfo(profile.Executable) {UseShellExecute=false,WorkingDirectory=Path.GetDirectoryName(profile.Executable)};
-            start.EnvironmentVariables["SEREIN_DATA_DIR"]=data;
+        public static int PhoenixProcessId(DiscordProfile profile) {
+            foreach(var process in Process.GetProcesses()) using(process) {
+                if(!PhoenixNames.Any(n=>String.Equals(process.ProcessName+".exe",n,StringComparison.OrdinalIgnoreCase)))continue;
+                try{if(MatchesProfile(profile,process.MainModule.FileName))return process.Id;}catch{}
+            }
+            return 0;
+        }
+        // T3 Code's colours and a tidier DM list for every Discord tab: phoenix-theme\ next to the dock holds the
+        // theme, Sunbird plugins (*.wasm: desktop-themes, which themes need, and no-ads, which hides the Nitro,
+        // Shop and Quests rows) and plugins.json, the plugins to turn on with their settings. Each Sunbird home
+        // gets them on launch. A plugin is turned on there once (dock-plugins.txt records it), so turning it
+        // off in Sunbird, or choosing another theme, is kept.
+        public static string PhoenixLookFolder { get { return Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"phoenix-theme"); } }
+        public static string MainSunbirdHome { get { return Path.Combine(LocalAppData,"DiscordPhoenix","sunbird"); } }
+        public const string PhoenixThemeFile="t3-newsmap.theme.css";
+        public static void SeedPhoenixLook(string home,string look) {
+            try {
+                if(!Directory.Exists(look)) return;
+                Directory.CreateDirectory(home);
+                string theme=Path.Combine(look,PhoenixThemeFile);
+                if(File.Exists(theme)) {
+                    Directory.CreateDirectory(Path.Combine(home,"themes"));
+                    string themeCopy=Path.Combine(home,"themes",PhoenixThemeFile);
+                    if(!File.Exists(themeCopy) || File.ReadAllText(themeCopy)!=File.ReadAllText(theme)) File.Copy(theme,themeCopy,true);
+                    if(!File.Exists(Path.Combine(home,"themes.json"))) File.WriteAllText(Path.Combine(home,"themes.json"),"{\"active\":\""+PhoenixThemeFile+"\"}");
+                }
+                foreach(string plugin in Directory.GetFiles(look,"*.wasm")) {
+                    string pluginCopy=Path.Combine(home,"plugins",Path.GetFileName(plugin));
+                    if(!File.Exists(pluginCopy)) {Directory.CreateDirectory(Path.GetDirectoryName(pluginCopy));File.Copy(plugin,pluginCopy);}
+                }
+                string template=Path.Combine(look,"plugins.json");
+                if(File.Exists(template)) SeedPluginChoices(home,File.ReadAllText(template),new HashSet<string>(Directory.GetFiles(Path.Combine(home,"plugins"),"*.wasm").Select(Path.GetFileNameWithoutExtension),StringComparer.OrdinalIgnoreCase));
+            } catch(IOException){} catch(UnauthorizedAccessException){} catch(ArgumentException){} catch(InvalidOperationException){}
+        }
+        // Adds each plugin the template turns on (and its settings, where none were chosen) to the home's
+        // plugins.json, once per plugin and only when its .wasm is there.
+        static void SeedPluginChoices(string home,string templateJson,HashSet<string> installed) {
+            var json=new System.Web.Script.Serialization.JavaScriptSerializer();
+            var template=json.DeserializeObject(templateJson) as Dictionary<string,object> ?? new Dictionary<string,object>();
+            string choicesFile=Path.Combine(home,"plugins.json"),recordFile=Path.Combine(home,"dock-plugins.txt");
+            Dictionary<string,object> choices=null;
+            if(File.Exists(choicesFile)) try{choices=json.DeserializeObject(File.ReadAllText(choicesFile)) as Dictionary<string,object>;}catch(ArgumentException){}
+            if(choices==null) choices=new Dictionary<string,object>();
+            var seeded=new HashSet<string>(File.Exists(recordFile)?File.ReadAllLines(recordFile).Where(l=>l.Trim()!=""):new string[0],StringComparer.OrdinalIgnoreCase);
+            Func<Dictionary<string,object>,string,List<string>> names=(d,k)=>{object v;return d.TryGetValue(k,out v) && v is object[]?((object[])v).Select(x=>Convert.ToString(x)).ToList():new List<string>();};
+            Func<Dictionary<string,object>,string,Dictionary<string,object>> section=(d,k)=>{object v;return d.TryGetValue(k,out v)?v as Dictionary<string,object>:null;};
+            var enabled=names(choices,"enabled");var disabled=names(choices,"disabled");
+            var settings=section(choices,"settings") ?? new Dictionary<string,object>();var templateSettings=section(template,"settings") ?? new Dictionary<string,object>();
+            bool changed=false;
+            foreach(string plugin in names(template,"enabled")) {
+                if(seeded.Contains(plugin) || !installed.Contains(plugin)) continue;
+                seeded.Add(plugin);changed=true;
+                if(!disabled.Contains(plugin) && !enabled.Contains(plugin)) enabled.Add(plugin);
+                var wanted=section(templateSettings,plugin);if(wanted==null) continue;
+                var have=section(settings,plugin) ?? new Dictionary<string,object>();
+                foreach(var pair in wanted) if(!have.ContainsKey(pair.Key)) have[pair.Key]=pair.Value;
+                settings[plugin]=have;
+            }
+            if(!changed) return;
+            choices["enabled"]=enabled.ToArray();if(disabled.Count>0) choices["disabled"]=disabled.ToArray();if(settings.Count>0) choices["settings"]=settings;
+            File.WriteAllText(choicesFile,json.Serialize(choices));
+            File.WriteAllLines(recordFile,seeded.OrderBy(s=>s,StringComparer.OrdinalIgnoreCase));
+        }
+        public static ProcessStartInfo PhoenixStartInfo(DiscordProfile profile) { return PhoenixStartInfo(profile,PhoenixApp,SunbirdLauncher,SunbirdAccountLauncher,SunbirdLoader,MainSunbirdHome,PhoenixLookFolder); }
+        public static ProcessStartInfo PhoenixStartInfo(DiscordProfile profile,string mainApp,string launcher,string accountLauncher,string loader,string mainHome=null,string look=null) {
+            bool account=!String.IsNullOrEmpty(profile.InstanceId);
+            if(look!=null) SeedPhoenixLook(account?Path.Combine(profile.DataFolder,"sunbird"):mainHome,look);
+            if(account) SyncPhoenixCopy(mainApp,profile.Folder);
+            string exe=PhoenixExecutable(profile.Folder);
+            if(exe==null) throw new FileNotFoundException("Discord Phoenix is not installed. Install it, then click Retry.");
+            profile.Executable=exe;
+            ProcessStartInfo start;
+            if(!account) start=File.Exists(launcher)?new ProcessStartInfo(launcher):new ProcessStartInfo(exe);
+            else {
+                // --no-tray: the dock already has a tab per account, so extra tray icons only add clutter.
+                const string flags="--multi-instance --no-tray";
+                if(File.Exists(launcher) && LauncherTakesInstall(launcher)) start=new ProcessStartInfo(launcher,"-- "+flags);
+                else if(File.Exists(accountLauncher) && File.Exists(loader)) start=new ProcessStartInfo(accountLauncher,"\""+loader+"\" -- "+flags);
+                else start=new ProcessStartInfo(exe,flags);
+                Directory.CreateDirectory(profile.DataFolder);
+                // Sunbird restarts Discord (after an update, or Ctrl+R) without these arguments, and release
+                // builds ignore Phoenix's DISCORD_DESKTOP_* switches. Each data folder has its own instance
+                // lock, so a restarted account still runs beside the others; it only gains a tray icon.
+                start.EnvironmentVariables["SUNBIRD_DISCORD"]=profile.Folder;
+                start.EnvironmentVariables["LIBDISCORD_DATA_DIR"]=profile.DataFolder;
+                start.EnvironmentVariables["PHOENIX_HOME"]=Path.Combine(profile.DataFolder,"sunbird");
+            }
+            start.UseShellExecute=false;start.CreateNoWindow=true;start.WorkingDirectory=Path.GetDirectoryName(start.FileName);
             return start;
         }
         public static string DiscordLabel(DiscordProfile profile) {
@@ -972,7 +1108,36 @@ namespace MessengerDock {
         }
         public static bool MatchesProfile(DiscordProfile profile,string executable) {
             if(String.IsNullOrEmpty(executable) || !String.Equals(Path.GetFileName(profile.Executable),Path.GetFileName(executable),StringComparison.OrdinalIgnoreCase)) return false;
-            return !String.IsNullOrEmpty(profile.Folder) && executable.StartsWith(profile.Folder.TrimEnd(Path.DirectorySeparatorChar)+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase);
+            if(String.IsNullOrEmpty(profile.Folder)) return false;
+            if(InFolder(executable,profile.Folder)) return true;
+            // The same folder can be reached through a junction (an old user-profile path, or the
+            // Documents\ChatGPT junction), and Windows reports a process by the path it was started from.
+            return InFolder(RealPath(Path.GetDirectoryName(executable))+Path.DirectorySeparatorChar,RealPath(profile.Folder));
+        }
+        static bool InFolder(string path,string folder) { return path.StartsWith(folder.TrimEnd(Path.DirectorySeparatorChar)+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase); }
+        [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern IntPtr CreateFile(string name,uint access,uint share,IntPtr security,uint disposition,uint flags,IntPtr template);
+        [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern uint GetFinalPathNameByHandle(IntPtr file,System.Text.StringBuilder path,uint size,uint flags);
+        [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+        static readonly Dictionary<string,string> realPaths=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+        // A folder's path with junctions resolved; the path itself when it cannot be opened.
+        public static string RealPath(string folder) {
+            if(String.IsNullOrEmpty(folder)) return folder;
+            lock(realPaths) {
+                string real;
+                if(realPaths.TryGetValue(folder,out real)) return real;
+                real=folder;
+                var handle=CreateFile(folder,0,7,IntPtr.Zero,3,0x02000000,IntPtr.Zero); // any share mode, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS
+                if(handle!=new IntPtr(-1)) {
+                    try {
+                        var text=new System.Text.StringBuilder(1024);
+                        uint length=GetFinalPathNameByHandle(handle,text,(uint)text.Capacity,0);
+                        if(length>0 && length<text.Capacity) { real=text.ToString(); if(real.StartsWith(@"\\?\UNC\"))real=@"\\"+real.Substring(8); else if(real.StartsWith(@"\\?\"))real=real.Substring(4); }
+                    } finally { CloseHandle(handle); }
+                    if(realPaths.Count>256) realPaths.Clear();
+                    realPaths[folder]=real; // Only cache folders that exist, so a later install is still found.
+                }
+                return real;
+            }
         }
         public static string IsolatedDataRoot(DiscordProfile profile) {
             Guid id;
@@ -1016,18 +1181,18 @@ namespace MessengerDock {
             return start;
         }
         void AddIsolatedDiscord() {
-            var installed=InstalledDiscord("Discord","Discord.exe","");
-            bool serein=File.Exists(SereinProgram);
-            if(!serein) try {ResolveDiscordExecutable(installed);}catch(Exception error){MessageBox.Show(this,error.Message,"Discord",MessageBoxButtons.OK,MessageBoxIcon.Information);return;}
+            if(PhoenixExecutable(PhoenixApp)==null){MessageBox.Show(this,"Install Discord Phoenix first (see sunbird.tools), then add the account.","Discord",MessageBoxButtons.OK,MessageBoxIcon.Information);return;}
             editingLabel=true;
             try {using(var dialog=new RenameDialog("Account "+(profiles.Count(p=>p!=null&&!String.IsNullOrEmpty(p.InstanceId))+1),uiScale)) {
                 if(dialog.ShowDialog(this)!=DialogResult.OK)return;
-                installed.Name=dialog.AccountName;installed.InstanceId=Guid.NewGuid().ToString("N");if(serein)UseSerein(installed);AddDiscord(installed);
+                // A new data folder opens on an account already signed in on this PC; switch it with
+                // Phoenix's own Add account, and that folder keeps the new account from then on.
+                AddDiscord(UsePhoenix(new DiscordProfile {Name=dialog.AccountName,InstanceId=Guid.NewGuid().ToString("N")}));
             }}finally{editingLabel=false;}
         }
         void SavePreferences(Rectangle r) {
             if(!persistenceEnabled)return;
-            Storage.Save("preferences.xml",new Preferences {X=r.X,Y=r.Y,Width=r.Width,Height=r.Height,Selected=selected,ActiveDiscord=activeDiscord,Maximized=WindowState==FormWindowState.Maximized,TelegramClosed=telegramClosed,TabOrder=tabOrder.ToList(),PasswordsEnabled=preferences.PasswordsEnabled,MailEnabled=preferences.MailEnabled,NotesEnabled=preferences.NotesEnabled,BlueDialEnabled=preferences.BlueDialEnabled,NotesUrl=preferences.NotesUrl,NotesHost=preferences.NotesHost,HideTaskbarButton=preferences.HideTaskbarButton,CloseToTray=preferences.CloseToTray,MinimizeToTray=preferences.MinimizeToTray,StartWithWindows=preferences.StartWithWindows,Vault=preferences.Vault,DiscordProfiles=profiles.Where(p=>p!=null).ToList()});
+            Storage.Save("preferences.xml",new Preferences {X=r.X,Y=r.Y,Width=r.Width,Height=r.Height,Selected=selected,ActiveDiscord=activeDiscord,Maximized=WindowState==FormWindowState.Maximized,TelegramClosed=telegramClosed,TabOrder=tabOrder.ToList(),PasswordsEnabled=preferences.PasswordsEnabled,MailEnabled=preferences.MailEnabled,T3Enabled=preferences.T3Enabled,NotesEnabled=preferences.NotesEnabled,BlueDialEnabled=preferences.BlueDialEnabled,NotesUrl=preferences.NotesUrl,NotesHost=preferences.NotesHost,HideTaskbarButton=preferences.HideTaskbarButton,CloseToTray=preferences.CloseToTray,MinimizeToTray=preferences.MinimizeToTray,StartWithWindows=preferences.StartWithWindows,Vault=preferences.Vault,DiscordProfiles=profiles.Where(p=>p!=null).ToList()});
         }
         void SavePreferences() { SavePreferences(WindowState==FormWindowState.Normal?Bounds:RestoreBounds); }
         void RenameDiscord() {
@@ -1081,12 +1246,13 @@ namespace MessengerDock {
                 string executable=Native.Exe(h);
                 bool match=index==1?String.Equals(Path.GetFileNameWithoutExtension(executable),"Telegram",StringComparison.OrdinalIgnoreCase):MatchesProfile(profiles[index],executable);
                 int processId;Native.GetWindowThreadProcessId(h,out processId);
-                if(index!=1 && match) {
+                // A Phoenix account runs from its own folder, so its path alone identifies it.
+                if(index!=1 && match && !profiles[index].Phoenix) {
                     if(!String.IsNullOrEmpty(profiles[index].InstanceId))match=IsIsolatedProcess(profiles[index],processId);
                     else if(profiles.Where(p=>p!=null).Any(p=>IsIsolatedProcess(p,processId)))match=false;
                 }
-                // Serein also owns hidden helper windows; only its app window is docked.
-                if(match && index!=1 && profiles[index].Serein && Native.ClassName(h)!="Window Class") match=false;
+                // Phoenix also owns hidden tray, IME and Sunbird windows; only its app window is docked.
+                if(match && index!=1 && profiles[index].Phoenix && Native.ClassName(h)!=PhoenixWindowClass) match=false;
                 if(match && !clients.Any(c=>c!=null && c.Handle==h.ToInt64())) matches.Add(h);
                 return true;
             },IntPtr.Zero);
@@ -1128,33 +1294,42 @@ namespace MessengerDock {
                         if(!String.IsNullOrEmpty(profile.InstanceId)) {
                             // Never attach an arbitrary regular Discord process to
                             // an isolated account, or launch the same profile twice.
-                            if(!IsIsolatedProcess(profile,profile.InstanceProcessId)) {
-                                if(!profile.Serein) InitializeDiscordData(Path.Combine(IsolatedDataRoot(profile),"discord"));
-                                using(var process=Process.Start(profile.Serein?SereinStartInfo(profile):IsolatedStartInfo(profile))) {
+                            // Phoenix starts through Sunbird's launcher, so its process is recorded when its window docks.
+                            if(profile.Phoenix) { if(PhoenixProcessId(profile)==0) using(Process.Start(PhoenixStartInfo(profile))) {} }
+                            else if(!IsIsolatedProcess(profile,profile.InstanceProcessId)) {
+                                InitializeDiscordData(Path.Combine(IsolatedDataRoot(profile),"discord"));
+                                using(var process=Process.Start(IsolatedStartInfo(profile))) {
                                     profile.InstanceProcessId=process.Id;
                                     profile.InstanceProcessStartUtcTicks=process.StartTime.ToUniversalTime().Ticks;
                                 }
                                 SavePreferences();
                             }
                         }
-                        else if(profile.Serein) using(Process.Start(SereinStartInfo(profile))) {}
+                        else if(profile.Phoenix) using(Process.Start(PhoenixStartInfo(profile))) {}
                         else if(!String.IsNullOrEmpty(profile.Updater) && File.Exists(profile.Updater))
                             Process.Start(new ProcessStartInfo(profile.Updater,"--processStart "+Path.GetFileName(profile.Executable)) {UseShellExecute=true});
                         else if(File.Exists(profile.Executable)) Process.Start(new ProcessStartInfo(profile.Executable){UseShellExecute=true});
-                        else throw new FileNotFoundException(profile.Mail?"Mailspring was not found. Install Mailspring, then click Retry.":"This Discord client was not found. Add its installed executable from Discord clients.");
+                        else throw new FileNotFoundException(profile.T3?"T3 Code was not found. Install it, then click Retry.":profile.Mail?"Mailspring was not found. Install Mailspring, then click Retry.":"This Discord client was not found. Add its installed executable from Discord clients.");
                     } else {
                         path=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),"Telegram Desktop","Telegram.exe");
                         if(!File.Exists(path)) throw new FileNotFoundException("Telegram was not found. Open its desktop client, then click Connect.");
                         Process.Start(new ProcessStartInfo(path){UseShellExecute=true});
                     }
-                } catch(Exception ex) { deadlines[index]=DateTime.MinValue; Storage.Log(ex);connectionErrors[index]=IsBlueDialClient(index)?ex.Message:IsMailClient(index)?"Mailspring could not be started. Check that it is installed, then retry.":profiles[index]!=null&&profiles[index].Serein?ex.Message:"The desktop client could not be started. Check that Discord is installed, then retry."; status.Text=ex.Message; }
+                } catch(Exception ex) { deadlines[index]=DateTime.MinValue; Storage.Log(ex);connectionErrors[index]=IsBlueDialClient(index)?ex.Message:IsT3Client(index)?"T3 Code could not be started. Check that it is installed, then retry.":IsMailClient(index)?"Mailspring could not be started. Check that it is installed, then retry.":profiles[index]!=null&&profiles[index].Phoenix?ex.Message:"The desktop client could not be started. Check that Discord is installed, then retry."; status.Text=ex.Message; }
             }
             UpdateChrome();
         }
         bool TryAttach(int index) {
             if(IsVaultClient(index) || IsNotesClient(index)) return false;
             var h=Find(index);
-            return h!=IntPtr.Zero && AttachClientWindow(index,h);
+            return h!=IntPtr.Zero && IsResponsive(h) && AttachClientWindow(index,h);
+        }
+        [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr hwnd,uint message,IntPtr wp,IntPtr lp,uint flags,uint milliseconds,out IntPtr result);
+        // Docking a window makes a dozen calls that each wait for the app to answer, on the dock's own thread.
+        // An app that is still starting (or stuck) held the whole dock frozen for as long as it was busy.
+        // Ask first, briefly; a busy window is left alone and the next poll tries again.
+        static bool IsResponsive(IntPtr hwnd) {
+            IntPtr result; return SendMessageTimeout(hwnd,0,IntPtr.Zero,IntPtr.Zero,0x0002,250,out result)!=IntPtr.Zero; // WM_NULL, SMTO_ABORTIFHUNG
         }
         bool AttachClientWindow(int index,IntPtr h) {
             var p=new Native.Placement {Length=Marshal.SizeOf(typeof(Native.Placement))};
@@ -1164,9 +1339,13 @@ namespace MessengerDock {
             var saved=new SavedClient {Name=names[index],Handle=h.ToInt64(),ProcessId=pid,Executable=Native.Exe(h),Style=Native.GetStyle(h,-16).ToInt64(),ExStyle=Native.GetStyle(h,-20).ToInt64(),Owner=Native.GetStyle(h,-8).ToInt64(),Placement=p,Region=CaptureRegion(h),WasHidden=!Native.IsWindowVisible(h),WasCloaked=(cloaked&1)!=0};
             // Mailspring uses a standard caption, removed with the frame styles.
             if(IsBlueDialClient(index)) saved.WasHidden=false; // A cold dock launch starts hidden; restore standalone on exit.
-            saved.NativeTitleDip=index==1?24:IsMailClient(index)||IsBlueDialClient(index)?0:profiles[index].Serein?SereinTitleDip:profiles[index].TitleBarHeightDip>0?profiles[index].TitleBarHeightDip:48;
+            saved.NativeTitleDip=index==1?24:IsMailClient(index)||IsT3Client(index)||IsBlueDialClient(index)?0:profiles[index].Phoenix?PhoenixTitleDip:profiles[index].TitleBarHeightDip>0?profiles[index].TitleBarHeightDip:48;
             saved.CaptureFrame();
             clients[index]=saved; PersistClients();
+            // Sunbird's launcher starts Phoenix, so the account's process is known only now. Restart and
+            // Quit in the account manager stop exactly this process.
+            if(index!=1 && profiles[index].Phoenix && !String.IsNullOrEmpty(profiles[index].InstanceId) && profiles[index].InstanceProcessId!=pid)
+                try{using(var process=Process.GetProcessById(pid)){profiles[index].InstanceProcessId=pid;profiles[index].InstanceProcessStartUtcTicks=process.StartTime.ToUniversalTime().Ticks;}SavePreferences();}catch(Exception error){Storage.Log(error);}
             try {
                 // Normalize a maximized/minimized native window without taking
                 // foreground focus before fitting it into the dock.
@@ -1183,7 +1362,7 @@ namespace MessengerDock {
                 // Suppress the native side/bottom frame for every client. The
                 // shared header is owned by the selected client, keeping it
                 // above Electron without relying on the client's outer frame.
-                saved.HideFrame();
+                saved.HideFrame(!IsT3Client(index));
                 if(Native.GetStyle(h,-8)!=Handle) throw new InvalidOperationException("Windows could not dock "+names[index]+". Run both apps with the same permissions as Messenger Dock.");
                 FitClient(index,true);
                 deadlines[index]=DateTime.MinValue;
@@ -1193,7 +1372,7 @@ namespace MessengerDock {
             } catch(Exception ex) { saved.Restore(); clients[index]=null; PersistClients(); deadlines[index]=DateTime.MinValue; Storage.Log(ex); status.Text=ex.Message; return false; }
         }
         void FinishClientAttachment(int index) {
-            UpdateChrome(); if(IsDiscordClient(index) && !profiles[index].Serein) MeasureClientTitle(index);
+            UpdateChrome(); if(IsDiscordClient(index) && !profiles[index].Phoenix) MeasureClientTitle(index);
             // Also cover a selected client that becomes available after Shown,
             // such as an app that was launched rather than already running.
             if(index==selected) QueueClientInputReset();
@@ -1210,12 +1389,16 @@ namespace MessengerDock {
                 // Mailspring replaces its setup window with the main window
                 // once an account is added, and relaunches after updating.
                 // Keep watching at a slow cadence so the tab docks it unprompted.
-                else if(clients[i]==null && (IsMailClient(i)||IsBlueDialClient(i)) && !IsClientClosed(i) && pollLateClients && TryAttach(i)) connectionErrors.Remove(i);
+                else if(clients[i]==null && (IsMailClient(i)||IsT3Client(i)||IsBlueDialClient(i)) && !IsClientClosed(i) && pollLateClients && TryAttach(i)) connectionErrors.Remove(i);
                 // Native toolkits may reshow their surface after a frame/parent change.
                 if((i!=selected||IsClientClosed(i)) && clients[i]!=null && Native.IsWindowVisible(new IntPtr(clients[i].Handle))) Native.ShowWindow(new IntPtr(clients[i].Handle),0);
-                if(IsDiscordClient(i) && !profiles[i].Serein && clients[i]!=null && clients[i].TitleAttempts<3 && !clients[i].MeasuringTitle) MeasureClientTitle(i);
-                if(clients[i]!=null && IsMailClient(i)) AlignSurface(new IntPtr(clients[i].Handle));
+                if(IsDiscordClient(i) && !profiles[i].Phoenix && clients[i]!=null && clients[i].TitleAttempts<3 && !clients[i].MeasuringTitle) MeasureClientTitle(i);
+                if(clients[i]!=null && (IsMailClient(i)||IsT3Client(i))) AlignSurface(new IntPtr(clients[i].Handle));
             }
+            // An app that closes or restarts itself (Telegram after an update) destroys the window that owned
+            // the tab strip, and Windows then leaves the strip with no owner. The next click raised the dock
+            // over its own tabs and window buttons, leaving a blank window. Give the strip back to the dock.
+            if(Visible && WindowState!=FormWindowState.Minimized && !header.IsDisposed && header.IsHandleCreated && Native.GetStyle(header.Handle,-8)==IntPtr.Zero) SyncHeader();
             if(IsClientClosed(selected)){UpdateChrome();UpdateEdges();return;}
             if(clients[selected]!=null) {
                 int cloaked;
@@ -1226,11 +1409,11 @@ namespace MessengerDock {
                     BeginConnect(selected,true); SyncHeader();
                 }
             }
-            if(clients[selected]!=null && Visible && WindowState!=FormWindowState.Minimized && !Native.IsWindowVisible(new IntPtr(clients[selected].Handle))) Native.ShowWindow(new IntPtr(clients[selected].Handle),4);
+            if(clients[selected]!=null && Visible && WindowState!=FormWindowState.Minimized && !Native.IsWindowVisible(new IntPtr(clients[selected].Handle))) { Native.ShowWindow(new IntPtr(clients[selected].Handle),4); RepaintPhoenix(selected); }
             // Restore layout without activation. SW_RESTORE (9) can interrupt
             // an editor in another app, especially during minimize/restore.
             if(WindowState!=FormWindowState.Minimized && clients[selected]!=null && Native.IsIconic(new IntPtr(clients[selected].Handle))) {
-                Native.ShowWindow(new IntPtr(clients[selected].Handle),4); Fit();
+                Native.ShowWindow(new IntPtr(clients[selected].Handle),4); Fit(); RepaintPhoenix(selected);
             }
             // Discord may apply its saved size asynchronously after startup.
             // Recheck bounds without activation; FitClient does no work when
@@ -1263,16 +1446,24 @@ namespace MessengerDock {
                 && Native.IsWindowVisible(h) && !Native.IsIconic(h);
             ShowEdge(leftEdge,live?leftStrip:Rectangle.Empty,h,1);
             ShowEdge(rightEdge,live?rightStrip:Rectangle.Empty,h,-1);
+            ShowEdge(bottomEdge,live?bottomStrip:Rectangle.Empty,h,2);
+            ShowEdge(cornerEdge,live?cornerStrip:Rectangle.Empty,h,3);
             edgeTicks++;
         }
         void ShowEdge(EdgeCover cover,Rectangle strip,IntPtr owner,int look) {
             if(strip.IsEmpty) { if(cover.Visible) cover.Hide(); return; }
             if(!cover.Visible || edgeTicks%8==0) {
-                // Take the app's colour from just inside the strip: the most common one down that column.
+                // Take the app's colour from just inside the strip: the most common one down that column
+                // (along the row just above it, for the bottom strip).
+                if(look==2) {
+                    var fresh=new Bitmap(strip.Width,1);
+                    try { using(var g=Graphics.FromImage(fresh)) g.CopyFromScreen(strip.Left,strip.Top-2,0,0,new Size(strip.Width,1)); cover.ShowRow(fresh); }
+                    catch { fresh.Dispose(); }
+                }
                 int x=look>0?strip.Right+1:strip.Left-2;
                 var counts=new Dictionary<uint,int>();
                 var dc=Native.GetDC(IntPtr.Zero);
-                try { for(int k=1;k<=11;k++) { uint pixel=Native.GetPixel(dc,x,strip.Top+strip.Height*k/12); if(pixel!=0xFFFFFFFF) { int n; counts.TryGetValue(pixel,out n); counts[pixel]=n+1; } } }
+                try { for(int k=1;k<=11;k++) { uint pixel=look==2?Native.GetPixel(dc,strip.Left+strip.Width*k/12,strip.Top-2):look==3?Native.GetPixel(dc,strip.Left-1-k,strip.Top+3):Native.GetPixel(dc,x,strip.Top+strip.Height*k/12); if(pixel!=0xFFFFFFFF) { int n; counts.TryGetValue(pixel,out n); counts[pixel]=n+1; } } }
                 finally { Native.ReleaseDC(IntPtr.Zero,dc); }
                 if(counts.Count>0) { uint best=counts.OrderByDescending(pair=>pair.Value).First().Key; var colour=Color.FromArgb((int)(best&0xFF),(int)((best>>8)&0xFF),(int)((best>>16)&0xFF)); if(cover.BackColor!=colour) cover.BackColor=colour; }
             }
@@ -1284,9 +1475,10 @@ namespace MessengerDock {
         int lateClientTicks;
         bool IsBlueDialClient(int index) { return index>=0 && index<profiles.Count && profiles[index]!=null && profiles[index].BlueDial; }
         bool IsMailClient(int index) { return index>=0 && index<profiles.Count && profiles[index]!=null && profiles[index].Mail; }
+        bool IsT3Client(int index) { return index>=0 && index<profiles.Count && profiles[index]!=null && profiles[index].T3; }
         bool IsNotesClient(int index) { return index>=0 && index<profiles.Count && profiles[index]!=null && profiles[index].Notes; }
-        bool IsDiscordClient(int index) { return index>=0 && index<profiles.Count && index!=1 && !IsVaultClient(index) && !IsMailClient(index) && !IsNotesClient(index) && !IsBlueDialClient(index); }
-        string ClientLabel(int index) { return IsVaultClient(index)?"Passwords":index==1?"Telegram":IsMailClient(index)?"Mail":IsNotesClient(index)?"Notes":IsBlueDialClient(index)?BlueDialClient.DisplayName:DiscordLabel(profiles[index]); }
+        bool IsDiscordClient(int index) { return index>=0 && index<profiles.Count && index!=1 && !IsVaultClient(index) && !IsMailClient(index) && !IsT3Client(index) && !IsNotesClient(index) && !IsBlueDialClient(index); }
+        string ClientLabel(int index) { return IsVaultClient(index)?"Passwords":index==1?"Telegram":IsT3Client(index)?T3Name:IsMailClient(index)?"Mail":IsNotesClient(index)?"Notes":IsBlueDialClient(index)?BlueDialClient.DisplayName:DiscordLabel(profiles[index]); }
         bool IsClientClosed(int index) { return index==1?telegramClosed:profiles[index].Closed||profiles[index].Removed; }
         void OpenClientTab(int index) {
             if(index==1) telegramClosed=false; else profiles[index].Closed=false;
@@ -1390,7 +1582,26 @@ namespace MessengerDock {
             // windows: Windows cannot batch different parent hierarchies.
             for(int i=0;i<clients.Count;i++) if(i!=index && clients[i]!=null && Native.IsWindowVisible(new IntPtr(clients[i].Handle))) Native.ShowWindow(new IntPtr(clients[i].Handle),0);
             if(clients[index]!=null && !Native.IsWindowVisible(new IntPtr(clients[index].Handle))) Native.ShowWindow(new IntPtr(clients[index].Handle),4);
+            if(changed) RepaintPhoenix(index);
             if(changed) FocusClient(true);
+        }
+        // Phoenix (GPUI) does not draw a new frame when a hidden window is shown again: it waits for input or
+        // a resize, so a tab switched back to stayed blank. A one-pixel resize and back makes it redraw at
+        // once; the second pass covers a window that was still busy handling the show.
+        void RepaintPhoenix(int index) {
+            if(index<0 || index>=clients.Count || index==1 || profiles[index]==null || !profiles[index].Phoenix || clients[index]==null) return;
+            NudgeSize(new IntPtr(clients[index].Handle));
+            long handle=clients[index].Handle;
+            var again=new System.Windows.Forms.Timer {Interval=400};
+            again.Tick+=(s,e)=>{again.Stop();again.Dispose();if(!closing && index<clients.Count && clients[index]!=null && clients[index].Handle==handle && index==selected)NudgeSize(new IntPtr(handle));};
+            again.Start();
+        }
+        static void NudgeSize(IntPtr h) {
+            Native.Rect r;
+            if(!Native.IsWindowVisible(h) || !Native.GetWindowRect(h,out r) || r.Bottom-r.Top<2) return;
+            const uint flags=0x0216; // SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER
+            Native.SetWindowPos(h,IntPtr.Zero,0,0,r.Right-r.Left,r.Bottom-r.Top-1,flags);
+            Native.SetWindowPos(h,IntPtr.Zero,0,0,r.Right-r.Left,r.Bottom-r.Top,flags);
         }
         public static bool ShouldTransferFocus(IntPtr foreground,IntPtr host,IntPtr headerHandle,IntPtr selectedClient,IEnumerable<IntPtr> clientWindows,bool explicitSwitch) {
             if(!explicitSwitch || foreground==IntPtr.Zero || foreground==selectedClient) return false;
@@ -1498,10 +1709,10 @@ namespace MessengerDock {
                     saved.DockBottom=Math.Max(0,Math.Min(limit,outer.Bottom-clientOrigin.Y-client.Bottom));
                 }
             }
-            // Serein can put a Windows caption and frame back after the dock
-            // removes them (its native-title-bar setting does), so measure the
-            // frame it has now on every fit and keep any caption above the clip.
-            if(discord && profiles[index].Serein) {
+            // Phoenix (GPUI) keeps a Windows caption style and can put its frame back after the dock
+            // removes it (on a DPI or theme change), so measure the frame it has now on every fit
+            // and keep any caption above the clip.
+            if(discord && profiles[index].Phoenix) {
                 var clientOrigin=new Native.Point();
                 if(Native.GetWindowRect(h,out outer) && Native.GetClientRect(h,out client) && Native.ClientToScreen(h,ref clientOrigin) && client.Right>0 && client.Bottom>0) {
                     int side=S(20), top=S(72);
@@ -1527,11 +1738,20 @@ namespace MessengerDock {
             var monitor=Rectangle.Intersect(Bounds,Screen.FromRectangle(Bounds).Bounds); // by bounds: asking by handle would create the window early
             int cutLeft=Math.Max(0,Math.Min(saved.DockLeft,monitor.Left-target.Left));
             int cutRight=Math.Max(0,Math.Min(saved.DockRight,target.Right-monitor.Right));
-            target=Rectangle.FromLTRB(target.Left+cutLeft,target.Top,target.Right-cutRight,target.Bottom);
+            // The same holds below: Chromium's compositor ignores the region there too, so a bottom inset
+            // hanging past the dock painted a grey band over the panel underneath (NewsMap) whenever the app
+            // was focused and raised above it.
+            int cutBottom=Math.Max(0,Math.Min(saved.DockBottom,target.Bottom-monitor.Bottom));
+            target=Rectangle.FromLTRB(target.Left+cutLeft,target.Top,target.Right-cutRight,target.Bottom-cutBottom);
             if(index==selected) {
                 int top=origin.Y+nativeTitle, bottom=top+viewport.ClientSize.Height;
                 leftStrip=cutLeft>0?Rectangle.FromLTRB(target.Left,top,target.Left+cutLeft,bottom):Rectangle.Empty;
                 rightStrip=cutRight>0?Rectangle.FromLTRB(target.Right-cutRight,top,target.Right,bottom):Rectangle.Empty;
+                bottomStrip=cutBottom>0?Rectangle.FromLTRB(target.Left,target.Bottom-cutBottom,target.Right,target.Bottom):Rectangle.Empty;
+                // T3 Code draws Windows' caption buttons itself (Electron's title bar overlay, 46 x 40 DIP each); docked, it
+                // loses minimize and maximize but keeps its close button, a second X under the dock's own. Cover it.
+                if(IsT3Client(index)) { float dpi=Native.GetDpiForWindow(h)/96f; int right=target.Right-saved.DockRight; cornerStrip=Rectangle.FromLTRB(right-(int)Math.Round(46*dpi),top,right,top+(int)Math.Round(40*dpi)); }
+                else cornerStrip=Rectangle.Empty;
                 stripsFor=index;
             }
             bool moved=!Native.GetWindowRect(h,out outer) || outer.Left!=target.X || outer.Top!=target.Y || outer.Right-outer.Left!=target.Width || outer.Bottom-outer.Top!=target.Height;
@@ -1601,7 +1821,7 @@ namespace MessengerDock {
             if(keyboardHook!=IntPtr.Zero) { Native.UnhookWindowsHookEx(keyboardHook); keyboardHook=IntPtr.Zero; }
         }
         protected override void Dispose(bool disposing) {
-            if(disposing){tabAnimation.Dispose();leftEdge.Dispose();rightEdge.Dispose();if(tray!=null){tray.Visible=false;if(tray.ContextMenuStrip!=null)tray.ContextMenuStrip.Dispose();tray.Dispose();}}
+            if(disposing){tabAnimation.Dispose();leftEdge.Dispose();rightEdge.Dispose();bottomEdge.Dispose();cornerEdge.Dispose();if(tray!=null){tray.Visible=false;if(tray.ContextMenuStrip!=null)tray.ContextMenuStrip.Dispose();tray.Dispose();}}
             base.Dispose(disposing);
         }
         [StructLayout(LayoutKind.Sequential)]
@@ -1645,11 +1865,11 @@ namespace MessengerDock {
             if(m.Msg==0x8001) {
                 int choice=m.WParam.ToInt32();
                 int target=choice==3?profiles.FindIndex(p=>p!=null&&p.BlueDial):
-                    choice==2?profiles.FindIndex(p=>p!=null&&p.Mail):choice==0?activeDiscord:1;
+                    choice==2?profiles.FindIndex(p=>p!=null&&p.Mail):choice==4?profiles.FindIndex(p=>p!=null&&p.T3):choice==0?activeDiscord:1;
                 if(target>=0){
                     if(choice==3&&(!Visible||WindowState==FormWindowState.Minimized))RestoreFromTray();
                     else if(choice==3)Native.SetForegroundWindow(Handle);
-                    if(choice==2||choice==3)OpenClientTab(target);
+                    if(choice==2||choice==3||choice==4)OpenClientTab(target);
                     else SelectClient(target);
                     if(choice==3)QueueClientInputReset();
                 }
@@ -1682,7 +1902,7 @@ namespace MessengerDock {
                     if(pid!=Process.GetCurrentProcess().Id && Native.GetStyle(h,-8)==IntPtr.Zero && (args[0]=="--close" || openPhone || Native.IsWindowVisible(h)) && (Native.GetStyle(h,-16).ToInt64()&0x000f0000)==0x000f0000 && String.Equals(Native.Exe(h),Application.ExecutablePath,StringComparison.OrdinalIgnoreCase)) {
                         int tabIndex;
                         if(args[0]=="--close-tab") { if(args.Length<2 || !Int32.TryParse(args[1],out tabIndex)) return false; Native.SendMessage(h,0x8003,new IntPtr(tabIndex),IntPtr.Zero); }
-                        else Native.SendMessage(h,args[0]=="--close"?0x8002u:0x8001u,new IntPtr(openPhone?3:args.Length>1 && args[1].Equals("telegram",StringComparison.OrdinalIgnoreCase)?1:args.Length>1 && args[1].Equals("mail",StringComparison.OrdinalIgnoreCase)?2:0),IntPtr.Zero);
+                        else Native.SendMessage(h,args[0]=="--close"?0x8002u:0x8001u,new IntPtr(openPhone?3:args.Length>1 && args[1].Equals("telegram",StringComparison.OrdinalIgnoreCase)?1:args.Length>1 && args[1].Equals("mail",StringComparison.OrdinalIgnoreCase)?2:args.Length>1 && args[1].Equals("t3",StringComparison.OrdinalIgnoreCase)?4:0),IntPtr.Zero);
                         delivered=true;return false;
                     } return true;
                 },IntPtr.Zero);

@@ -3,19 +3,21 @@
 No video is decoded, transcoded, or saved here. Signed proxy links are limited to
 Google's video CDN; they cannot be used as an arbitrary URL fetcher.
 """
+import contextlib
 import gzip
 import hashlib
 import hmac
+import http.client
 import io
 import json
 import os
 import re
+import ssl
 import subprocess
 import sys
 import threading
 import time
 import urllib.parse
-import urllib.request
 
 
 HEIGHTS = (360, 480, 720, 1080)
@@ -177,11 +179,99 @@ def playlist(text, base, keep=12):
     return '\n'.join(rewritten) + '\n'
 
 
-class _CDNRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if not allowed(newurl):
-            raise ValueError('Unsupported media redirect.')
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+# Upstream connections are kept open and reused, a few per CDN host: a live tile asks for a playlist and a
+# segment every few seconds, and a new TLS connection (plus a new SSL context) for each one cost ~45 ms of CPU.
+# A connection is used by one request at a time; it goes back to the pool only after its response was read in
+# full and the server did not ask to close it.
+_tls = ssl.create_default_context()
+_idle, _idle_lock = {}, threading.Lock()   # host -> [(connection, last used)], least recently used host first
+IDLE_PER_HOST, IDLE_HOSTS, IDLE_SECONDS, TIMEOUT = 4, 24, 50, 12
+REDIRECTS = (301, 302, 303, 307, 308)
+
+
+def _connection(host):
+    """An idle connection to host, and whether it was reused (it may have been closed by the server since)."""
+    now, found, stale = time.monotonic(), None, []
+    with _idle_lock:
+        spare = _idle.pop(host, [])
+        stale = [connection for connection, used in spare if now - used >= IDLE_SECONDS]
+        fresh = [(connection, used) for connection, used in spare if now - used < IDLE_SECONDS]
+        if fresh:
+            found = fresh.pop()[0]
+        if fresh:
+            _idle[host] = fresh
+    for connection in stale:
+        connection.close()
+    if found:
+        return found, True
+    return http.client.HTTPSConnection(host, timeout=TIMEOUT, context=_tls), False
+
+
+def _release(host, connection, response):
+    """Keep the connection for the next request if its response was read to the end; otherwise close it."""
+    if not response.isclosed() or response.will_close:
+        connection.close()
+        return
+    extra = []
+    with _idle_lock:
+        spare = _idle.pop(host, [])
+        if len(spare) < IDLE_PER_HOST:
+            spare.append((connection, time.monotonic()))
+        else:
+            extra.append(connection)
+        _idle[host] = spare
+        while len(_idle) > IDLE_HOSTS:
+            extra += [old for old, _ in _idle.pop(next(iter(_idle)))]
+    for old in extra:
+        old.close()
+
+
+def _send(host, target, headers):
+    """GET target on host. A reused connection the server has dropped is retried once on a new one."""
+    connection, reused = _connection(host)
+    while True:
+        try:
+            connection.request('GET', target, headers=headers)
+            return connection, connection.getresponse()
+        except (OSError, http.client.HTTPException) as error:
+            connection.close()
+            if not reused:
+                if isinstance(error, OSError):
+                    raise
+                raise OSError(f'Media request failed: {error!r}') from error
+            connection, reused = http.client.HTTPSConnection(host, timeout=TIMEOUT, context=_tls), False
+
+
+@contextlib.contextmanager
+def _fetch(url, headers):
+    """Open url, following redirects within Google's video CDN (as urllib did, up to 10), and yield the
+    response and its final URL. Anything but a 2xx answer raises OSError, as urllib's HTTPError did."""
+    for _ in range(11):
+        parts = urllib.parse.urlsplit(url)
+        host = parts.hostname
+        connection, response = _send(host, (parts.path or '/') + ('?' + parts.query if parts.query else ''), headers)
+        if response.status in REDIRECTS:
+            location = response.getheader('Location') or response.getheader('URI')
+            try:
+                response.read(65536)  # a redirect's body is tiny; drained, the connection can be reused
+            except (OSError, http.client.HTTPException):
+                pass
+            _release(host, connection, response)
+            if not location:
+                raise OSError(f'HTTP Error {response.status}: redirect without a location')
+            url = urllib.parse.urljoin(url, location)
+            if not allowed(url):
+                raise ValueError('Unsupported media redirect.')
+            continue
+        if not 200 <= response.status < 300:
+            connection.close()
+            raise OSError(f'HTTP Error {response.status}: {response.reason}')
+        try:
+            yield response, url
+        finally:
+            _release(host, connection, response)
+        return
+    raise OSError('Too many media redirects.')
 
 
 def proxy(handler, query):
@@ -189,12 +279,14 @@ def proxy(handler, query):
     headers = {'User-Agent': 'Mozilla/5.0', 'Accept-Encoding': 'gzip'}
     if handler.headers.get('Range'):
         headers['Range'] = handler.headers['Range']
-    request = urllib.request.Request(url, headers=headers)
-    with urllib.request.build_opener(_CDNRedirect).open(request, timeout=12) as response:
+    with _fetch(url, headers) as (response, final_url):
         kind = response.headers.get('Content-Type', 'application/octet-stream')
         is_playlist = 'mpegurl' in kind.lower() or urllib.parse.urlsplit(url).path.endswith('.m3u8')
         if is_playlist:
-            data = response.read(MAX_MANIFEST + 1)
+            try:
+                data = response.read(MAX_MANIFEST + 1)
+            except http.client.HTTPException as error:
+                raise OSError(f'Live playlist could not be read: {error!r}') from error
             if len(data) > MAX_MANIFEST:
                 raise ValueError('Live playlist is too large.')
             if response.headers.get('Content-Encoding') == 'gzip':
@@ -202,20 +294,34 @@ def proxy(handler, query):
                     data = compressed.read(MAX_MANIFEST + 1)
                 if len(data) > MAX_MANIFEST:
                     raise ValueError('Live playlist is too large.')
-            return handler.reply(200, playlist(data.decode('utf-8'), response.url).encode(), 'application/vnd.apple.mpegurl')
+            return handler.reply(200, playlist(data.decode('utf-8'), final_url).encode(), 'application/vnd.apple.mpegurl')
+        length = response.headers.get('Content-Length')
         handler.send_response(response.status)
         handler.send_header('Content-Type', kind)
         handler.send_header('Cache-Control', 'no-store')
         for name in ('Content-Length', 'Content-Range', 'Accept-Ranges', 'Content-Encoding'):
             if response.headers.get(name):
                 handler.send_header(name, response.headers[name])
+        # No length to pass on (the CDN answers segments chunked): send it on chunked too, so the page's
+        # connection stays open for the next request. Over HTTP/1.0 the end is marked by closing instead.
+        chunked = not length and handler.request_version == 'HTTP/1.1' and handler.protocol_version == 'HTTP/1.1'
+        if chunked:
+            handler.send_header('Transfer-Encoding', 'chunked')
+        elif not length:
+            handler.send_header('Connection', 'close')
+            handler.close_connection = True
         handler.end_headers()
         # Stream in small chunks. Do not retain segments or an unbounded download.
         try:
             for _ in range(1024):
                 chunk = response.read(32768)
                 if not chunk:
+                    if chunked:
+                        handler.wfile.write(b'0\r\n\r\n')
                     break
-                handler.wfile.write(chunk)
-        except OSError:
+                handler.wfile.write(b'%x\r\n%s\r\n' % (len(chunk), chunk) if chunked else chunk)
+            else:
+                handler.close_connection = True  # cut short: the rest of the body was not sent
+        except (OSError, http.client.HTTPException):
             handler.close_connection = True
+

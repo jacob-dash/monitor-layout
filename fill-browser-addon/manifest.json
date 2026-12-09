@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Fill Browser Video",
-  "version": "1.6.5",
+  "version": "1.6.8",
   "description": "Fullscreen on a video plays it in the local Video Viewer window, on any site; on 0neko, anilast, 1anime, miruro, spherein, YouTube and Twitch it can fill the browser window instead.",
   "browser_specific_settings": {
     "gecko": {
