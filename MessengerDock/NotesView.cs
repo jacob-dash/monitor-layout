@@ -245,6 +245,8 @@ namespace MessengerDock {
             // NewsMap only answers requests addressed to its public host name.
             if(host.Length>0) request.Host=host;
             if(!String.IsNullOrEmpty(cookie)) request.Headers["Cookie"]="nm_auth="+cookie;
+            // On this PC NewsMap's notes also need its per-boot key (server/local-key.js), kept in its data folder.
+            string localKey=LocalKey(); if(localKey.Length>0) request.Headers["X-NewsMap-Local"]=localKey;
             if(json!=null) {
                 var bytes=Encoding.UTF8.GetBytes(json); request.ContentType="application/json"; request.ContentLength=bytes.Length;
                 using(var stream=request.GetRequestStream()) stream.Write(bytes,0,bytes.Length);
@@ -254,6 +256,16 @@ namespace MessengerDock {
             catch(WebException e) { response=e.Response as HttpWebResponse; if(response==null) throw; }
             using(response) using(var reader=new StreamReader(response.GetResponseStream(),Encoding.UTF8))
                 return new Reply {Status=(int)response.StatusCode,Body=reader.ReadToEnd(),Cookie=response.Headers["Set-Cookie"]};
+        }
+        // "<boot minute> <key>" in NewsMap's data\local-session.key; NEWSMAP_LOCAL_KEY_FILE names another file.
+        static string LocalKey() {
+            try {
+                string file=Environment.GetEnvironmentVariable("NEWSMAP_LOCAL_KEY_FILE");
+                if(String.IsNullOrWhiteSpace(file)) file=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"Desktop","Infrastructure","NewsMap","data","local-session.key");
+                string[] parts=File.ReadAllText(file).Trim().Split((char[])null,StringSplitOptions.RemoveEmptyEntries);
+                string key=parts.Length>1?parts[1]:"";
+                return Regex.IsMatch(key,"^[a-f0-9]{64}$")?key:"";
+            } catch { return ""; }
         }
         static Dictionary<string,object> Parse(string value) {
             try { return new JavaScriptSerializer {MaxJsonLength=Int32.MaxValue}.DeserializeObject(value) as Dictionary<string,object>; }

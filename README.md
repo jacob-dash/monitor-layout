@@ -127,7 +127,7 @@ See `MessengerDock/README.txt` for every feature and build steps. Binaries and t
 | End | Market Wall (the site window steps off screen too) |
 | Page Down | Every monitor |
 
-Covers follow their window, stay up when focus moves, and start lifted at sign-in. It is a privacy cover, not a lock screen. Rebuild with `MessengerDock\build-privacy.ps1`.
+Covers follow their window, stay up when focus moves, and start lifted at sign-in. Each cover shows one dim line naming the key that lifts it, so a covered panel is not mistaken for an app that stopped drawing; `MessengerDock\MonitorPrivacy.status` says which covers are on. It is a privacy cover, not a lock screen. Rebuild with `MessengerDock\build-privacy.ps1`.
 
 ## Screen Translate
 

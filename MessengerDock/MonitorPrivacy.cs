@@ -16,10 +16,22 @@ using System.Windows.Forms;
 internal sealed class PrivacyCover : Form {
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
     internal Rectangle Target;
-    internal PrivacyCover() {
+    readonly string hint;
+    static readonly Font HintFont=new Font("Segoe UI",11f);
+    static readonly Color HintColor=Color.FromArgb(84,84,84);
+    internal PrivacyCover(string key) {
         Text="Monitor Privacy Cover"; FormBorderStyle=FormBorderStyle.None;
         BackColor=Color.Black; ShowInTaskbar=false; StartPosition=FormStartPosition.Manual;
         AutoScaleMode=AutoScaleMode.None;
+        hint="Blacked out. Press "+key+" to show it again.";
+        SetStyle(ControlStyles.ResizeRedraw|ControlStyles.OptimizedDoubleBuffer|ControlStyles.AllPaintingInWmPaint|ControlStyles.UserPaint,true);
+    }
+    // One dim line says what this is and which key lifts it. A cover with nothing on it looked exactly like
+    // a docked app that had stopped painting (Scroll Lock pressed by accident, 2026-12-09).
+    protected override void OnPaint(PaintEventArgs e) {
+        e.Graphics.Clear(Color.Black);
+        TextRenderer.DrawText(e.Graphics,hint,HintFont,ClientRectangle,HintColor,Color.Black,
+            TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix);
     }
     protected override bool ShowWithoutActivation {get{return true;}}
     // WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
@@ -89,7 +101,7 @@ internal sealed class PrivacyKeys : NativeWindow, IDisposable {
     }
     static void Raise(Zone zone) {
         var targets=zone.Targets();
-        while(zone.Covers.Count<targets.Length) zone.Covers.Add(new PrivacyCover());
+        while(zone.Covers.Count<targets.Length) zone.Covers.Add(new PrivacyCover(zone.Key));
         for(int i=0;i<zone.Covers.Count;i++) zone.Covers[i].Raise(i<targets.Length?targets[i]:Rectangle.Empty);
     }
     static void Lower(Zone zone) {foreach(var cover in zone.Covers)cover.Hide();}
