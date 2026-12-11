@@ -217,8 +217,29 @@ fn process(hwnd: isize, exes: &mut Exes) -> String {
             let _ = CloseHandle(handle);
         }
     }
+    let path = real_path(&path);
     exes.insert(pid, path.clone());
     path
+}
+
+/// The path with junctions and symlinks followed, so a program started through a junction
+/// (Documents\ChatGPT\Pepsi -> Desktop\Infrastructure\Pepsi) is the same program as the saved one.
+/// Falls back to the path as given when it can't be resolved (e.g. WindowsApps, no access).
+fn real_path(path: &str) -> String {
+    if path.is_empty() {
+        return String::new();
+    }
+    match std::fs::canonicalize(path) {
+        Ok(real) => {
+            let real = real.to_string_lossy().into_owned();
+            if let Some(rest) = real.strip_prefix(r"\\?\UNC\") {
+                format!(r"\\{rest}")
+            } else {
+                real.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(real)
+            }
+        }
+        Err(_) => path.to_string(),
+    }
 }
 
 unsafe extern "system" fn collect_window(hwnd: HWND, data: LPARAM) -> BOOL {
@@ -305,7 +326,15 @@ fn target_monitor(profile: &Value) -> Result<(), String> {
 /// A program's path, lower-cased, with the version taken out of a Store app's folder name
 /// (_1.2.3.4_ becomes _VERSION_) so that an update does not make it a different program.
 fn app_identity(executable: &str) -> String {
-    let value = executable.to_lowercase();
+    let mut value = executable.to_lowercase();
+    // A running exe swapped out by rename (Foo.exe -> Foo.before-change.exe, so a new build can be
+    // copied in) is still that app until it restarts: Windows reports the renamed path.
+    let name_at = value.rfind(['\\', '/']).map_or(0, |i| i + 1);
+    if let Some(marker) = value[name_at..].find(".before-").map(|i| name_at + i) {
+        if value.ends_with(".exe") {
+            value = format!("{}.exe", &value[..marker]);
+        }
+    }
     if !value.contains("\\windowsapps\\") {
         return value;
     }
@@ -367,7 +396,7 @@ fn fnmatch(name: &str, pattern: &str) -> bool {
 }
 
 fn find<'a>(saved: &Value, available: &'a [Win]) -> (Option<&'a Win>, &'static str) {
-    let identity = app_identity(text(saved, "exe"));
+    let identity = app_identity(&real_path(text(saved, "exe")));
     let (class, suffix) = (text(saved, "window_class"), text(saved, "title_suffix"));
     let candidates: Vec<&Win> = available
         .iter()

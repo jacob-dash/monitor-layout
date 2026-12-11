@@ -10,6 +10,7 @@ import ctypes as c
 from ctypes import wintypes as w
 import json
 import math
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -24,6 +25,15 @@ CONFIG = BASE / 'market-ticker.json'
 STOP = BASE / 'market-ticker.stop'
 STATE = BASE / 'market-ticker-state.json'
 NOVA = f"http://127.0.0.1:{registry.PORTS['nova']}"
+# Nova's /api wants her local key, which she writes anew at each start (waifu/app/local_token.py).
+NOVA_TOKEN_FILE = Path(os.environ.get('LOCALAPPDATA', '')) / 'waifu' / 'nova-local.token'
+
+def nova_headers():
+    try:
+        token = NOVA_TOKEN_FILE.read_text(encoding='utf-8-sig').strip()
+    except OSError:
+        token = ''
+    return {'X-Nova-Token': token} if token else {}
 WEATHER_WIDTH, TODAY_WIDTH, CLAUDE_WIDTH, MIC_WIDTH = 660, 600, 220, 52
 NOW_WIDTH = 410    # the current-weather tile inside WEATHER_WIDTH; the hours take the rest
 # NewsMap's palette (public/style.css): --text, --muted, --border, --accent, --bg, --surface, --text-2.
@@ -174,7 +184,7 @@ def mic_icon(look, size):
 def fetch_brief():
     """The weather and today sections of Nova's brief. Plain reads leave 'since last brief' alone, and
     Nova keeps the brief cached for five minutes, so polling costs her nothing."""
-    request = urllib.request.Request(NOVA + '/api/brief', headers={'User-Agent': 'Pepsi ticker'})
+    request = urllib.request.Request(NOVA + '/api/brief', headers={'User-Agent': 'Pepsi ticker', **nova_headers()})
     with urllib.request.urlopen(request, timeout=90) as response:
         brief = json.load(response)
     sections = brief.get('sections') or {}
@@ -406,7 +416,7 @@ class Ticker:
         while not self.shutdown.is_set():
             try:
                 connection = connection or http.client.HTTPConnection('127.0.0.1', registry.PORTS['nova'], timeout=2)
-                connection.request('GET', '/api/mic')
+                connection.request('GET', '/api/mic', headers=nova_headers())
                 reply = connection.getresponse()
                 body = reply.read()
                 state = json.loads(body) if reply.status == 200 else None

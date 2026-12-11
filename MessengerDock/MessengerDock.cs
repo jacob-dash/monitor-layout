@@ -1232,6 +1232,11 @@ namespace MessengerDock {
             themedClient=-1; ApplyTheme(); SelectClient(clients.Count-1); BeginConnect(selected,true); SavePreferences();
         }
         void PersistClients() { if(!persistenceEnabled)return;var records=clients.Where(c=>c!=null).ToList();Storage.Save(recoveryFile,records);Storage.Save("recovery.xml",records); }
+        // Phoenix keeps two hidden full-size overlay windows of the same class as its app window (topmost,
+        // click-through, never activated). After a dock restart they came first in the window order, and the
+        // dock showed and docked one of them: the tab stayed empty and the real Discord window floated over
+        // the dock. A click-through or never-activated window is not an app's main window.
+        public static bool IsOverlayWindow(long exStyle) { return (exStyle & (0x00000020L|0x08000000L))!=0; } // WS_EX_TRANSPARENT | WS_EX_NOACTIVATE
         IntPtr Find(int index) {
             if(IsBlueDialClient(index)) {
                 IntPtr phone=IntPtr.Zero;
@@ -1259,6 +1264,7 @@ namespace MessengerDock {
             // Prefer the main window rather than an updater or a popup.
             foreach(var h in matches) {
                 long style=Native.GetStyle(h,-16).ToInt64();
+                if(IsOverlayWindow(Native.GetStyle(h,-20).ToInt64())) continue;
                 Native.Rect rect;
                 // Telegram keeps a hidden, DWM-cloaked Qt window while in the
                 // tray. Attaching it bypasses Telegram's own show/activation

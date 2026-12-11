@@ -174,6 +174,8 @@ static class Checks {
         Assert(DockForm.TabForShortcut(1,visibleTabs,-1)==3,"Closed tab was not skipped");
         Assert(DockForm.TabForShortcut(1,visibleTabs,8)==-1,"Missing numbered tab was not ignored");
         Assert(DockForm.TabForShortcut(0,new int[0],-1)==-1,"All-closed tab shortcut failed");
+        Assert(DockForm.IsOverlayWindow(0x082800A8),"Phoenix's hidden overlay window can be docked as its app window");
+        Assert(!DockForm.IsOverlayWindow(0x00240100) && !DockForm.IsOverlayWindow(0x00200000) && !DockForm.IsOverlayWindow(0x80),"An app's main window is taken for an overlay");
         var shortcut=new TabShortcutState(); int command;
         Assert(!shortcut.Handle(0xa2,true,false,out command),"Ctrl modifier was consumed");
         Assert(!shortcut.Handle(9,true,false,out command),"Other application's Ctrl+Tab was consumed");
