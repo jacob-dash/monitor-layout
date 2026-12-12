@@ -38,6 +38,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 const PORT: u16 = 8798; // deskkit/registry.py PORTS['video_viewer']
 const TITLE: &str = "Video Viewer"; // deskkit/registry.py TITLES['video_viewer']
+const WALL_PORT: u16 = 8792; // market_wall.py (deskkit/registry.py PORTS['market_wall']): its music window
 const CLASS: &str = "PepsiVideoViewer";
 const POLL: Duration = Duration::from_secs(25);
 const SHOW: u32 = WM_APP + 1;
@@ -991,7 +992,32 @@ fn play(shared: &Arc<Shared>, body: &Value) -> Result<Value, String> {
         true
     });
     shared.post(SHOW);
+    pause_music();
     Ok(shared.snapshot().json())
+}
+
+/// A video is starting: ask the Market Wall's music window to pause its song. The wall takes it only while a
+/// song plays, so a stopped player is never started. Done on its own thread; no wall, no matter.
+fn pause_music() {
+    thread::spawn(|| {
+        let asked = (|| -> Option<bool> {
+            let address = std::net::SocketAddr::from(([127, 0, 0, 1], WALL_PORT));
+            let mut stream = TcpStream::connect_timeout(&address, Duration::from_millis(300)).ok()?;
+            stream.set_read_timeout(Some(Duration::from_millis(1500))).ok()?;
+            let body = r#"{"do":"pause"}"#;
+            let request = format!(
+                "POST /api/music HTTP/1.1\r\nHost: 127.0.0.1:{WALL_PORT}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(request.as_bytes()).ok()?;
+            let mut answer = String::new();
+            let _ = stream.read_to_string(&mut answer);
+            Some(answer.starts_with("HTTP/1.0 200") || answer.starts_with("HTTP/1.1 200"))
+        })();
+        if asked == Some(true) {
+            log("paused the wall's music for the video");
+        }
+    });
 }
 
 /// Close the video and report where it had got to.

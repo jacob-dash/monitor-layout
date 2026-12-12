@@ -58,9 +58,9 @@ class Actions(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        kept = (wall.STATE, copy.deepcopy(wall.state), wall.resubscribe)
+        kept = (wall.STATE, copy.deepcopy(wall.state), wall.resubscribe, dict(wall.music))
         self.addCleanup(lambda: (setattr(wall, 'STATE', kept[0]), wall.state.clear(), wall.state.update(kept[1]),
-                                 setattr(wall, 'resubscribe', kept[2])))
+                                 setattr(wall, 'resubscribe', kept[2]), wall.music.update(kept[3])))
         wall.STATE = Path(folder.name) / 'state.json'
         wall.resubscribe = lambda: None
         wall.state.clear()
@@ -196,6 +196,55 @@ class Idle(unittest.TestCase):
         self.assertFalse(wall.idle('site'))
         wall.state['shown']['site'] -= wall.IDLE_CLOSE + 1
         self.assertTrue(wall.idle('site'))
+
+    def test_the_music_sleeps_until_asked_for_and_never_while_a_song_plays(self):
+        self.assertTrue(wall.idle('music'))  # not started with the wall
+        wall.act(dict(do='view', view='music'))
+        self.assertFalse(wall.idle('music'))  # showing
+        wall.act(dict(do='view', view='wall'))
+        self.assertFalse(wall.idle('music'))  # within the hour
+        wall.state['shown']['music'] -= wall.IDLE_CLOSE + 1
+        self.assertTrue(wall.idle('music'))
+        wall.note_music(dict(playing=True, title='One More Time', artist='Daft Punk'))
+        self.assertFalse(wall.idle('music'))  # a song is playing
+        self.assertEqual(wall.music_now(), dict(open=True, playing=True, title='One More Time', artist='Daft Punk'))
+        wall.note_music(dict(playing=False, title='One More Time', artist='Daft Punk'))
+        self.assertFalse(wall.idle('music'))  # the hour starts when the song stops
+        wall.state['shown']['music'] -= wall.IDLE_CLOSE + 1
+        self.assertTrue(wall.idle('music'))
+
+    def test_a_music_window_that_has_gone_quiet_is_not_playing(self):
+        wall.note_music(dict(playing=True, title='Song', artist='Band'))
+        wall.music['at'] -= wall.MUSIC_STALE + 1
+        self.assertEqual(wall.music_now(), dict(open=False, playing=False, title='', artist=''))
+        with self.assertRaises(ValueError):
+            wall.order_music('toggle')  # nobody there to press the button
+
+    def test_orders_reach_the_player_as_a_count_and_a_button(self):
+        wall.note_music(dict(playing=False))
+        before = wall.music['asked']
+        wall.order_music('toggle')
+        wall.order_music('next')
+        self.assertEqual((wall.music['asked'], wall.music['do'], wall.MUSIC_ORDERS['next']), (before + 2, 'next', 'next'))
+        with self.assertRaises(ValueError):
+            wall.order_music('delete everything')
+
+    def test_mute_reaches_the_player_only_while_a_song_plays(self):
+        wall.note_music(dict(playing=False))
+        with self.assertRaises(ValueError):
+            wall.order_music('mute')  # paused: the mouse button leaves it alone
+        wall.note_music(dict(playing=True))
+        before = wall.music['asked']
+        wall.order_music('mute')
+        self.assertEqual((wall.music['asked'], wall.music['do'], wall.MUSIC_ORDERS['mute']), (before + 1, 'mute', 'mute'))
+
+    def test_a_video_pauses_the_music_only_while_a_song_plays(self):
+        wall.note_music(dict(playing=False))
+        with self.assertRaises(ValueError):
+            wall.order_music('pause')  # already stopped: pressing play/pause would start it
+        wall.note_music(dict(playing=True))
+        wall.order_music('pause')
+        self.assertEqual(wall.music['do'], 'toggle')  # the player's play/pause button
 
     def test_put_away_guards(self):
         closed = []

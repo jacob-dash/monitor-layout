@@ -19,6 +19,7 @@ PORTS = {
 MUTEX = {
     'market_wall': 'Local\\PepsiMarketWall',
     'market_wall_site': 'Local\\PepsiWallSite',
+    'market_wall_music': 'Local\\PepsiWallMusic',
     'stream_wall': 'Local\\PepsiStreamWall',
     'market_ticker': 'Local\\PepsiLeftMonitorMarketTape',
     'taskbar_stats': 'Local\\PepsiTaskbarStats',
@@ -36,6 +37,7 @@ MUTEX = {
 TITLES = {
     'market_wall': 'Market Wall',
     'market_wall_site': 'Wall Site',
+    'market_wall_music': 'Wall Music',
     'stream_wall': 'Stream Wall',
     'video_viewer': 'Video Viewer',
 }
@@ -51,6 +53,6 @@ KEYS = {
     'Page Up': 'screen_translate.py: select a region to translate',
     'F24': "Nova: her mic key, pressed for you by Mouse Button 5",
     'Mouse Button 5': "nova_mic_button (bin exe or .py): Nova's mic on and off, while she runs",
-    'Mouse Button 4': "librewolf_mute (bin exe): press Hang up, else Call now, in the Market Wall's calling tool while it shows; else mute the Video Viewer only",
+    'Mouse Button 4': "librewolf_mute (bin exe): press Hang up, else Call now, in the Market Wall's calling tool while it shows; else mute the Video Viewer only, or the music window's player when no video has sound and a song plays",
     'Alt+Shift+V': 'Fill Browser Video add-on: video to the Video Viewer, or fill the window (in the browser only)',
 }

@@ -79,6 +79,7 @@ A local server on `http://localhost:8792` and a borderless WebView2 window in th
 - **Live.** Crypto ticks from Coinbase, everything else from Yahoo's streaming feed, pushed to the page over server-sent events.
 - **Nova.** The heart in the strip shows my voice assistant's state; click it to swap her page in.
 - **Site button.** Swaps one chosen web site in over the charts, kept in its own window and profile so calls survive wall restarts.
+- **Music button.** Shows my self-hosted music player over the charts in a window of its own. It keeps playing behind the charts; the button is green while a song plays and names it, and a right-click plays or pauses.
 
 The control page is the Markets tab in NewsMap (or `http://localhost:8792`). Choices are saved in `market-wall-state.json`.
 

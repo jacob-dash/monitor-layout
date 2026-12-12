@@ -26,7 +26,7 @@ static class Checks {
     [STAThread] static void Main() {
         Native.SetProcessDpiAwarenessContext(new IntPtr(-4));
         Application.EnableVisualStyles();
-        using(var form=new DockForm(new Preferences {PasswordsEnabled=false,MailEnabled=false,T3Enabled=false,NotesEnabled=false,BlueDialEnabled=false,DiscordProfiles=new List<DiscordProfile>{DockForm.InstalledDiscord("Discord","Discord.exe","Personal"),DockForm.InstalledDiscord("DiscordPTB","DiscordPTB.exe","Work")}})) {
+        using(var form=new DockForm(new Preferences {PasswordsEnabled=false,MailEnabled=false,T3Enabled=false,NotesEnabled=false,BlueDialEnabled=false,WebTabsEnabled=false,DiscordProfiles=new List<DiscordProfile>{DockForm.InstalledDiscord("Discord","Discord.exe","Personal"),DockForm.InstalledDiscord("DiscordPTB","DiscordPTB.exe","Work")}})) {
             var header=(HeaderWindow)Field(form,"header");
             try {
                 var bar=(Panel)Field(form,"bar");
@@ -38,15 +38,17 @@ static class Checks {
                 var strip=(Panel)Field(form,"tabStrip"); var plus=(Control)Field(form,"addClient");
                 float scale=(float)Field(form,"uiScale");
                 foreach(int width in new[]{960,1080,1400,1920,3840}) {
+                    expectedTabs=null; // narrow bars turn the last tabs into icons, so sizes are compared per width
                     foreach(int client in new[]{0,1,2,1}) {
                         form.GetType().GetField("selected",BindingFlags.Instance|BindingFlags.NonPublic).SetValue(form,client);
                         if(client!=1) form.GetType().GetField("activeDiscord",BindingFlags.Instance|BindingFlags.NonPublic).SetValue(form,client);
                         Call(form,"ApplyTheme"); Call(form,"UpdateChrome");
                         header.ClientSize=new Size(width,(int)Math.Round(32*scale)); Call(form,"LayoutChrome");
-                        Assert(tabs[0].Text=="Discord - Personal","Personal account label was replaced by selected account");
-                        Assert(tabs[2].Text=="Discord - Work","Second Discord account has no named tab");
-                        if(expectedTabs==null) { expectedTabs=tabs.Select(t=>t.Size).ToArray(); expectedButtons=buttons.Select(b=>b.Size).ToArray(); }
-                        Assert(tabs.Select(t=>t.Size).SequenceEqual(expectedTabs),"Tab sizes changed between apps or window widths");
+                        Assert(tabs[0].Text=="Personal" && tabs[0].AccessibleName=="Discord - Personal","Personal account label was replaced by selected account");
+                        Assert(tabs[2].Text=="Work","Second Discord account has no named tab");
+                        if(expectedTabs==null) expectedTabs=tabs.Select(t=>t.Size).ToArray(); if(expectedButtons==null) expectedButtons=buttons.Select(b=>b.Size).ToArray();
+                        Assert(!((Control)Field(form,"tabOverflow")).Visible && tabs.Where(t=>t.Compact).All(t=>t.Width<tabs.Where(n=>!n.Compact).Select(n=>n.Width).DefaultIfEmpty(int.MaxValue).Min()),"Tabs that do not fit must become icons before a list arrow appears");
+                        if(width>=1920) Assert(tabs.All(t=>!t.Compact),"Wide bars must show every name");
                         Assert(buttons.Select(b=>b.Size).SequenceEqual(expectedButtons),"Window control sizes changed");
                         Assert(buttons.Last().Right==bar.Width,"Close control lost its right anchor");
                         Assert(plus.Right<buttons[0].Left,"Plus overlaps window controls");
@@ -54,7 +56,7 @@ static class Checks {
                         Assert(tabs[client].Left>=0 && tabs[client].Right<=strip.Width,"Selected account tab is clipped");
                         Assert(bar.Height==(int)Math.Round(32*scale),"Title bar did not shrink to 32 DIP");
                         int textWidth=TextRenderer.MeasureText(tabs[0].Text,tabs[0].Font,Size.Empty,TextFormatFlags.NoPadding|TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix).Width;
-                        Assert(tabs[0].Width-(int)Math.Round(61*scale)>=textWidth,"Discord - Personal is truncated");
+                        Assert(tabs[0].Width-(int)Math.Round(61*scale)>=textWidth,"Personal is truncated");
                     }
                 }
                 // Reordering changes visual positions without changing client identities,
@@ -299,7 +301,29 @@ static class Checks {
             Assert(saved.TelegramClosed && saved.ActiveDiscord==2 && saved.Selected==2 && saved.DiscordProfiles[1].Name=="Work" && saved.DiscordProfiles[1].Closed,"Account selection and tab names did not round-trip");
             Assert(saved.DiscordProfiles[1].InstanceId==isolatedB.InstanceId && saved.DiscordProfiles[1].InstanceProcessId==1234 && saved.DiscordProfiles[1].InstanceProcessStartUtcTicks==5678,"Isolated account identity/process ownership did not persist");
         }
-        using(var mailDock=new DockForm(new Preferences {PasswordsEnabled=false,NotesEnabled=false,T3Enabled=false,DiscordProfiles=new List<DiscordProfile>{DockForm.InstalledDiscord("Discord","Discord.exe","Personal")}})) {
+        using(var webDock=new DockForm(new Preferences {PasswordsEnabled=false,MailEnabled=false,T3Enabled=false,NotesEnabled=false,BlueDialEnabled=false,DiscordProfiles=new List<DiscordProfile>{DockForm.InstalledDiscord("Discord","Discord.exe","Personal")}})) {
+            var webTabs=(List<TabButton>)Field(webDock,"tabs");
+            var panes=(Dictionary<int,WebPane>)Field(webDock,"webPanes");
+            Assert(webTabs.Count==2+WebSites.All.Length && panes.Count==WebSites.All.Length,"Each site needs one tab and one page");
+            Assert(WebSites.All.Select((s,i)=>webTabs[2+i].Text==s.Name && webTabs[2+i].Web==s && panes[2+i].Page==s).All(x=>x),"Site tabs mislabeled");
+            Assert(new[]{"Noosphere","Orbisphere","VPN","Relays"}.SequenceEqual(WebSites.All.Select(s=>s.Name)) && WebSites.All.All(s=>s.Url.StartsWith("https://") && s.Host.EndsWith(".spherein.space")),"Site list changed");
+            Assert(panes.Values.All(p=>!p.Started),"A site page started before its tab was opened");
+            // A long account name is cut with "..." before any tab turns into an icon; icons only once every name is short.
+            var webProfiles=(List<DiscordProfile>)Field(webDock,"profiles"); webProfiles[0].Name="A very long account name that will not fit";
+            Call(webDock,"UpdateChrome");
+            Assert(webTabs[0].Text=="A very long account name that will not fit","Discord tab still carries the Discord prefix");
+            var webHeader=(HeaderWindow)Field(webDock,"header"); float webScale=(float)Field(webDock,"uiScale");
+            Func<string,int> fullWidth=t=>Math.Max((int)Math.Round(94*webScale),Math.Min((int)Math.Round(360*webScale),TextRenderer.MeasureText(t,webTabs[0].Font,Size.Empty,TextFormatFlags.NoPadding|TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix).Width+(int)Math.Round(66*webScale)));
+            bool sawCut=false, sawIcons=false;
+            for(int w=1400;w>=300;w-=20) {
+                webHeader.ClientSize=new Size(w,(int)Math.Round(32*webScale)); Call(webDock,"LayoutChrome");
+                var named=webTabs.Where(t=>t.Visible && !t.Compact).ToList();
+                if(webTabs.Any(t=>t.Compact)) { sawIcons=true; Assert(named.All(t=>t.Width<=(int)Math.Round(100*webScale)),"Tabs became icons while other names still had room to shorten"); }
+                else if(webTabs[0].Width<fullWidth(webTabs[0].Text)) sawCut=true;
+            }
+            Assert(sawCut && sawIcons,"Narrowing the bar never cut a name or never reached icons");
+        }
+        using(var mailDock=new DockForm(new Preferences {PasswordsEnabled=false,NotesEnabled=false,T3Enabled=false,WebTabsEnabled=false,DiscordProfiles=new List<DiscordProfile>{DockForm.InstalledDiscord("Discord","Discord.exe","Personal")}})) {
             var mailTabs=(List<TabButton>)Field(mailDock,"tabs");
             var mailProfiles=(List<DiscordProfile>)Field(mailDock,"profiles");
             Assert(mailTabs.Count==4 && mailTabs[2].Text=="Mail" && mailTabs[2].Mail && !mailTabs[0].Mail && !mailTabs[1].Mail,"Mail tab missing or mislabeled");
@@ -314,7 +338,7 @@ static class Checks {
             using(var stream=new MemoryStream()) {
                 mailProfiles[3].Name="BlueDial"; // Previously saved display name.
                 mailProfiles[3].Closed=true;
-                serializer.Serialize(stream,new Preferences {T3Enabled=false,DiscordProfiles=mailProfiles.Where(p=>p!=null).ToList(),TabOrder=new List<int>{0,3,2,1}}); stream.Position=0;
+                serializer.Serialize(stream,new Preferences {T3Enabled=false,WebTabsEnabled=false,DiscordProfiles=mailProfiles.Where(p=>p!=null).ToList(),TabOrder=new List<int>{0,3,2,1}}); stream.Position=0;
                 var restored=(Preferences)serializer.Deserialize(stream);
                 Assert(restored.MailEnabled && restored.DiscordProfiles.Count(p=>p.Mail)==1,"Mail tab did not round-trip");
                 using(var reopened=new DockForm(restored)) {

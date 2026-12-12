@@ -44,6 +44,24 @@ APPS = {
     'exodus': dict(program=EXODUS, wide=True, taskbar=False, keys=True),
     'obs': dict(program=OBS, wide=False, taskbar=False, keys=False),
 }
+# The music button: the music site's player in a window of its own over the chart tiles, like the site window
+# (run_site), signed in once and kept. It goes on playing behind the charts; its window says what is playing
+# once a second (/api/playing), and the wall's button passes play/pause on to it (/api/music).
+MUSIC_URL = 'https://music.spherein.space/'
+MUSIC_LOG = BASE / 'market-wall-music-error.log'
+MUSIC_STALE = 5    # seconds without word from the music window before it counts as not there
+MUSIC_WIDTH = 1101  # the player's full layout starts here; narrower, it drops a column and floats its queue
+# What the wall may ask -> the player's button (its id). mute comes from Mouse Button 4 (librewolf_mute.exe)
+# when the Video Viewer has no sound to mute; pause from the Video Viewer when it starts a video, passed on
+# as toggle (play/pause). Both are taken only while a song plays, so pause never starts a stopped song.
+MUSIC_ORDERS = {'toggle': 'pp', 'next': 'next', 'prev': 'prev', 'mute': 'mute'}
+music = dict(at=0.0, playing=False, title='', artist='', asked=0, do='')  # the window's last word, and the last order
+# What the music window reads from its page: the player keeps the browser's media session up to date.
+NOW_PLAYING = """(() => {
+  const session = navigator.mediaSession, song = session && session.metadata;
+  return {playing: !!session && session.playbackState === 'playing', title: song ? song.title : '', artist: song ? song.artist : ''};
+})()"""
+PRESS_PLAYER = "(() => { const button = document.getElementById(%s); if (button) button.click(); return !!button; })()"
 area = {}  # where the chart tiles are inside the wall's window, as its page last reported it (CSS pixels and their scale)
 PORT, MAX_SYMBOLS = registry.PORTS['market_wall'], 24
 # Most candles a tile draws. Few enough that each is wide enough to read from across the desk: bars are
@@ -409,11 +427,40 @@ def left_view(before):
         state.setdefault('shown', {})[before] = time.time()
 
 def idle(view):
-    """Whether this view (an app's, or the site) has been off the wall for IDLE_CLOSE or longer."""
+    """Whether this view (an app's, the site or the music) has been off the wall for IDLE_CLOSE or longer.
+    The music is never idle while a song plays, and is until its button is first pressed: its window is not
+    started with the wall."""
     with lock:
-        if state.get('view') == view:
+        if state.get('view') == view or (view == 'music' and music_now()['playing']):
             return False
-        return time.time() - (state.get('shown') or {}).get(view, BEGAN) >= IDLE_CLOSE
+        return time.time() - (state.get('shown') or {}).get(view, 0 if view == 'music' else BEGAN) >= IDLE_CLOSE
+
+def music_now():
+    """What the music window last said, for the wall's button: whether it is there, playing, and what. Call
+    with the lock held."""
+    there = time.time() - music['at'] < MUSIC_STALE
+    return dict(open=there, playing=there and music['playing'], title=music['title'] if there else '', artist=music['artist'] if there else '')
+
+def note_music(told):
+    """The music window's word, once a second. While a song plays the hour before it is closed does not run."""
+    with lock:
+        music.update(at=time.time(), playing=told.get('playing') is True,
+                     title=str(told.get('title') or '')[:200], artist=str(told.get('artist') or '')[:200])
+        if music['playing']:
+            state.setdefault('shown', {})['music'] = time.time()
+
+def order_music(do):
+    """Play/pause, next or previous, asked of the player from the wall. The music window reads the count of
+    such asks with the rest of the state and presses the player's own button."""
+    if do not in MUSIC_ORDERS and do != 'pause':
+        raise ValueError('Unknown action.')
+    with lock:
+        if not music_now()['open']:
+            raise ValueError('The music player is not open.')
+        if do in ('mute', 'pause') and not music_now()['playing']:
+            raise ValueError('No song is playing.')
+        music['asked'] += 1
+        music['do'] = 'toggle' if do == 'pause' else do
 
 def put_away(view, held, was):
     """Close an app that has sat unseen behind the wall for IDLE_CLOSE. Not while OBS is streaming or
@@ -653,19 +700,29 @@ def call_answered(number, pressed, seen=None):
             calls['answered'], calls['pressed'], calls['seen'] = number, bool(pressed), seen
             call_heard.notify_all()
 
-started_site = 0
+# The windows the wall shows over its tiles that are programs of their own (this script with --site or --music).
+WINDOWS = {
+    'site': dict(mutex=registry.MUTEX['market_wall_site'], title=registry.TITLES['market_wall_site'], log=SITE_LOG),
+    'music': dict(mutex=registry.MUTEX['market_wall_music'], title=registry.TITLES['market_wall_music'], log=MUSIC_LOG),
+}
+started = {}  # kind -> when its program was last started
 def ensure_site():
     """Start the site window's own program (this script with --site) while a site is set, it is not running, and it
-    has been on the wall within the last IDLE_CLOSE (or is asked for now)."""
-    global started_site
-    with lock:
-        wanted = bool((state.get('site') or {}).get('url'))
-    if wanted and not idle('site') and time.time()-started_site > 5 and not app.running(registry.MUTEX['market_wall_site']):
-        started_site = time.time()
-        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '--site'], cwd=BASE)
+    has been on the wall within the last IDLE_CLOSE (or is asked for now). The music window (--music) the same,
+    and also while a song plays."""
+    for kind in WINDOWS:
+        with lock:
+            wanted = kind == 'music' or bool((state.get('site') or {}).get('url'))
+        if wanted and not idle(kind) and time.time()-started.get(kind, 0) > 5 and not app.running(WINDOWS[kind]['mutex']):
+            started[kind] = time.time()
+            subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '--'+kind], cwd=BASE)
 
-def run_site():
-    """--site: one web site (a work tool, say) as a borderless window of its own, laid exactly over the wall's
+def run_site(kind='site'):
+    """--music: the music site's player, kept the same way as the site below, with these differences: it is not
+    given the microphone, the mouse's call button means nothing to it, it tells the wall what is playing once a
+    second and presses the player's buttons when the wall asks, and it is neither closed nor told to save
+    memory while a song plays.
+    --site: one web site (a work tool, say) as a borderless window of its own, laid exactly over the wall's
     chart tiles while the wall's view is "site" and parked off the screen otherwise, so it stays signed in and
     goes on working (a call, a notification sound) while the charts are showing. Only the candles are covered:
     the strip above them, with the button that swaps the two, and the movers beside them stay in view. It is a
@@ -674,7 +731,8 @@ def run_site():
     tiles are is read from the wall's own server four times a second. A restart of the wall does not touch it:
     a call in it goes on, and it only steps off the screen until the wall answers again. It leaves when the
     site is removed, or when the wall has been gone for half a minute."""
-    mutex = app.single_instance(registry.MUTEX['market_wall_site'])
+    player = kind == 'music'
+    mutex = app.single_instance(WINDOWS[kind]['mutex'])
     if not mutex:
         return
     def wanted():
@@ -684,10 +742,19 @@ def run_site():
             saved = json.load(reply)
         # Asleep (unseen for an hour), the site counts as unset: the window closes, and the wall starts it
         # again when its button is pressed.
-        awake = saved.get('site_awake', True)
-        return awake and (saved.get('site') or {}).get('url') or '', saved.get('view') == 'site', saved.get('area') or {}, (saved.get('call', 0), saved.get('call_age', CALL_WAIT), saved.get('call_dry', False))
+        if player:
+            awake, url = saved.get('music_awake', True), saved.get('music_url') or ''
+        else:
+            awake, url = saved.get('site_awake', True), (saved.get('site') or {}).get('url') or ''
+        return awake and url or '', saved.get('view') == kind, saved.get('area') or {}, saved
+    def tell(path, body):
+        try:
+            urllib.request.urlopen(urllib.request.Request(f'http://127.0.0.1:{PORT}{path}', json.dumps(body).encode()), timeout=3).close()
+        except (OSError, ValueError):
+            pass  # the wall is restarting; it hears the next one
     try:
-        address, _, _, (heard, _, _) = wanted()  # asks to press the call button made before now are not for this window
+        address, _, _, saved = wanted()
+        heard = saved.get('music_ask' if player else 'call', 0)  # asks made before now are not for this window
     except (OSError, ValueError):
         return
     if not address:
@@ -698,7 +765,7 @@ def run_site():
     import webview
     webview.settings['OPEN_EXTERNAL_LINKS_IN_BROWSER'] = False  # sign-in pages and links stay in this window
     # Not titled "Market Wall": the layout lock and the black-out keys find the wall by that title.
-    site = webview.create_window(registry.TITLES['market_wall_site'], address, frameless=True, easy_drag=False, on_top=True,
+    site = webview.create_window(WINDOWS[kind]['title'], address, frameless=True, easy_drag=False, on_top=True,
                                  x=-20000, y=-20000, width=1280, height=720, background_color='#1b1a18')
     user, rect = c.windll.user32, c.wintypes.RECT
     user.FindWindowW.restype = c.c_void_p
@@ -742,10 +809,11 @@ def run_site():
     def follow():
         nonlocal address, heard
         placed, dressed, quiet, again, noted, thrifty, zoomed, parked = None, False, 0, 0, '', None, None, time.time()
+        turn, playing = 0, False
         while quiet < 120:
             time.sleep(0.25)
             try:
-                now, showing, tiles, (asked, age, dry) = wanted()
+                now, showing, tiles, saved = wanted()
                 quiet = 0
             except (OSError, ValueError):
                 quiet += 1
@@ -754,9 +822,23 @@ def run_site():
                     user.SetWindowPos(wallwindow.handle(site), None, -32000, -32000, 0, 0, 0x0001 | 0x0004 | 0x0010)
                     placed = None
                 continue
+            turn += 1
+            if player and turn % 4 == 0:
+                seen = wallwindow.run_script(site, NOW_PLAYING, 1000)  # None while the page is between loads
+                seen = seen if isinstance(seen, dict) else {}
+                playing = seen.get('playing') is True
+                tell('/api/playing', seen)
             if not now:
+                if playing:
+                    continue  # a wall that has just restarted has not heard yet that a song is playing
                 break
+            asked = saved.get('music_ask' if player else 'call', 0)
+            if player and asked != heard:
+                if asked > heard and saved.get('music_do') in MUSIC_ORDERS:
+                    wallwindow.run_script(site, PRESS_PLAYER % json.dumps(MUSIC_ORDERS[saved['music_do']]), 1000)
+                heard = asked
             if asked != heard:
+                age, dry = saved.get('call_age', CALL_WAIT), saved.get('call_dry', False)
                 # Fewer: the wall has started afresh and counts from nothing. An ask the wall has stopped waiting
                 # on is let go: the mouse button has muted the video by then, and must not also ring someone.
                 if asked > heard and showing and age < CALL_WAIT-0.5:
@@ -770,7 +852,9 @@ def run_site():
             page, wall = wallwindow.handle(site), appwindow.titled(registry.TITLES['market_wall'])
             if not page:
                 continue
-            if granted != [address]:
+            if player:
+                pass  # the music asks leave for nothing
+            elif granted != [address]:
                 try:
                     from System import Func, Type
                     site.native.Invoke(Func[Type](grant))
@@ -808,11 +892,12 @@ def run_site():
             elif parked is None:
                 parked = time.time()
             # Parked for a while, the site is told to keep as little in memory as it can; shown, it goes back to normal.
-            low = parked is not None and time.time()-parked > SITE_THRIFTY_AFTER
+            low = parked is not None and time.time()-parked > SITE_THRIFTY_AFTER and not playing
             if thrifty != low and wallwindow.economise(site, low):
                 thrifty = low
             # Zoomed out to a desktop-width layout (tiles are in the wall's CSS pixels, the same scale as the site's).
-            want = round(min(1.0, tiles['width']/SITE_WIDTH), 2) if tiles.get('width') else 1.0
+            # Rounded down, so the page is never left a few pixels short of the width it needs.
+            want = math.floor(min(1.0, tiles['width']/(MUSIC_WIDTH if player else SITE_WIDTH))*100)/100 if tiles.get('width') else 1.0
             if want != zoomed and wallwindow.zoom(site, want):
                 zoomed = want
             wallwindow.fill(site)
@@ -871,7 +956,7 @@ def act(request):
             state['range'] = request['range']  # one range for the whole wall
         elif do in APPS:
             state['view'] = do  # that app's window over the chart tiles
-        elif do == 'view' and request.get('view') in ('wall', 'nova', 'site', *APPS):
+        elif do == 'view' and request.get('view') in ('wall', 'nova', 'site', 'music', *APPS):
             if request['view'] == 'site' and not (state.get('site') or {}).get('url'):
                 raise ValueError('No site is set. Add its address on the control page.')
             state['view'] = request['view']  # what the window shows: the wall, Nova's page over it, or the site window over it
@@ -909,8 +994,9 @@ class Handler(LocalHandler):
                 return self.stream()
             if url.path == '/api/state':
                 with lock:
-                    reply = dict(state, ranges=list(RANGES), limit=MAX_SYMBOLS, area=dict(area), obs=obs_doing(), call=calls['asked'], call_age=time.monotonic()-calls['at'], call_dry=calls['dry'])
-                return self.reply(200, dict(reply, site_awake=not idle('site')))
+                    reply = dict(state, ranges=list(RANGES), limit=MAX_SYMBOLS, area=dict(area), obs=obs_doing(), call=calls['asked'], call_age=time.monotonic()-calls['at'], call_dry=calls['dry'],
+                                 music=music_now(), music_url=MUSIC_URL, music_ask=music['asked'], music_do=music['do'])
+                return self.reply(200, dict(reply, site_awake=not idle('site'), music_awake=not idle('music')))
             if url.path == '/api/search':
                 query = urllib.parse.parse_qs(url.query).get('q', [''])[0].strip()
                 return self.reply(200, dict(results=search(query) if query else []))
@@ -940,9 +1026,15 @@ class Handler(LocalHandler):
             listeners.discard(listener)
 
     def do_POST(self):
-        if not self.trusted() or self.path not in ('/api/action', '/api/area', '/api/call', '/api/called'):
+        if not self.trusted() or self.path not in ('/api/action', '/api/area', '/api/call', '/api/called', '/api/playing', '/api/music'):
             return self.reply(403, dict(error='Forbidden'))
         try:
+            if self.path == '/api/playing':
+                note_music(self.body(4096))
+                return self.reply(200, dict(ok=True))
+            if self.path == '/api/music':
+                order_music(self.body(4096).get('do'))
+                return self.reply(200, dict(ok=True))
             if self.path == '/api/call':
                 asked = self.body(4096) if int(self.headers.get('Content-Length', 0)) else {}
                 pressed, seen = ask_call(dry=bool(asked.get('dry')))
@@ -976,15 +1068,17 @@ def main():
     parser.add_argument('--stop', action='store_true')
     parser.add_argument('--no-wall', action='store_true', help='Serve the pages without opening the wall window')
     parser.add_argument('--site', action='store_true', help='Run the site window that the wall shows over itself (started by the wall)')
+    parser.add_argument('--music', action='store_true', help='Run the music window that the wall shows over itself (started by the wall)')
     args = parser.parse_args()
     if args.stop:
         STOP.touch()
         return
-    if args.site:
+    if args.site or args.music:
+        kind = 'music' if args.music else 'site'
         try:
-            run_site()
+            run_site(kind)
         except Exception:
-            app.record_crash(SITE_LOG)
+            app.record_crash(WINDOWS[kind]['log'])
             raise
         return
     mutex = app.single_instance(registry.MUTEX['market_wall'])

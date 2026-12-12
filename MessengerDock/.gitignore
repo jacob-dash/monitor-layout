@@ -36,3 +36,7 @@ Desktop.ini
 
 # Sunbird plugin, downloaded from assets.sunbird.tools (third-party binary)
 /phoenix-theme/*.wasm
+
+# Microsoft WebView2 SDK, copied from its signed release (web tabs)
+/Microsoft.Web.WebView2.*.dll
+/WebView2Loader.dll

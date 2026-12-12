@@ -147,6 +147,7 @@ namespace MessengerDock {
     public class DiscordProfile {
         public string Name="", Executable="Discord.exe", Folder="", Updater="";
         public bool Closed,PasswordManager,Mail,Notes,BlueDial,Removed,Pinned,Phoenix,T3;
+        public string Web; // id of a spherein.space panel shown as a web page (WebSites.cs)
         // Read only to move tabs saved by the Serein-based dock over to Phoenix; always saved as false.
         public bool Serein;
         public bool LaunchAtStartup=true,StartupConfigured;
@@ -162,7 +163,7 @@ namespace MessengerDock {
         public bool Maximized,TelegramClosed; public bool DiscordTitleBar, TelegramTitleBar;
         public List<DiscordProfile> DiscordProfiles=new List<DiscordProfile>();
         public List<int> TabOrder=new List<int>();
-        public bool PasswordsEnabled=true,MailEnabled=true,NotesEnabled=true,BlueDialEnabled=true,T3Enabled=true;
+        public bool PasswordsEnabled=true,MailEnabled=true,NotesEnabled=true,BlueDialEnabled=true,T3Enabled=true,WebTabsEnabled=true;
         // NewsMap listens on its own port and only answers its public host name.
         public string NotesUrl="http://127.0.0.1:3001", NotesHost="localhost:3000";
         public bool CloseToTray,MinimizeToTray,StartWithWindows,HideTaskbarButton;
@@ -271,6 +272,8 @@ namespace MessengerDock {
         public bool Selected, Reordering;
         public int DragAnchorX { get; private set; }
         public Color Accent=Color.Empty; public bool Pinned;
+        // Icon only: the name is in the tooltip. LayoutChrome sets it on the last tabs when the names do not all fit.
+        public bool Compact;
         public Color ActiveSurface=Chrome.Color("#2a2926"), HoverSurface=Chrome.Color("#22211e"), ActiveText=Chrome.Color("#ece8e1"), InactiveText=Chrome.Color("#b8b2a8");
         bool hover,down,closePressed,dragging,suppressClick;
         Point dragOrigin;
@@ -284,6 +287,7 @@ namespace MessengerDock {
         public event EventHandler CloseRequested;
         readonly bool telegram,vault;
         public bool Mail,Notes,BlueDial,T3;
+        public WebSite Web;
         public TabButton(string name,bool isTelegram,bool isVault=false) {
             Text=name; telegram=isTelegram; vault=isVault; FlatStyle=FlatStyle.Flat; FlatAppearance.BorderSize=0;
             BackColor=Chrome.Color("#1b1a18"); ForeColor=Chrome.Color("#b8b2a8");
@@ -302,7 +306,7 @@ namespace MessengerDock {
         }
         protected override void OnMouseEnter(EventArgs e) { hover=true; Invalidate(); base.OnMouseEnter(e); }
         protected override void OnMouseLeave(EventArgs e) { hover=false; down=false; Invalidate(); base.OnMouseLeave(e); }
-        protected override void OnMouseDown(MouseEventArgs e) { suppressClick=false; DragAnchorX=e.X; dragOrigin=PointToScreen(e.Location); closePressed=e.Button==MouseButtons.Left && !T3 && e.X>=Width-(int)(24*Height/26f); down=true; Invalidate(); base.OnMouseDown(e); }
+        protected override void OnMouseDown(MouseEventArgs e) { suppressClick=false; DragAnchorX=e.X; dragOrigin=PointToScreen(e.Location); closePressed=e.Button==MouseButtons.Left && !T3 && !Compact && e.X>=Width-(int)(24*Height/26f); down=true; Invalidate(); base.OnMouseDown(e); }
         protected override void OnMouseMove(MouseEventArgs e) {
             base.OnMouseMove(e);
             if(e.Button!=MouseButtons.Left || closePressed || !Capture) return;
@@ -326,6 +330,7 @@ namespace MessengerDock {
             }
             if(Reordering) using(var outline=Chrome.Round(new RectangleF(1,1,Width-2,Height-2),7*s))
                 using(var pen=new Pen(Color.FromArgb(100,InactiveText),s)) g.DrawPath(pen,outline);
+            var iconState=g.Save(); if(Compact) g.TranslateTransform((Width-16*s)/2f-10*s,0);
             if(vault) {
                 using(var pen=new Pen(Chrome.Color("#7fbf8f"),1.7f*s)) g.DrawArc(pen,14*s,5*s,8*s,9*s,180,180);
                 using(var brush=new SolidBrush(Chrome.Color("#7fbf8f"))) g.FillRectangle(brush,11*s,11*s,14*s,10*s);
@@ -333,6 +338,8 @@ namespace MessengerDock {
             } else if(BlueDial) {
                 using(var phone=new Font("Segoe MDL2 Assets",15*s,FontStyle.Regular,GraphicsUnit.Pixel))
                     TextRenderer.DrawText(g,"\uE717",phone,new Rectangle((int)(8*s),(int)(4*s),(int)(21*s),(int)(19*s)),Chrome.Color("#7fbf8f"),TextFormatFlags.NoPadding|TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter);
+            } else if(Web!=null) {
+                WebSites.DrawTile(g,Web,new RectangleF(10*s,5*s,16*s,16*s),BackColor);
             } else if(T3) {
                 using(var brush=new SolidBrush(Chrome.Color("#ece8e1"))) using(var tile=Chrome.Round(new RectangleF(10*s,5*s,16*s,16*s),3*s)) g.FillPath(brush,tile);
                 using(var mark=new Font("Segoe UI Variable Text",8.5f*s,FontStyle.Bold,GraphicsUnit.Pixel))
@@ -344,6 +351,8 @@ namespace MessengerDock {
                 using(var brush=new SolidBrush(Chrome.Color("#e58b6d"))) using(var page=Chrome.Round(new RectangleF(11.5f*s,5*s,13*s,16*s),2*s)) g.FillPath(brush,page);
                 using(var pen=new Pen(BackColor,1.3f*s)) for(int line=0;line<3;line++) g.DrawLine(pen,14.5f*s,(9.5f+line*3.5f)*s,(line==2?19.5f:21.5f)*s,(9.5f+line*3.5f)*s);
             } else Chrome.AppIcon(g,new RectangleF(10*s,5*s,16*s,16*s),telegram,Chrome.Color(telegram?"#56b6e8":"#d97757"));
+            if(Compact) { if(!Accent.IsEmpty)using(var accent=new SolidBrush(Accent))g.FillEllipse(accent,22*s,18*s,5*s,5*s); g.Restore(iconState); return; }
+            g.Restore(iconState);
             TextRenderer.DrawText(g,Text,Font,new Rectangle((int)(33*s),0,Width-(int)(61*s),Height),Selected?ActiveText:InactiveText,TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding|TextFormatFlags.EndEllipsis|TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix);
             if(!Accent.IsEmpty)using(var accent=new SolidBrush(Accent))g.FillEllipse(accent,22*s,18*s,5*s,5*s);
             if(Pinned)using(var pin=new Pen(InactiveText,1.2f*s)){g.DrawLine(pin,5*s,7*s,5*s,15*s);g.DrawLine(pin,3*s,9*s,7*s,9*s);}
@@ -505,6 +514,7 @@ namespace MessengerDock {
         readonly ContextMenuStrip addMenu=new ModernMenu(), overflowMenu=new ModernMenu();
         readonly ToolStripMenuItem closeTabItem=new ToolStripMenuItem("Close tab") {Name="closeTab"};
         readonly ToolStripMenuItem renameItem=new ToolStripMenuItem("Rename tab");
+        readonly ToolStripMenuItem reloadItem=new ToolStripMenuItem("Reload page"), browserItem=new ToolStripMenuItem("Open in browser");
         readonly Panel tabStrip=new BufferedPanel();
         int tabOffset,draggingTab=-1,draggedTabLeft;
         bool settlingTabs;
@@ -517,6 +527,7 @@ namespace MessengerDock {
         readonly Panel viewport=new Panel();
         readonly VaultControl vault;
         readonly NotesControl notes;
+        readonly Dictionary<int,WebPane> webPanes=new Dictionary<int,WebPane>();
         readonly Label status=new Label();
         readonly Label empty=new Label();
         readonly Panel bar=new BufferedPanel();
@@ -569,7 +580,7 @@ namespace MessengerDock {
             foreach(var profile in savedProfiles.Skip(1)) {
                 if(profile==null || String.IsNullOrWhiteSpace(profile.Executable) || profiles.Where(p=>p!=null).Any(p=>SameClient(p,profile))) continue;
                 if(profile.BlueDial)profile.Name=BlueDialClient.DisplayName;
-                profiles.Add(profile); names.Add(profile.PasswordManager?"Passwords":profile.T3?T3Name:profile.Mail?"Mail":profile.Notes?"Notes":profile.BlueDial?BlueDialClient.DisplayName:"Discord"); clients.Add(null); deadlines.Add(DateTime.MinValue);
+                profiles.Add(profile); names.Add(profile.Web!=null&&WebSites.Find(profile.Web)!=null?WebSites.Find(profile.Web).Name:profile.PasswordManager?"Passwords":profile.T3?T3Name:profile.Mail?"Mail":profile.Notes?"Notes":profile.BlueDial?BlueDialClient.DisplayName:"Discord"); clients.Add(null); deadlines.Add(DateTime.MinValue);
             }
             if(preferences.PasswordsEnabled && !profiles.Any(p=>p!=null && p.PasswordManager)) {
                 profiles.Add(new DiscordProfile {Name="Passwords",Executable="@passwords",PasswordManager=true});
@@ -591,6 +602,10 @@ namespace MessengerDock {
             if(preferences.T3Enabled && !profiles.Any(p=>p!=null && p.T3)) {
                 profiles.Add(InstalledT3());
                 names.Add(T3Name); clients.Add(null); deadlines.Add(DateTime.MinValue); t3Added=true;
+            }
+            if(preferences.WebTabsEnabled) foreach(var site in WebSites.All) if(!profiles.Any(p=>p!=null && p.Web==site.Id)) {
+                profiles.Add(new DiscordProfile {Name=site.Name,Executable="@web-"+site.Id,Web=site.Id});
+                names.Add(site.Name); clients.Add(null); deadlines.Add(DateTime.MinValue);
             }
             foreach(var p in profiles.Where(p=>p!=null && !p.PasswordManager)){if(!p.LaunchAtStartup)p.Closed=true;else if(p.StartupConfigured)p.Closed=false;}
             tabOrder.AddRange(NormalizeTabOrder(preferences.TabOrder,clients.Count));
@@ -624,7 +639,8 @@ namespace MessengerDock {
                 }
                 overflowMenu.Show(tabOverflow,new Point(0,tabOverflow.Height));
             };
-            navigationBack.Click+=(s,e)=>InvokeDiscordControl("Go back"); navigationForward.Click+=(s,e)=>InvokeDiscordControl("Go forward");
+            navigationBack.Click+=(s,e)=>{ WebPane pane; if(webPanes.TryGetValue(selected,out pane)) pane.GoBack(); else InvokeDiscordControl("Go back"); };
+            navigationForward.Click+=(s,e)=>{ WebPane pane; if(webPanes.TryGetValue(selected,out pane)) pane.GoForward(); else InvokeDiscordControl("Go forward"); };
             bar.Controls.AddRange(new Control[]{addClient,tabOverflow,navigationBack,navigationForward});
             foreach(var button in new[]{addClient,tabOverflow,navigationBack,navigationForward}) tips.SetToolTip(button,button.AccessibleName);
             minimize.Click+=(s,e)=>WindowState=FormWindowState.Minimized;
@@ -637,6 +653,8 @@ namespace MessengerDock {
             connectItem.Click+=(s,e)=>BeginConnect(selected,true);
             menu.Items.Add(connectItem);
             renameItem.Click+=(s,e)=>RenameDiscord(); menu.Items.Add(renameItem);
+            reloadItem.Click+=(s,e)=>{ WebPane pane; if(webPanes.TryGetValue(selected,out pane)) pane.Reload(); }; menu.Items.Add(reloadItem);
+            browserItem.Click+=(s,e)=>{ WebPane pane; if(webPanes.TryGetValue(selected,out pane)) pane.OpenInBrowser(); }; menu.Items.Add(browserItem);
             closeTabItem.Click+=(s,e)=>CloseClient(selected); menu.Items.Add(closeTabItem);
             foreach(var popup in new[]{addMenu,overflowMenu}) {
                 popup.BackColor=menu.BackColor; popup.ForeColor=ForeColor; popup.Font=menu.Font; popup.ShowImageMargin=false;
@@ -650,6 +668,7 @@ namespace MessengerDock {
             header.Controls.Add(bar);
             viewport.Controls.Add(empty);
             if(profiles.Any(p=>p!=null && p.PasswordManager)) {vault=new VaultControl(passwordVaultPath,preferences.Vault??(preferences.Vault=new VaultOptions()),()=>SavePreferences());vault.Visible=false;viewport.Controls.Add(vault);}
+            for(int i=0;i<profiles.Count;i++) if(IsWebClient(i)) { var pane=new WebPane(WebSites.Find(profiles[i].Web)); int tabIndex=i; pane.IconChanged+=(s,e)=>{ if(tabIndex<tabs.Count) tabs[tabIndex].Invalidate(); }; webPanes[i]=pane; viewport.Controls.Add(pane); }
             if(profiles.Any(p=>p!=null && p.Notes)) {notes=new NotesControl(preferences.NotesUrl,preferences.NotesHost,persistenceEnabled,uiScale);notes.Visible=false;viewport.Controls.Add(notes);}
             Controls.Add(viewport); Controls.Add(headerSlot);BuildRecovery();
             LayoutChrome();
@@ -687,7 +706,7 @@ namespace MessengerDock {
         int S(float value) { return (int)Math.Round(value*uiScale); }
         bool AnyMenuVisible() { return menu.Visible || addMenu.Visible || overflowMenu.Visible; }
         void CreateClientTab(int index) {
-            var tab=new TabButton(ClientLabel(index),index==1,IsVaultClient(index)) {Mail=IsMailClient(index),Notes=IsNotesClient(index),BlueDial=IsBlueDialClient(index),T3=IsT3Client(index)};
+            var tab=new TabButton(TabLabel(index),index==1,IsVaultClient(index)) {Mail=IsMailClient(index),Notes=IsNotesClient(index),BlueDial=IsBlueDialClient(index),T3=IsT3Client(index),Web=IsWebClient(index)?WebSites.Find(profiles[index].Web):null};
             tab.Font=new Font("Segoe UI Variable Text",9f); tabs.Add(tab); if(!tabOrder.Contains(index)) tabOrder.Add(index); tabStrip.Controls.Add(tab);
             tab.ReorderMoved+=(s,e)=>DragTab(index,tab.PointToScreen(e.Location));
             tab.ReorderFinished+=(s,e)=>{ EndTabDrag(); SavePreferences(); };
@@ -747,11 +766,33 @@ namespace MessengerDock {
             close.Bounds=new Rectangle(right-width,0,width,height); maximize.Bounds=new Rectangle(right-width*2,0,width,height);
             minimize.Bounds=new Rectangle(right-width*3,0,width,height);
             navigationBack.Bounds=new Rectangle(S(6),0,S(30),height); navigationForward.Bounds=new Rectangle(S(36),0,S(30),height);
-            navigationBack.Visible=navigationForward.Visible=IsDiscordClient(selected) && !profiles[selected].Phoenix;
+            navigationBack.Visible=navigationForward.Visible=(IsDiscordClient(selected) && !profiles[selected].Phoenix) || IsWebClient(selected);
             int start=S(76), total=0;
             var widths=tabs.Select((t,i)=>IsClientClosed(i)?0:Math.Max(S(94),Math.Min(S(360),TextRenderer.MeasureText(t.Text,t.Font,Size.Empty,TextFormatFlags.NoPadding|TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix).Width+S(66)))).ToArray();
             foreach(int tabWidth in widths) if(tabWidth>0) total+=tabWidth+S(4);
             right=minimize.Left-S(8);
+            // Names that do not fit are cut with "...": the longest ones shrink to one shared width (not below about
+            // "REAL..." wide), so every tab keeps part of its name. Only if that still does not fit do the last tabs
+            // become icons, one at a time from the end, and the list arrow is the last resort.
+            var wasCompact=tabs.Select(t=>t.Compact).ToArray();
+            foreach(var t in tabs) t.Compact=false;
+            int room=right-start-S(32);
+            if(total>room) {
+                var open=tabOrder.Where(i=>widths[i]>0).ToList();
+                var full=(int[])widths.Clone();
+                for(int icons=0;icons<=open.Count;icons++) {
+                    var named=open.Take(open.Count-icons).ToList();
+                    int fixedWidth=icons*S(38), cap=named.Select(i=>full[i]).DefaultIfEmpty(0).Max();
+                    Func<int,int> sum=c=>fixedWidth+named.Sum(i=>Math.Min(full[i],c)+S(4));
+                    while(cap>S(100) && sum(cap)>room) cap--;
+                    if(sum(cap)>room && icons<open.Count) continue;
+                    foreach(int i in named) widths[i]=Math.Min(full[i],cap);
+                    foreach(int i in open.Skip(open.Count-icons)) { widths[i]=S(34); tabs[i].Compact=true; }
+                    total=sum(cap);
+                    break;
+                }
+            }
+            for(int i=0;i<tabs.Count;i++) if(tabs[i].Compact!=wasCompact[i]) tabs[i].Invalidate();
             bool overflow=total+S(32)>right-start;
             int plusX=Math.Min(start+total+S(2),right-S(28));
             addClient.Bounds=new Rectangle(plusX,S(2),S(28),S(28));
@@ -1192,7 +1233,7 @@ namespace MessengerDock {
         }
         void SavePreferences(Rectangle r) {
             if(!persistenceEnabled)return;
-            Storage.Save("preferences.xml",new Preferences {X=r.X,Y=r.Y,Width=r.Width,Height=r.Height,Selected=selected,ActiveDiscord=activeDiscord,Maximized=WindowState==FormWindowState.Maximized,TelegramClosed=telegramClosed,TabOrder=tabOrder.ToList(),PasswordsEnabled=preferences.PasswordsEnabled,MailEnabled=preferences.MailEnabled,T3Enabled=preferences.T3Enabled,NotesEnabled=preferences.NotesEnabled,BlueDialEnabled=preferences.BlueDialEnabled,NotesUrl=preferences.NotesUrl,NotesHost=preferences.NotesHost,HideTaskbarButton=preferences.HideTaskbarButton,CloseToTray=preferences.CloseToTray,MinimizeToTray=preferences.MinimizeToTray,StartWithWindows=preferences.StartWithWindows,Vault=preferences.Vault,DiscordProfiles=profiles.Where(p=>p!=null).ToList()});
+            Storage.Save("preferences.xml",new Preferences {X=r.X,Y=r.Y,Width=r.Width,Height=r.Height,Selected=selected,ActiveDiscord=activeDiscord,Maximized=WindowState==FormWindowState.Maximized,TelegramClosed=telegramClosed,TabOrder=tabOrder.ToList(),PasswordsEnabled=preferences.PasswordsEnabled,MailEnabled=preferences.MailEnabled,T3Enabled=preferences.T3Enabled,NotesEnabled=preferences.NotesEnabled,WebTabsEnabled=preferences.WebTabsEnabled,BlueDialEnabled=preferences.BlueDialEnabled,NotesUrl=preferences.NotesUrl,NotesHost=preferences.NotesHost,HideTaskbarButton=preferences.HideTaskbarButton,CloseToTray=preferences.CloseToTray,MinimizeToTray=preferences.MinimizeToTray,StartWithWindows=preferences.StartWithWindows,Vault=preferences.Vault,DiscordProfiles=profiles.Where(p=>p!=null).ToList()});
         }
         void SavePreferences() { SavePreferences(WindowState==FormWindowState.Normal?Bounds:RestoreBounds); }
         void RenameDiscord() {
@@ -1284,7 +1325,7 @@ namespace MessengerDock {
             return IntPtr.Zero;
         }
         void BeginConnect(int index,bool launch) {
-            if(IsVaultClient(index) || IsNotesClient(index)) return;
+            if(IsVaultClient(index) || IsNotesClient(index) || IsWebClient(index)) return;
             if(IsClientClosed(index) || clients[index]!=null) return;
             bool awaitingBlueDial=IsBlueDialClient(index)&&deadlines[index]>DateTime.Now;
             if(awaitingBlueDial){TryAttach(index);return;}
@@ -1326,7 +1367,7 @@ namespace MessengerDock {
             UpdateChrome();
         }
         bool TryAttach(int index) {
-            if(IsVaultClient(index) || IsNotesClient(index)) return false;
+            if(IsVaultClient(index) || IsNotesClient(index) || IsWebClient(index)) return false;
             var h=Find(index);
             return h!=IntPtr.Zero && IsResponsive(h) && AttachClientWindow(index,h);
         }
@@ -1448,7 +1489,7 @@ namespace MessengerDock {
         void UpdateEdges() {
             var client=selected>=0 && selected<clients.Count?clients[selected]:null;
             var h=client==null?IntPtr.Zero:new IntPtr(client.Handle);
-            bool live=client!=null && stripsFor==selected && !IsVaultClient(selected) && !IsNotesClient(selected) && Visible && WindowState!=FormWindowState.Minimized
+            bool live=client!=null && stripsFor==selected && !IsVaultClient(selected) && !IsNotesClient(selected) && !IsWebClient(selected) && Visible && WindowState!=FormWindowState.Minimized
                 && Native.IsWindowVisible(h) && !Native.IsIconic(h);
             ShowEdge(leftEdge,live?leftStrip:Rectangle.Empty,h,1);
             ShowEdge(rightEdge,live?rightStrip:Rectangle.Empty,h,-1);
@@ -1483,8 +1524,12 @@ namespace MessengerDock {
         bool IsMailClient(int index) { return index>=0 && index<profiles.Count && profiles[index]!=null && profiles[index].Mail; }
         bool IsT3Client(int index) { return index>=0 && index<profiles.Count && profiles[index]!=null && profiles[index].T3; }
         bool IsNotesClient(int index) { return index>=0 && index<profiles.Count && profiles[index]!=null && profiles[index].Notes; }
-        bool IsDiscordClient(int index) { return index>=0 && index<profiles.Count && index!=1 && !IsVaultClient(index) && !IsMailClient(index) && !IsT3Client(index) && !IsNotesClient(index) && !IsBlueDialClient(index); }
-        string ClientLabel(int index) { return IsVaultClient(index)?"Passwords":index==1?"Telegram":IsT3Client(index)?T3Name:IsMailClient(index)?"Mail":IsNotesClient(index)?"Notes":IsBlueDialClient(index)?BlueDialClient.DisplayName:DiscordLabel(profiles[index]); }
+        bool IsWebClient(int index) { return index>=0 && index<profiles.Count && profiles[index]!=null && profiles[index].Web!=null && WebSites.Find(profiles[index].Web)!=null; }
+        bool IsDiscordClient(int index) { return index>=0 && index<profiles.Count && index!=1 && !IsVaultClient(index) && !IsWebClient(index) && !IsMailClient(index) && !IsT3Client(index) && !IsNotesClient(index) && !IsBlueDialClient(index); }
+        string ClientLabel(int index) { return IsVaultClient(index)?"Passwords":index==1?"Telegram":IsT3Client(index)?T3Name:IsMailClient(index)?"Mail":IsNotesClient(index)?"Notes":IsWebClient(index)?WebSites.Find(profiles[index].Web).Name:IsBlueDialClient(index)?BlueDialClient.DisplayName:DiscordLabel(profiles[index]); }
+        // The tab already shows the Discord logo, so it carries only the account name; the title, tooltip and menus keep "Discord - ".
+        string TabLabel(int index) { return IsDiscordClient(index)?DiscordTabLabel(profiles[index]):ClientLabel(index); }
+        public static string DiscordTabLabel(DiscordProfile profile) { return String.IsNullOrWhiteSpace(profile.Name)?"Discord":profile.Name.Trim(); }
         bool IsClientClosed(int index) { return index==1?telegramClosed:profiles[index].Closed||profiles[index].Removed; }
         void OpenClientTab(int index) {
             if(index==1) telegramClosed=false; else profiles[index].Closed=false;
@@ -1492,6 +1537,7 @@ namespace MessengerDock {
         }
         void CloseClient(int index,bool persist=true) {
             if(index<0 || index>=clients.Count || IsClientClosed(index)) return;
+            WebPane closedPane; if(webPanes.TryGetValue(index,out closedPane)) closedPane.Stop();
             if(IsVaultClient(index) && vault!=null) vault.LockVault();
             if(index==1) telegramClosed=true; else profiles[index].Closed=true;
             var saved=clients[index]; deadlines[index]=DateTime.MinValue;
@@ -1558,12 +1604,13 @@ namespace MessengerDock {
             if(index<0 || index>=clients.Count || IsClientClosed(index)) return;
             bool changed=selected!=index;
             if(changed && IsVaultClient(selected) && vault!=null) vault.LockVault();
+            WebPane leaving; if(changed && webPanes.TryGetValue(selected,out leaving)) leaving.Rest();
             selected=index;
             if(IsDiscordClient(index)) activeDiscord=index;
-            if(IsVaultClient(index) || IsNotesClient(index)) {
+            if(IsVaultClient(index) || IsNotesClient(index) || IsWebClient(index)) {
                 for(int i=0;i<clients.Count;i++) if(clients[i]!=null) Native.ShowWindow(new IntPtr(clients[i].Handle),0);
                 ApplyTheme();UpdateChrome();
-                if(Visible && WindowState!=FormWindowState.Minimized) {SyncHeader();Native.SetForegroundWindow(Handle);if(IsNotesClient(index))notes.Open();else vault.FocusVault();}
+                if(Visible && WindowState!=FormWindowState.Minimized) {SyncHeader();Native.SetForegroundWindow(Handle);if(IsNotesClient(index))notes.Open();else if(IsWebClient(index))webPanes[index].Open();else vault.FocusVault();}
                 return;
             }
             ApplyTheme();
@@ -1637,7 +1684,7 @@ namespace MessengerDock {
         protected virtual IntPtr GestureForegroundWindow() { return Native.GetForegroundWindow(); }
         void RestoreInputAfterWindowGesture(int index) {
             if(closing || editingLabel || movingWindow || draggingTab>=0 || index!=selected || WindowState==FormWindowState.Minimized || AnyMenuVisible()) return;
-            if(IsNotesClient(index)) return;
+            if(IsNotesClient(index) || IsWebClient(index)) return;
             if(IsVaultClient(index)) {
                 var active=GestureForegroundWindow();
                 if(vault!=null && (active==Handle || active==header.Handle)) vault.FocusVault();
@@ -1772,8 +1819,8 @@ namespace MessengerDock {
         void UpdateChrome() {
             bool labelsChanged=false;
             for(int i=0;i<tabs.Count;i++) {
-                string label=ClientLabel(i);
-                if(tabs[i].Text!=label) { tabs[i].Text=label; labelsChanged=true; }
+                string label=ClientLabel(i), shortLabel=TabLabel(i);
+                if(tabs[i].Text!=shortLabel) { tabs[i].Text=shortLabel; labelsChanged=true; }
                 if(tabs[i].AccessibleName!=label) tabs[i].AccessibleName=label;
                 bool wasSelected=tabs[i].Selected; tabs[i].Selected=i==selected;
                 tabs[i].Accent=i==1||profiles[i]==null?Color.Empty:AccountAccent(profiles[i]);tabs[i].Pinned=i!=1&&profiles[i]!=null&&profiles[i].Pinned;tabs[i].Invalidate();
@@ -1781,7 +1828,7 @@ namespace MessengerDock {
                 if(tips.GetToolTip(tabs[i])!=tip) tips.SetToolTip(tabs[i],tip);
                 if(wasSelected!=tabs[i].Selected || labelsChanged) tabs[i].Invalidate();
             }
-            renameItem.Visible=IsDiscordClient(selected) && !IsClientClosed(selected); closeTabItem.Visible=!IsClientClosed(selected);
+            renameItem.Visible=IsDiscordClient(selected) && !IsClientClosed(selected); reloadItem.Visible=browserItem.Visible=IsWebClient(selected) && !IsClientClosed(selected); closeTabItem.Visible=!IsClientClosed(selected);
             if(labelsChanged) LayoutChrome();
             string title=ClientLabel(selected)+" - Messenger Dock";
             if(Text!=title) Text=title;
@@ -1790,6 +1837,8 @@ namespace MessengerDock {
             if(vault!=null) {vault.Visible=showVault;if(showVault)vault.BringToFront();}
             bool showNotes=IsNotesClient(selected) && !IsClientClosed(selected);
             if(notes!=null) {notes.Visible=showNotes;if(showNotes)notes.BringToFront();}
+            foreach(var entry in webPanes) { bool show=entry.Key==selected && !IsClientClosed(selected); entry.Value.Visible=show; if(show) { entry.Value.BringToFront(); entry.Value.EnsureStarted(); } }
+            showNotes|=IsWebClient(selected) && !IsClientClosed(selected);
             showVault|=showNotes; // both are drawn by the dock itself, with no desktop client to connect
             empty.Visible=false;UpdateRecovery(attached,pending,showVault);
             empty.Text=pending?"Connecting to "+names[selected]+"...":"Open "+names[selected]+" inside Messenger Dock\n\nRight-click the title bar and choose Connect to use your desktop client.";
@@ -1870,12 +1919,12 @@ namespace MessengerDock {
             if(m.Msg==0x0232) { movingWindow=false; Fit(); QueueClientInputReset(); }
             if(m.Msg==0x8001) {
                 int choice=m.WParam.ToInt32();
-                int target=choice==3?profiles.FindIndex(p=>p!=null&&p.BlueDial):
+                int target=choice>=10&&choice<10+WebSites.All.Length?profiles.FindIndex(p=>p!=null&&p.Web==WebSites.All[choice-10].Id):choice==3?profiles.FindIndex(p=>p!=null&&p.BlueDial):
                     choice==2?profiles.FindIndex(p=>p!=null&&p.Mail):choice==4?profiles.FindIndex(p=>p!=null&&p.T3):choice==0?activeDiscord:1;
                 if(target>=0){
                     if(choice==3&&(!Visible||WindowState==FormWindowState.Minimized))RestoreFromTray();
                     else if(choice==3)Native.SetForegroundWindow(Handle);
-                    if(choice==2||choice==3||choice==4)OpenClientTab(target);
+                    if(choice==2||choice==3||choice==4||choice>=10)OpenClientTab(target);
                     else SelectClient(target);
                     if(choice==3)QueueClientInputReset();
                 }
@@ -1908,7 +1957,7 @@ namespace MessengerDock {
                     if(pid!=Process.GetCurrentProcess().Id && Native.GetStyle(h,-8)==IntPtr.Zero && (args[0]=="--close" || openPhone || Native.IsWindowVisible(h)) && (Native.GetStyle(h,-16).ToInt64()&0x000f0000)==0x000f0000 && String.Equals(Native.Exe(h),Application.ExecutablePath,StringComparison.OrdinalIgnoreCase)) {
                         int tabIndex;
                         if(args[0]=="--close-tab") { if(args.Length<2 || !Int32.TryParse(args[1],out tabIndex)) return false; Native.SendMessage(h,0x8003,new IntPtr(tabIndex),IntPtr.Zero); }
-                        else Native.SendMessage(h,args[0]=="--close"?0x8002u:0x8001u,new IntPtr(openPhone?3:args.Length>1 && args[1].Equals("telegram",StringComparison.OrdinalIgnoreCase)?1:args.Length>1 && args[1].Equals("mail",StringComparison.OrdinalIgnoreCase)?2:args.Length>1 && args[1].Equals("t3",StringComparison.OrdinalIgnoreCase)?4:0),IntPtr.Zero);
+                        else Native.SendMessage(h,args[0]=="--close"?0x8002u:0x8001u,new IntPtr(openPhone?3:args.Length>1 && args[1].Equals("telegram",StringComparison.OrdinalIgnoreCase)?1:args.Length>1 && args[1].Equals("mail",StringComparison.OrdinalIgnoreCase)?2:args.Length>1 && args[1].Equals("t3",StringComparison.OrdinalIgnoreCase)?4:args.Length>1 && WebSites.Find(args[1].ToLowerInvariant())!=null?10+Array.IndexOf(WebSites.All,WebSites.Find(args[1].ToLowerInvariant())):0),IntPtr.Zero);
                         delivered=true;return false;
                     } return true;
                 },IntPtr.Zero);

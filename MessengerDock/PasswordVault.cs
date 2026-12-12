@@ -159,6 +159,8 @@ namespace MessengerDock {
             return parts.Count==0?"No local issues found":String.Join("  /  ",parts);
         }
     }
+    // One size knob for the whole Passwords tab: layout, text, icons and corners all scale together.
+    public static class VaultScale { public const float Zoom=1.18f; }
     // Vault-specific controls keep the native messenger chrome untouched.
     static class VaultGlyph {
         public static void Draw(Graphics g,string name,Rectangle bounds,Color color) {
@@ -193,7 +195,7 @@ namespace MessengerDock {
         }
     }
     public sealed class VaultButton : Button {
-        public bool Primary,Outlined,Danger,Navigation,Selected,Secondary;
+        public bool Primary,Outlined,Danger,Navigation,Selected,Secondary,LeftAlign;
         public string Badge;
         public string Icon;
         float hover;
@@ -215,30 +217,35 @@ namespace MessengerDock {
         protected override void Dispose(bool disposing){if(disposing)animation.Dispose();base.Dispose(disposing);}
         protected override void OnPaint(PaintEventArgs e){
             var g=e.Graphics;g.Clear(BackColor);g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            float k=DeviceDpi/96f;var rect=new RectangleF(1,1,Width-3,Height-3);
-            var ink=Enabled?(Danger?Chrome.Color("#e06c6c"):Primary?Color.White:ForeColor):Chrome.Color("#8a847a");
+            float k=DeviceDpi*VaultScale.Zoom/96f;var rect=new RectangleF(1,1,Width-3,Height-3);
+            var ink=Enabled?(Danger?Chrome.Color("#e57a72"):Primary?Chrome.Color("#1b1a18"):ForeColor):Chrome.Color("#6f6a62");
             using(var shape=Chrome.Round(rect,6*k)){
                 if(Primary){
-                    Color fill=Chrome.Color(!Enabled?"#3a3834":pressed?"#493129":"#d97757");
-                    if(Enabled)fill=Blend(fill,Chrome.Color("#b96348"),hover);
+                    Color fill=Chrome.Color(!Enabled?"#2c2b28":pressed?"#c4684b":"#d97757");
+                    if(Enabled&&!pressed)fill=Blend(fill,Chrome.Color("#e58b6d"),hover);
                     using(var brush=new SolidBrush(fill))g.FillPath(brush,shape);
+                    if(!Enabled)using(var pen=new Pen(Chrome.Color("#34322e")))g.DrawPath(pen,shape);
                 } else {
-                    Color target=Chrome.Color(Danger?"#493039":pressed?"#4a4742":"#33312d");
-                    Color baseline=Navigation&&Selected?Chrome.Color("#33312d"):Secondary?Chrome.Color("#33312d"):BackColor;
+                    Color target=Chrome.Color(Danger?"#3a2826":pressed?"#36342f":"#2e2c29");
+                    Color baseline=Navigation&&Selected?Chrome.Color("#2a2926"):Secondary?Chrome.Color("#2a2926"):BackColor;
                     using(var brush=new SolidBrush(Blend(baseline,target,pressed?1:hover)))g.FillPath(brush,shape);
-                    if(Outlined)using(var pen=new Pen(Chrome.Color("#33312d")))g.DrawPath(pen,shape);
+                    if(Outlined||Secondary)using(var pen=new Pen(Chrome.Color("#34322e")))g.DrawPath(pen,shape);
                 }
                 if(Focused&&ShowFocusCues)using(var pen=new Pen(Chrome.Color("#d97757"),1f))g.DrawPath(pen,shape);
             }
-            int icon=(int)(18*k),gap=(int)(8*k),textWidth=String.IsNullOrEmpty(Text)?0:TextRenderer.MeasureText(g,Text,Font,Size.Empty,TextFormatFlags.NoPadding).Width;
+            if(Navigation&&Selected)using(var brush=new SolidBrush(Chrome.Color("#d97757")))using(var bar=Chrome.Round(new RectangleF(1,Height*0.28f,3*k,Height*0.44f),1.5f*k))g.FillPath(brush,bar);
+            int icon=(int)(16*k),gap=(int)(9*k),textWidth=String.IsNullOrEmpty(Text)?0:TextRenderer.MeasureText(g,Text,Font,Size.Empty,TextFormatFlags.NoPadding).Width;
             textWidth=Math.Min(textWidth,Math.Max(1,Width-(int)(20*k)-(String.IsNullOrEmpty(Icon)?0:icon+gap)));
-            int width=textWidth+(String.IsNullOrEmpty(Icon)?0:icon+(textWidth>0?gap:0));int x=Navigation?(int)(12*k):(Width-width)/2;
+            int width=textWidth+(String.IsNullOrEmpty(Icon)?0:icon+(textWidth>0?gap:0));int x=Navigation?(int)(12*k):LeftAlign?(int)(6*k):(Width-width)/2;
             if(Navigation){
-                int badgeWidth=String.IsNullOrEmpty(Badge)?0:Math.Max((int)(24*k),TextRenderer.MeasureText(g,Badge,Font).Width+(int)(8*k));
-                int textX=x+(String.IsNullOrEmpty(Icon)?0:icon+gap);
-                if(!String.IsNullOrEmpty(Icon))VaultGlyph.Draw(g,Icon,new Rectangle(x,(Height-icon)/2,icon,icon),Selected?Chrome.Color("#ece8e1"):Chrome.Color("#b8b2a8"));
-                TextRenderer.DrawText(g,Text,Font,new Rectangle(textX,0,Math.Max(1,Width-textX-badgeWidth-(int)(14*k)),Height),Selected?Chrome.Color("#ece8e1"):Chrome.Color("#b8b2a8"),TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding|TextFormatFlags.EndEllipsis|TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix);
-                if(badgeWidth>0)TextRenderer.DrawText(g,Badge,Font,new Rectangle(Width-badgeWidth-(int)(12*k),0,badgeWidth,Height),Chrome.Color("#b8b2a8"),TextFormatFlags.Right|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix);
+                using(var small=new Font(Font.FontFamily,Font.Size*0.86f,FontStyle.Regular,Font.Unit)){
+                    int badgeWidth=String.IsNullOrEmpty(Badge)?0:Math.Max((int)(22*k),TextRenderer.MeasureText(g,Badge,small).Width+(int)(10*k));
+                    int textX=x+(String.IsNullOrEmpty(Icon)?0:icon+gap);
+                    Color label=Selected?Chrome.Color("#ece8e1"):Blend(Chrome.Color("#a39d93"),Chrome.Color("#ece8e1"),hover);
+                    if(!String.IsNullOrEmpty(Icon))VaultGlyph.Draw(g,Icon,new Rectangle(x,(Height-icon)/2,icon,icon),Selected?Chrome.Color("#e58b6d"):label);
+                    TextRenderer.DrawText(g,Text,Font,new Rectangle(textX,0,Math.Max(1,Width-textX-badgeWidth-(int)(14*k)),Height),label,TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding|TextFormatFlags.EndEllipsis|TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix);
+                    if(badgeWidth>0)TextRenderer.DrawText(g,Badge,small,new Rectangle(Width-badgeWidth-(int)(10*k),0,badgeWidth,Height),Chrome.Color("#7d776e"),TextFormatFlags.Right|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix);
+                }
                 return;
             }
             if(!String.IsNullOrEmpty(Icon)){VaultGlyph.Draw(g,Icon,new Rectangle(x,(Height-icon)/2,icon,icon),ink);x+=icon+gap;}
@@ -248,13 +255,17 @@ namespace MessengerDock {
     public sealed class VaultCard : Panel {
         public Color Fill=Chrome.Color("#22211e"), Stroke=Chrome.Color("#2a2926");
         public bool FocusRing,Hovered;
+        public string Glyph;
+        public float Radius=7;
         public VaultCard(){DoubleBuffered=true;BackColor=Color.Transparent;}
         protected override void OnPaint(PaintEventArgs e){
-            base.OnPaint(e);e.Graphics.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            using(var shape=Chrome.Round(new RectangleF(1,1,Width-3,Height-3),9*DeviceDpi/96f))
-            using(var brush=new SolidBrush(Fill))using(var pen=new Pen(FocusRing&&ContainsFocus?Chrome.Color("#b96348"):Hovered?Chrome.Color("#3a3834"):Stroke,1f)){
+            base.OnPaint(e);e.Graphics.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;float k=DeviceDpi*VaultScale.Zoom/96f;
+            bool focused=FocusRing&&ContainsFocus;
+            using(var shape=Chrome.Round(new RectangleF(1,1,Width-3,Height-3),Radius*k))
+            using(var brush=new SolidBrush(Fill))using(var pen=new Pen(focused?Chrome.Color("#d97757"):Hovered&&FocusRing?Chrome.Color("#4a4741"):Stroke,1f)){
                 e.Graphics.FillPath(brush,shape);e.Graphics.DrawPath(pen,shape);
             }
+            if(!String.IsNullOrEmpty(Glyph)){int size=(int)(15*k);VaultGlyph.Draw(e.Graphics,Glyph,new Rectangle((int)(11*k),(Height-size)/2,size,size),Chrome.Color(focused?"#a39d93":"#7d776e"));}
         }
     }
     public sealed class VaultReveal : CheckBox {
@@ -267,18 +278,37 @@ namespace MessengerDock {
         protected override void OnLostFocus(EventArgs e){Invalidate();base.OnLostFocus(e);}
         protected override void OnPaint(PaintEventArgs e){
             e.Graphics.Clear(BackColor);e.Graphics.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            if(hovered||Focused)using(var shape=Chrome.Round(new RectangleF(1,1,Width-3,Height-3),8*DeviceDpi/96f))using(var brush=new SolidBrush(Chrome.Color("#33312d")))e.Graphics.FillPath(brush,shape);
-            int size=(int)(18*DeviceDpi/96f);VaultGlyph.Draw(e.Graphics,Checked?"eye-off":"eye",new Rectangle((Width-size)/2,(Height-size)/2,size,size),ForeColor);
-            if(Focused&&ShowFocusCues)using(var shape=Chrome.Round(new RectangleF(2,2,Width-5,Height-5),6*DeviceDpi/96f))using(var pen=new Pen(Chrome.Color("#d97757")))e.Graphics.DrawPath(pen,shape);
+            if(hovered||Focused)using(var shape=Chrome.Round(new RectangleF(1,1,Width-3,Height-3),8*DeviceDpi*VaultScale.Zoom/96f))using(var brush=new SolidBrush(Chrome.Color("#33312d")))e.Graphics.FillPath(brush,shape);
+            int size=(int)(18*DeviceDpi*VaultScale.Zoom/96f);VaultGlyph.Draw(e.Graphics,Checked?"eye-off":"eye",new Rectangle((Width-size)/2,(Height-size)/2,size,size),ForeColor);
+            if(Focused&&ShowFocusCues)using(var shape=Chrome.Round(new RectangleF(2,2,Width-5,Height-5),6*DeviceDpi*VaultScale.Zoom/96f))using(var pen=new Pen(Chrome.Color("#d97757")))e.Graphics.DrawPath(pen,shape);
         }
     }
     public sealed class VaultAvatar : Control {
-        public bool Brand;
+        public bool Brand,Ssh;
+        // Muted tints that sit on the warm dark palette; picked by a stable hash of the name.
+        static readonly string[] Tints={"#d97757","#d9a657","#7fbf8f","#6fa8c8","#a68fd0","#c97a9a","#8fb3a3","#c4a27a"};
+        static int Hash(string value){unchecked{int h=17;foreach(char c in value.ToLowerInvariant())h=h*31+c;return h&0x7fffffff;}}
+        public static void Monogram(Graphics g,Rectangle bounds,string name,Font font,bool ssh){
+            var state=g.Save();g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            string clean=(name??"").Trim();Color tint=Chrome.Color(ssh?"#a39d93":Tints[Hash(clean)%Tints.Length]);
+            using(var shape=Chrome.Round(new RectangleF(bounds.X+0.5f,bounds.Y+0.5f,bounds.Width-1,bounds.Height-1),bounds.Width*0.28f))
+            using(var fill=new SolidBrush(Color.FromArgb(46,tint)))using(var pen=new Pen(Color.FromArgb(70,tint))){g.FillPath(fill,shape);g.DrawPath(pen,shape);}
+            if(ssh){int inner=(int)(bounds.Width*0.56f);VaultGlyph.Draw(g,"terminal",new Rectangle(bounds.X+(bounds.Width-inner)/2,bounds.Y+(bounds.Height-inner)/2,inner,inner),tint);}
+            else{
+                char first=clean.FirstOrDefault(Char.IsLetterOrDigit);if(first=='\0')first=clean.Length>0?clean[0]:'?';
+                string letter=Char.ToUpperInvariant(first).ToString();
+                using(var face=new Font("Segoe UI Variable Display Semib",bounds.Height*0.46f,FontStyle.Regular,GraphicsUnit.Pixel))
+                    TextRenderer.DrawText(g,letter,face,bounds,Color.FromArgb(255,Math.Min(255,tint.R+30),Math.Min(255,tint.G+30),Math.Min(255,tint.B+30)),TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding|TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine);
+            }
+            g.Restore(state);
+        }
         public VaultAvatar(){SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer,true);}
         protected override void OnTextChanged(EventArgs e){Invalidate();base.OnTextChanged(e);}
         protected override void OnPaint(PaintEventArgs e){
-            var g=e.Graphics;g.Clear(BackColor);g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;if(!Brand){VaultGlyph.Draw(g,"key",new Rectangle(1,1,Width-2,Height-2),Chrome.Color("#b8b2a8"));return;}Color tint=Chrome.Color("#e58b6d");
-            using(var shape=Chrome.Round(new RectangleF(1,1,Width-3,Height-3),12*DeviceDpi/96f))using(var brush=new SolidBrush(Color.FromArgb(255, tint.R/7+31,tint.G/7+32,tint.B/7+35)))g.FillPath(brush,shape);
+            var g=e.Graphics;g.Clear(BackColor);g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            if(!Brand&&!String.IsNullOrWhiteSpace(Text)){Monogram(g,new Rectangle(0,0,Width,Height),Text,Font,Ssh);return;}
+            if(!Brand){VaultGlyph.Draw(g,"key",new Rectangle(1,1,Width-2,Height-2),Chrome.Color("#b8b2a8"));return;}Color tint=Chrome.Color("#e58b6d");
+            using(var shape=Chrome.Round(new RectangleF(1,1,Width-3,Height-3),12*DeviceDpi*VaultScale.Zoom/96f))using(var brush=new SolidBrush(Color.FromArgb(255, tint.R/7+31,tint.G/7+32,tint.B/7+35)))g.FillPath(brush,shape);
             VaultGlyph.Draw(g,"shield",new Rectangle(Width/4,Height/4,Width/2,Height/2),tint);
         }
     }
@@ -288,7 +318,8 @@ namespace MessengerDock {
         [System.Runtime.InteropServices.DllImport("uxtheme.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
         static extern int SetWindowTheme(IntPtr handle,string app,string ids);
         readonly VaultStore store;
-        readonly Color sidebar=Chrome.Color("#22211e"),surface=Chrome.Color("#22211e"),card=Chrome.Color("#22211e"),muted=Chrome.Color("#b8b2a8"),text=Chrome.Color("#ece8e1");
+        // Three layers, matching the dock: chrome/sidebar (#1b1a18), content (#22211e), fields (#2a2926).
+        readonly Color sidebar=Chrome.Color("#1b1a18"),surface=Chrome.Color("#22211e"),card=Chrome.Color("#2a2926"),line=Chrome.Color("#2f2d2a"),fieldStroke=Chrome.Color("#34322e"),muted=Chrome.Color("#a39d93"),faint=Chrome.Color("#7d776e"),text=Chrome.Color("#ece8e1");
         readonly Panel gate=new Panel(),workspace=new Panel();
         readonly TextBox master=new TextBox(),confirmation=new TextBox(),search=new TextBox();
         readonly Label gateTitle=new Label(),gateMessage=new Label(),gateError=new Label(),notice=new Label(),detailTitle=new Label();
@@ -315,7 +346,7 @@ namespace MessengerDock {
         DateTime lastActivity=DateTime.UtcNow,clipboardExpires;
         byte[] clipboardFingerprint;
         readonly Microsoft.Win32.SessionSwitchEventHandler sessionHandler;
-        int S(float value) { return (int)Math.Round(value*DeviceDpi/96f); }
+        int S(float value) { return (int)Math.Round(value*DeviceDpi*VaultScale.Zoom/96f); }
         public VaultControl(string path=null,VaultOptions options=null,Action settingsChanged=null) {
             vaultOptions=options??new VaultOptions();vaultSettingsChanged=settingsChanged;
             store=new VaultStore(path ?? Storage.FilePath("Passwords.kdbx"));
@@ -332,61 +363,61 @@ namespace MessengerDock {
             foreach(Control child in control.Controls) HookActivity(child);
         }
         void Touch() { lastActivity=DateTime.UtcNow; }
-        Font Face(float points,bool bold=false) {return new Font(points>=18?(bold?"Segoe UI Variable Display Semib":"Segoe UI Variable Display"):(bold?"Segoe UI Variable Text Semibold":"Segoe UI Variable Text"),S(points*4f/3f),FontStyle.Regular,GraphicsUnit.Pixel);}
-        Label Label(string value,int size=10,bool bold=false) { return new Label {Text=value,AutoSize=true,ForeColor=bold?text:muted,Font=Face(size,bold),Margin=new Padding(0,S(5),0,S(7))}; }
+        Font Face(float points,bool bold=false) {return new Font(points>=14?(bold?"Segoe UI Variable Display Semib":"Segoe UI Variable Display"):(bold?"Segoe UI Variable Text Semibold":"Segoe UI Variable Text"),S(points*4f/3f),FontStyle.Regular,GraphicsUnit.Pixel);}
+        Label Label(string value,float size=9.5f,bool bold=false) { return new Label {Text=value,AutoSize=true,ForeColor=bold?text:muted,Font=Face(size,bold),Margin=new Padding(0,S(4),0,S(6))}; }
         Control Input(TextBox input,bool secret=false,bool multiline=false,Action copy=null,string caption=null) {
-            Color fieldSurface=input==master||input==confirmation?surface:caption==null?card:Chrome.Color("#22211e");
-            input.BorderStyle=BorderStyle.None;input.BackColor=fieldSurface;input.ForeColor=text;input.Font=Face(10.5f);
+            Color fieldSurface=card;
+            input.BorderStyle=BorderStyle.None;input.BackColor=fieldSurface;input.ForeColor=text;input.Font=Face(10);
             input.AccessibleName=input==master?"Master password":input==confirmation?"Confirm master password":input==password?"Password":input==notes?"Notes":input.AccessibleName;
             input.UseSystemPasswordChar=secret;input.Multiline=multiline;input.Margin=Padding.Empty;
-            if(input==password)input.Font=new Font("Cascadia Mono",S(14),FontStyle.Regular,GraphicsUnit.Pixel);
-            int height=caption!=null?(multiline?96:62):(multiline?108:48);
-            var frame=new VaultCard {Dock=DockStyle.Fill,Height=S(height),MinimumSize=new Size(0,S(height)),Margin=new Padding(0,0,0,S(caption!=null?6:16)),FocusRing=true,Fill=fieldSurface,Stroke=fieldSurface};
-            if(caption!=null){var label=Label(caption,9);label.BackColor=fieldSurface;label.Location=new Point(S(14),S(8));label.Margin=Padding.Empty;frame.Controls.Add(label);}
-            int reserve=copy!=null?(secret?88:48):0,top=caption!=null?31:15;
-            Action layout=()=>input.SetBounds(S(14),S(top),Math.Max(1,frame.ClientSize.Width-S(28+reserve)),multiline?Math.Max(S(24),frame.Height-S(top+14)):input.PreferredHeight);
+            if(input==password)input.Font=new Font("Cascadia Mono",S(13),FontStyle.Regular,GraphicsUnit.Pixel);
+            int height=caption!=null?(multiline?88:52):(multiline?100:38);
+            var frame=new VaultCard {Dock=DockStyle.Fill,Height=S(height),MinimumSize=new Size(0,S(height)),Margin=new Padding(0,0,0,S(caption!=null?8:14)),FocusRing=true,Fill=fieldSurface,Stroke=fieldStroke};
+            if(caption!=null){var label=Label(caption,8.5f);label.ForeColor=faint;label.BackColor=fieldSurface;label.Location=new Point(S(12),S(7));label.Margin=Padding.Empty;frame.Controls.Add(label);}
+            int reserve=copy!=null?(secret?76:40):0,left=input==search?34:12;
+            Func<int> top=()=>caption!=null?S(26):multiline?S(10):Math.Max(0,(frame.Height-input.PreferredHeight)/2);
+            Action layout=()=>input.SetBounds(S(left),top(),Math.Max(1,frame.ClientSize.Width-S(left+12+reserve)),multiline?Math.Max(S(24),frame.Height-top()-S(10)):input.PreferredHeight);
             frame.Controls.Add(input);
             if(copy!=null){
-                var copyButton=Button("",()=>copy(),false,36,"copy");copyButton.BackColor=fieldSurface;copyButton.Height=S(36);copyButton.AccessibleName="Copy "+(secret?"password":"username");tips.SetToolTip(copyButton,copyButton.AccessibleName);frame.Controls.Add(copyButton);
-                Action placeCopy=()=>copyButton.Location=new Point(Math.Max(0,frame.Width-S(48)),S(caption!=null?14:6));frame.Resize+=(sender,e)=>placeCopy();placeCopy();
-                if(secret){reveal.Size=new Size(S(36),S(36));reveal.BackColor=fieldSurface;reveal.ForeColor=muted;reveal.CheckedChanged+=(sender,e)=>{password.UseSystemPasswordChar=!reveal.Checked;tips.SetToolTip(reveal,reveal.Checked?"Hide password":"Show password");};tips.SetToolTip(reveal,"Show password");frame.Controls.Add(reveal);Action placeEye=()=>reveal.Location=new Point(Math.Max(0,frame.Width-S(88)),S(caption!=null?14:6));frame.Resize+=(sender,e)=>placeEye();placeEye();}
+                int size=S(30);Func<int> buttonTop=()=>multiline?S(8):(frame.Height-size)/2;
+                var copyButton=Button("",()=>copy(),false,30,"copy");copyButton.BackColor=fieldSurface;copyButton.ForeColor=muted;copyButton.Size=new Size(size,size);copyButton.Margin=Padding.Empty;copyButton.AccessibleName="Copy "+(secret?"password":"username");tips.SetToolTip(copyButton,copyButton.AccessibleName);frame.Controls.Add(copyButton);
+                Action placeCopy=()=>copyButton.Location=new Point(Math.Max(0,frame.Width-S(40)),buttonTop());frame.Resize+=(sender,e)=>placeCopy();placeCopy();
+                if(secret){reveal.Size=new Size(size,size);reveal.BackColor=fieldSurface;reveal.ForeColor=muted;reveal.CheckedChanged+=(sender,e)=>{password.UseSystemPasswordChar=!reveal.Checked;tips.SetToolTip(reveal,reveal.Checked?"Hide password":"Show password");};tips.SetToolTip(reveal,"Show password");frame.Controls.Add(reveal);Action placeEye=()=>reveal.Location=new Point(Math.Max(0,frame.Width-S(74)),buttonTop());frame.Resize+=(sender,e)=>placeEye();placeEye();}
             }
             frame.Resize+=(sender,e)=>layout();layout();
             Action hoverState=()=>{frame.Hovered=frame.ClientRectangle.Contains(frame.PointToClient(Cursor.Position));frame.Invalidate();};
             frame.MouseEnter+=(sender,e)=>hoverState();frame.MouseLeave+=(sender,e)=>hoverState();
             foreach(Control child in frame.Controls){child.MouseEnter+=(sender,e)=>hoverState();child.MouseLeave+=(sender,e)=>hoverState();}
             input.GotFocus+=(sender,e)=>frame.Invalidate();input.LostFocus+=(sender,e)=>frame.Invalidate();frame.Click+=(sender,e)=>input.Focus();
-            input.TextChanged+=(sender,e)=>{Touch();if(!loading && store.IsOpen && workspace.Visible && input!=search && input!=master && input!=confirmation){dirty=true;save.Enabled=true;SetNotice("Unsaved changes");healthDetail.Text="Save changes to refresh password health";}};
+            input.TextChanged+=(sender,e)=>{Touch();if(!loading && store.IsOpen && workspace.Visible && input!=search && input!=master && input!=confirmation){dirty=true;save.Enabled=true;SetNotice("Unsaved changes");healthDetail.Text="Save to refresh password health";}};
             return frame;
         }
         VaultButton Button(string label,Action action,bool primary=false,int width=110,string icon=null) {
-            var button=new VaultButton {Text=label,Icon=icon,Primary=primary,ForeColor=text,BackColor=surface,Font=Face(9.5f,true),Size=new Size(S(width),S(38)),Margin=new Padding(0,0,S(8),S(8)),TabStop=true};
+            var button=new VaultButton {Text=label,Icon=icon,Primary=primary,ForeColor=text,BackColor=surface,Font=Face(9,true),Size=new Size(S(width),S(34)),Margin=new Padding(0,0,S(8),S(8)),TabStop=true};
             button.Click+=(sender,e)=>{Touch();action();};return button;
         }
         void Error(Exception error) {
             notice.ForeColor=Chrome.Color("#e06c6c"); notice.Text=error is IOException || error is ArgumentException?error.Message:"That action could not be completed. Your saved vault has been kept. Lock and unlock to try again.";
         }
         void BuildGate() {
-            gate.Dock=DockStyle.Fill;gate.BackColor=surface;gate.AutoScroll=true;
-            var box=new VaultCard {Name="UnlockCard",Width=S(432),Padding=new Padding(S(28)),Fill=card,Stroke=card};
-            var form=new TableLayoutPanel {Dock=DockStyle.Top,AutoSize=true,ColumnCount=1,BackColor=card,Margin=Padding.Empty};
+            gate.Dock=DockStyle.Fill;gate.BackColor=sidebar;gate.AutoScroll=true;
+            var box=new VaultCard {Name="UnlockCard",Width=S(400),Padding=new Padding(S(32),S(30),S(32),S(26)),Fill=surface,Stroke=line,Radius=12};
+            var form=new TableLayoutPanel {Dock=DockStyle.Top,AutoSize=true,ColumnCount=1,BackColor=surface,Margin=Padding.Empty};
             form.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-            var identity=new Panel {Dock=DockStyle.Fill,Height=S(28),Margin=new Padding(0,0,0,S(16)),BackColor=card};
-            var emblem=new VaultAvatar {Size=new Size(S(18),S(18)),BackColor=card,Location=new Point(0,S(2))};identity.Controls.Add(emblem);
-            var identityLabel=Label("PERSONAL VAULT",9,true);identityLabel.BackColor=card;identityLabel.Location=new Point(S(27),S(1));identityLabel.Margin=Padding.Empty;identity.Controls.Add(identityLabel);form.Controls.Add(identity);
-            gateTitle.AutoSize=true;gateTitle.MaximumSize=new Size(S(390),0);gateTitle.ForeColor=text;gateTitle.Font=Face(27,true);gateTitle.Margin=Padding.Empty;form.Controls.Add(gateTitle);
-            gateMessage.MaximumSize=new Size(S(390),0);gateMessage.AutoSize=true;gateMessage.ForeColor=muted;gateMessage.Margin=new Padding(0,S(8),0,S(24));form.Controls.Add(gateMessage);
-            form.Controls.Add(Label("Master password",10,true));form.Controls.Add(Input(master,true));
-            confirmation.Tag=Label("Confirm master password",10,true);form.Controls.Add((Label)confirmation.Tag);form.Controls.Add(Input(confirmation,true));
-            gateAction.Text="Unlock vault";gateAction.Icon="arrow";gateAction.Primary=true;gateAction.ForeColor=text;gateAction.BackColor=card;gateAction.Font=Face(10,true);gateAction.Dock=DockStyle.Fill;gateAction.Height=S(46);gateAction.Margin=new Padding(0,S(6),0,S(8));gateAction.Click+=(sender,e)=>UnlockOrCreate();form.Controls.Add(gateAction);
-            gateCancel=Button("Cancel",()=>{if(resetting){resetting=false;RenderGate();master.Focus();return;}changingMaster=false;master.Clear();confirmation.Clear();gate.Visible=false;workspace.Visible=true;workspace.BringToFront();FocusVault();},false,110);gateCancel.BackColor=card;gateCancel.Dock=DockStyle.Fill;form.Controls.Add(gateCancel);
-            gateReset=Button("Forgot it? Start a new vault",ResetVault,false,110);gateReset.BackColor=card;gateReset.Dock=DockStyle.Fill;gateReset.AccessibleName="Forgot master password, start a new vault";form.Controls.Add(gateReset);
-            gateError.AutoSize=true;gateError.MaximumSize=new Size(S(390),0);gateError.ForeColor=Chrome.Color("#e06c6c");gateError.Margin=new Padding(0,S(8),0,0);gateError.Visible=false;gateError.TextChanged+=(sender,e)=>gateError.Visible=gateError.Text.Length>0;form.Controls.Add(gateError);
-            var foot=Label("Encrypted on this device",9);gateFoot=foot;foot.MaximumSize=new Size(S(390),0);foot.Margin=new Padding(0,S(16),0,0);form.Controls.Add(foot);
+            var emblem=new VaultAvatar {Brand=true,Size=new Size(S(44),S(44)),BackColor=surface,Margin=new Padding(0,0,0,S(18))};form.Controls.Add(emblem);
+            gateTitle.AutoSize=true;gateTitle.MaximumSize=new Size(S(340),0);gateTitle.ForeColor=text;gateTitle.Font=Face(18,true);gateTitle.Margin=Padding.Empty;form.Controls.Add(gateTitle);
+            gateMessage.MaximumSize=new Size(S(340),0);gateMessage.AutoSize=true;gateMessage.ForeColor=muted;gateMessage.Font=Face(9.5f);gateMessage.Margin=new Padding(0,S(6),0,S(22));form.Controls.Add(gateMessage);
+            var masterLabel=Label("Master password",8.5f,true);masterLabel.ForeColor=muted;form.Controls.Add(masterLabel);form.Controls.Add(Input(master,true));
+            confirmation.Tag=Label("Confirm master password",8.5f,true);((Label)confirmation.Tag).ForeColor=muted;form.Controls.Add((Label)confirmation.Tag);form.Controls.Add(Input(confirmation,true));
+            gateAction.Text="Unlock vault";gateAction.Icon="arrow";gateAction.Primary=true;gateAction.ForeColor=text;gateAction.BackColor=surface;gateAction.Font=Face(9.5f,true);gateAction.Dock=DockStyle.Fill;gateAction.Height=S(38);gateAction.Margin=new Padding(0,S(4),0,S(6));gateAction.Click+=(sender,e)=>UnlockOrCreate();form.Controls.Add(gateAction);
+            gateCancel=Button("Cancel",()=>{if(resetting){resetting=false;RenderGate();master.Focus();return;}changingMaster=false;master.Clear();confirmation.Clear();gate.Visible=false;workspace.Visible=true;workspace.BringToFront();FocusVault();},false,110);gateCancel.BackColor=surface;gateCancel.Secondary=true;gateCancel.Dock=DockStyle.Fill;gateCancel.Margin=new Padding(0,0,0,S(6));form.Controls.Add(gateCancel);
+            gateReset=Button("Forgot it? Start a new vault",ResetVault,false,110);gateReset.BackColor=surface;gateReset.ForeColor=muted;gateReset.Font=Face(9);gateReset.Dock=DockStyle.Fill;gateReset.Height=S(30);gateReset.Margin=Padding.Empty;gateReset.AccessibleName="Forgot master password, start a new vault";form.Controls.Add(gateReset);
+            gateError.AutoSize=true;gateError.MaximumSize=new Size(S(340),0);gateError.ForeColor=Chrome.Color("#e57a72");gateError.Font=Face(9);gateError.Margin=new Padding(0,S(8),0,0);gateError.Visible=false;gateError.TextChanged+=(sender,e)=>gateError.Visible=gateError.Text.Length>0;form.Controls.Add(gateError);
+            var foot=Label("Encrypted on this device",8.5f);gateFoot=foot;foot.ForeColor=faint;foot.MaximumSize=new Size(S(340),0);foot.Margin=new Padding(0,S(16),0,0);form.Controls.Add(foot);
             box.Controls.Add(form);gate.Controls.Add(box);
             bool arranging=false;
             Action layout=()=>{if(arranging)return;arranging=true;try {
-                box.Width=Math.Min(S(432),Math.Max(S(280),gate.ClientSize.Width-S(40)));
+                box.Width=Math.Min(S(400),Math.Max(S(280),gate.ClientSize.Width-S(40)));
                 int inner=Math.Max(1,box.Width-box.Padding.Horizontal);
                 gateTitle.MaximumSize=gateMessage.MaximumSize=gateError.MaximumSize=foot.MaximumSize=new Size(inner,0);
                 box.Height=form.PreferredSize.Height+box.Padding.Vertical;
@@ -430,39 +461,42 @@ namespace MessengerDock {
             vaultMenu=new ModernMenu();vaultMenu.Items.Add("Export encrypted backup",null,(sender,e)=>Backup());vaultMenu.Items.Add("Change master password",null,(sender,e)=>ChangeMaster());
             var settings=Button("",()=>{},false,32,"more");settings.BackColor=sidebar;settings.AccessibleName="Vault options";tips.SetToolTip(settings,"Vault options");settings.Click+=(sender,e)=>vaultMenu.Show(settings,Point.Empty,ToolStripDropDownDirection.AboveRight);
             var lockButton=Button("",LockVault,false,32,"lock");lockButton.BackColor=sidebar;lockButton.AccessibleName="Lock vault";tips.SetToolTip(lockButton,"Lock your vault");
-            notice.Dock=DockStyle.Bottom;notice.Height=S(30);notice.Padding=new Padding(S(22),S(6),S(12),0);notice.ForeColor=muted;notice.Font=Face(8.5f);notice.AutoEllipsis=true;workspace.Controls.Add(notice);
-            var split=new SplitContainer {Name="VaultSplit",Size=new Size(S(850),S(500)),Dock=DockStyle.Fill,BackColor=Chrome.Color("#1b1a18"),SplitterWidth=S(1),FixedPanel=FixedPanel.Panel1,Panel1MinSize=S(190),Panel2MinSize=S(280)};
-            split.SplitterDistance=S(242);workspace.Controls.Add(split);split.BringToFront();
-            var left=split.Panel1;left.BackColor=sidebar;left.Padding=new Padding(S(12),S(18),S(12),0);
-            var searchBox=new Panel {Dock=DockStyle.Top,Height=S(286),BackColor=sidebar};
-            var searchFrame=Input(search);searchFrame.Dock=DockStyle.Top;searchFrame.Height=S(44);searchFrame.MinimumSize=new Size(0,S(44));searchBox.Controls.Add(searchFrame);
-            search.AccessibleName="Search logins";search.HandleCreated+=(sender,e)=>SetCue(search.Handle,0x1501,new IntPtr(1),"Search your vault");
-            entryCount.Text="All logins";entryCount.Font=Face(10,true);entryCount.ForeColor=text;entryCount.SetBounds(S(8),S(258),S(140),S(26));searchBox.Controls.Add(entryCount);
+            notice.Dock=DockStyle.Bottom;notice.Height=S(26);notice.Padding=new Padding(S(16),S(6),S(12),0);notice.BackColor=sidebar;notice.ForeColor=faint;notice.Font=Face(8.5f);notice.AutoEllipsis=true;workspace.Controls.Add(notice);
+            notice.Paint+=(sender,e)=>{using(var pen=new Pen(line))e.Graphics.DrawLine(pen,0,0,notice.Width,0);};
+            var split=new SplitContainer {Name="VaultSplit",Size=new Size(S(850),S(500)),Dock=DockStyle.Fill,BackColor=line,SplitterWidth=Math.Max(1,S(1)),FixedPanel=FixedPanel.Panel1,Panel1MinSize=S(190),Panel2MinSize=S(280)};
+            split.SplitterDistance=S(236);workspace.Controls.Add(split);split.BringToFront();
+            var left=split.Panel1;left.BackColor=sidebar;left.Padding=new Padding(S(10),S(14),S(10),0);
+            var searchBox=new Panel {Dock=DockStyle.Top,Height=S(244),BackColor=sidebar};
+            var searchFrame=(VaultCard)Input(search);searchFrame.Glyph="search";searchFrame.Dock=DockStyle.Top;searchFrame.Height=S(36);searchFrame.MinimumSize=new Size(0,S(36));searchFrame.Fill=surface;search.BackColor=surface;search.Font=Face(9.5f);searchBox.Controls.Add(searchFrame);
+            search.AccessibleName="Search logins";search.HandleCreated+=(sender,e)=>SetCue(search.Handle,0x1501,new IntPtr(1),"Search");
+            entryCount.Text="LOGINS";entryCount.Font=Face(8,true);entryCount.ForeColor=faint;entryCount.SetBounds(S(10),S(221),S(140),S(18));searchBox.Controls.Add(entryCount);
             allFilter=Button("All logins",()=>SetFilter("all"),false,210,"key");favoritesFilter=Button("Favorites",()=>SetFilter("favorites"),false,210,"star");healthFilter=Button("Password health",()=>SetFilter("health"),false,210,"shield");sshFilter=Button("SSH keys",()=>SetFilter("ssh"),false,210,"terminal");
-            tagFilter=Button("All tags",ShowTagMenu,false,210,"tag");sortFilter=Button("",ShowSortMenu,false,30,"sort");sortFilter.AccessibleName="Sort logins";tips.SetToolTip(sortFilter,"Sort logins");
-            var nav=new[]{allFilter,favoritesFilter,healthFilter,sshFilter,tagFilter};for(int i=0;i<nav.Length;i++){nav[i].BackColor=sidebar;nav[i].Navigation=true;nav[i].Font=Face(10);nav[i].Height=S(34);nav[i].Location=new Point(0,S(54+i*36));searchBox.Controls.Add(nav[i]);}
-            var add=Button("",NewEntry,false,30,"plus");add.AccessibleName="New login";add.BackColor=sidebar;tips.SetToolTip(add,"New login");searchBox.Controls.Add(add);sortFilter.BackColor=sidebar;searchBox.Controls.Add(sortFilter);
-            Action navLayout=()=>{foreach(var button in nav)button.Width=searchBox.Width;add.Location=new Point(searchBox.Width-S(32),S(247));sortFilter.Location=new Point(searchBox.Width-S(66),S(247));entryCount.Width=Math.Max(1,searchBox.Width-S(78));};searchBox.Resize+=(sender,e)=>navLayout();navLayout();
+            tagFilter=Button("All tags",ShowTagMenu,false,210,"tag");sortFilter=Button("",ShowSortMenu,false,26,"sort");sortFilter.AccessibleName="Sort logins";tips.SetToolTip(sortFilter,"Sort logins");
+            var nav=new[]{allFilter,favoritesFilter,healthFilter,sshFilter,tagFilter};for(int i=0;i<nav.Length;i++){nav[i].BackColor=sidebar;nav[i].Navigation=true;nav[i].Font=Face(9.5f);nav[i].Height=S(30);nav[i].Margin=Padding.Empty;nav[i].Location=new Point(0,S(48+i*32));searchBox.Controls.Add(nav[i]);}
+            var add=Button("",NewEntry,false,26,"plus");add.AccessibleName="New login";add.BackColor=sidebar;add.ForeColor=muted;add.Height=S(26);tips.SetToolTip(add,"New login");searchBox.Controls.Add(add);sortFilter.BackColor=sidebar;sortFilter.ForeColor=muted;sortFilter.Height=S(26);searchBox.Controls.Add(sortFilter);
+            Action navLayout=()=>{foreach(var button in nav)button.Width=searchBox.Width;add.Location=new Point(searchBox.Width-S(28),S(217));sortFilter.Location=new Point(searchBox.Width-S(56),S(217));entryCount.Width=Math.Max(1,searchBox.Width-S(70));};searchBox.Resize+=(sender,e)=>navLayout();navLayout();
+            searchBox.Paint+=(sender,e)=>{using(var pen=new Pen(line))e.Graphics.DrawLine(pen,S(4),S(210),searchBox.Width-S(4),S(210));};
             tagMenu=new ModernMenu();sortMenu=new ModernMenu();
-            var vaultFooter=new Panel {Name="VaultFooter",Dock=DockStyle.Bottom,Height=S(60),BackColor=sidebar};
-            var vaultTitle=Label("Passwords",10,true);vaultTitle.AutoSize=false;vaultTitle.AutoEllipsis=true;vaultFooter.Controls.Add(vaultTitle);
-            var local=Label("Encrypted on this device",8);localStatus=local;local.AutoSize=false;local.AutoEllipsis=true;tips.SetToolTip(local,"Encrypted on this device");vaultFooter.Controls.Add(local);
-            settings.Height=S(32);lockButton.Height=S(32);vaultFooter.Controls.Add(settings);vaultFooter.Controls.Add(lockButton);
-            Action vaultFooterLayout=()=>{int actionsLeft=vaultFooter.Width-S(68);vaultTitle.SetBounds(S(8),S(12),Math.Max(1,actionsLeft-S(12)),S(20));local.SetBounds(S(8),S(32),Math.Max(1,actionsLeft-S(12)),S(18));settings.Location=new Point(actionsLeft,S(15));lockButton.Location=new Point(actionsLeft+S(36),S(15));};
+            var vaultFooter=new Panel {Name="VaultFooter",Dock=DockStyle.Bottom,Height=S(48),BackColor=sidebar};
+            vaultFooter.Paint+=(sender,e)=>{using(var pen=new Pen(line))e.Graphics.DrawLine(pen,0,0,vaultFooter.Width,0);};
+            var vaultTitle=Label("Passwords",9,true);vaultTitle.AutoSize=false;vaultTitle.AutoEllipsis=true;vaultFooter.Controls.Add(vaultTitle);
+            var local=Label("Encrypted on this device",8);local.ForeColor=faint;localStatus=local;local.AutoSize=false;local.AutoEllipsis=true;tips.SetToolTip(local,"Encrypted on this device");vaultFooter.Controls.Add(local);
+            settings.Size=new Size(S(28),S(28));settings.ForeColor=muted;lockButton.Size=new Size(S(28),S(28));lockButton.ForeColor=muted;vaultFooter.Controls.Add(settings);vaultFooter.Controls.Add(lockButton);
+            Action vaultFooterLayout=()=>{int actionsLeft=vaultFooter.Width-S(62);vaultTitle.SetBounds(S(6),S(7),Math.Max(1,actionsLeft-S(10)),S(18));local.SetBounds(S(6),S(25),Math.Max(1,actionsLeft-S(10)),S(16));settings.Location=new Point(actionsLeft,S(10));lockButton.Location=new Point(actionsLeft+S(32),S(10));};
             vaultFooter.Resize+=(sender,e)=>vaultFooterLayout();vaultFooterLayout();
             list.Dock=DockStyle.Fill;list.BackgroundColor=sidebar;list.BorderStyle=BorderStyle.None;list.AllowUserToAddRows=false;list.AllowUserToDeleteRows=false;list.AllowUserToResizeRows=false;list.AllowUserToResizeColumns=false;list.RowHeadersVisible=false;list.ColumnHeadersVisible=false;list.MultiSelect=false;list.ReadOnly=true;list.SelectionMode=DataGridViewSelectionMode.FullRowSelect;list.AutoSizeColumnsMode=DataGridViewAutoSizeColumnsMode.Fill;list.ScrollBars=ScrollBars.Vertical;list.CellBorderStyle=DataGridViewCellBorderStyle.None;list.EnableHeadersVisualStyles=false;
-            list.DefaultCellStyle=new DataGridViewCellStyle {BackColor=sidebar,ForeColor=text,SelectionBackColor=card,SelectionForeColor=text};list.RowTemplate.Height=S(70);list.Columns.Add("Login","Login");list.CellPainting+=PaintLogin;
+            list.DefaultCellStyle=new DataGridViewCellStyle {BackColor=sidebar,ForeColor=text,SelectionBackColor=card,SelectionForeColor=text};list.RowTemplate.Height=S(50);list.Columns.Add("Login","Login");list.CellPainting+=PaintLogin;
             list.CellMouseEnter+=(sender,e)=>{if(e.RowIndex>=0){hoveredRow=e.RowIndex;list.Cursor=Cursors.Hand;list.InvalidateRow(e.RowIndex);}};list.CellMouseLeave+=(sender,e)=>{hoveredRow=-1;list.Cursor=Cursors.Default;if(e.RowIndex>=0)list.InvalidateRow(e.RowIndex);};
             left.Controls.Add(list);left.Controls.Add(searchBox);left.Controls.Add(vaultFooter);
             emptyList.Text="Your vault starts here.\nAdd your first login with + above.";emptyList.ForeColor=muted;emptyList.Font=Face(9);emptyList.TextAlign=ContentAlignment.TopCenter;emptyList.Dock=DockStyle.Top;emptyList.Height=S(80);list.Controls.Add(emptyList);
             editor.HandleCreated+=(sender,e)=>SetWindowTheme(editor.Handle,"DarkMode_Explorer",null);list.HandleCreated+=(sender,e)=>SetWindowTheme(list.Handle,"DarkMode_Explorer",null);
-            editor.Dock=DockStyle.Fill;editor.BackColor=surface;editor.AutoScroll=true;editor.Padding=new Padding(S(22),S(18),S(20),S(12));split.Panel2.Controls.Add(editor);
+            editor.Dock=DockStyle.Fill;editor.BackColor=surface;editor.AutoScroll=true;editor.Padding=new Padding(S(24),S(20),S(22),S(12));split.Panel2.Controls.Add(editor);
             var fields=new TableLayoutPanel {Dock=DockStyle.Top,AutoSize=true,ColumnCount=1,Padding=new Padding(0,0,S(4),0)};fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-            var detailHead=new Panel {Dock=DockStyle.Fill,Height=S(64),Margin=Padding.Empty};
-            entryAvatar.BackColor=surface;entryAvatar.Font=Face(22,true);entryAvatar.SetBounds(0,S(9),S(22),S(22));detailHead.Controls.Add(entryAvatar);
-            detailTitle.Text="New login";detailTitle.AutoSize=false;detailTitle.AutoEllipsis=true;detailTitle.Font=Face(21,true);detailTitle.SetBounds(S(32),0,S(280),S(36));detailHead.Controls.Add(detailTitle);favoriteButton=Button("",ToggleFavorite,false,34,"star");favoriteButton.AccessibleName="Add to favorites";detailHead.Controls.Add(favoriteButton);tips.SetToolTip(favoriteButton,"Add to favorites");
-            detailHead.Resize+=(sender,e)=>{detailTitle.Width=Math.Max(1,detailHead.Width-S(76));favoriteButton.Location=new Point(detailHead.Width-S(36),0);};
-            detailSubtitle.Text="Login  /  Personal vault";detailSubtitle.AutoSize=true;detailSubtitle.ForeColor=muted;detailSubtitle.Font=Face(9);detailSubtitle.Location=new Point(S(34),S(36));detailHead.Controls.Add(detailSubtitle);fields.Controls.Add(detailHead);
+            var detailHead=new Panel {Dock=DockStyle.Fill,Height=S(60),Margin=new Padding(0,0,0,S(4))};
+            entryAvatar.BackColor=surface;entryAvatar.Font=Face(14,true);entryAvatar.SetBounds(0,S(4),S(40),S(40));detailHead.Controls.Add(entryAvatar);
+            detailTitle.Text="New login";detailTitle.AutoSize=false;detailTitle.AutoEllipsis=true;detailTitle.Font=Face(15,true);detailTitle.ForeColor=text;detailTitle.SetBounds(S(52),S(2),S(280),S(26));detailHead.Controls.Add(detailTitle);favoriteButton=Button("",ToggleFavorite,false,30,"star");favoriteButton.Height=S(30);favoriteButton.AccessibleName="Add to favorites";detailHead.Controls.Add(favoriteButton);tips.SetToolTip(favoriteButton,"Add to favorites");
+            detailHead.Resize+=(sender,e)=>{detailTitle.Width=Math.Max(1,detailHead.Width-S(92));favoriteButton.Location=new Point(detailHead.Width-S(32),S(8));};
+            detailSubtitle.Text="Login  ·  Personal vault";detailSubtitle.AutoSize=true;detailSubtitle.ForeColor=faint;detailSubtitle.Font=Face(8.5f);detailSubtitle.Location=new Point(S(53),S(28));detailHead.Controls.Add(detailSubtitle);fields.Controls.Add(detailHead);
             var identity=new TableLayoutPanel {Dock=DockStyle.Fill,AutoSize=true,ColumnCount=2,Margin=Padding.Empty};
             identity.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));identity.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,0));
             title.AccessibleName="Name";url.AccessibleName="Website";
@@ -472,21 +506,21 @@ namespace MessengerDock {
             identity.Resize+=(sender,e)=>identityLayout();
             AddField(fields,"Username or email",username);
             fields.Controls.Add(Input(password,true,false,()=>Copy(password.Text),"Password"));
-            strength.Dock=DockStyle.Fill;strength.Height=S(32);strength.Margin=new Padding(0,0,0,S(6));strength.BackColor=surface;strength.Font=Face(9);fields.Controls.Add(strength);password.TextChanged+=(s,e)=>UpdateStrength();
-            var generate=Button("Generate a new password",()=>password.Text=VaultStore.Generate(24),false,216,"refresh");generatePassword=generate;generate.ForeColor=Chrome.Color("#e58b6d");generate.Height=S(30);generate.Margin=new Padding(0,-S(2),0,S(8));fields.Controls.Add(generate);
-            healthDetail.Dock=DockStyle.Fill;healthDetail.Height=S(44);healthDetail.Font=Face(9);healthDetail.ForeColor=muted;healthDetail.AutoEllipsis=true;healthDetail.Padding=new Padding(S(2),S(4),0,0);healthDetail.Text="Local checks only";fields.Controls.Add(healthDetail);
+            strength.Dock=DockStyle.Fill;strength.Height=S(18);strength.Margin=new Padding(S(2),0,S(2),S(4));strength.BackColor=surface;strength.Font=Face(8.5f);fields.Controls.Add(strength);password.TextChanged+=(s,e)=>UpdateStrength();
+            var generate=Button("Generate a new password",()=>password.Text=VaultStore.Generate(24),false,196,"refresh");generatePassword=generate;generate.ForeColor=Chrome.Color("#e58b6d");generate.Font=Face(9);generate.Height=S(28);generate.LeftAlign=true;generate.Margin=new Padding(0,0,0,S(4));fields.Controls.Add(generate);
+            healthDetail.Dock=DockStyle.Fill;healthDetail.Height=S(36);healthDetail.Font=Face(8.5f);healthDetail.ForeColor=faint;healthDetail.AutoEllipsis=true;healthDetail.Padding=new Padding(S(2),S(2),0,0);healthDetail.Margin=new Padding(0,0,0,S(6));healthDetail.Text="Local checks only";fields.Controls.Add(healthDetail);
             tags.AccessibleName="Tags";fields.Controls.Add(Input(tags,false,false,null,"Tags  /  separate with commas"));tips.SetToolTip(tags,"Use tags such as Personal, Work, or Gaming. Search and filter by tag.");
             var notesFrame=Input(notes,false,true,null,"Notes");fields.Controls.Add(notesFrame);
             Action notesLayout=()=>{int other=fields.Height-notesFrame.Height;int available=editor.ClientSize.Height-editor.Padding.Vertical-other;int height=Math.Max(S(96),Math.Min(S(128),available));if(notesFrame.Height!=height){notesFrame.MinimumSize=new Size(0,height);notesFrame.Height=height;}};
             editor.Resize+=(sender,e)=>notesLayout();identity.SizeChanged+=(sender,e)=>notesLayout();notes.ScrollBars=ScrollBars.None;notes.HandleCreated+=(sender,e)=>SetWindowTheme(notes.Handle,"DarkMode_Explorer",null);
             var buttons=new Panel {Dock=DockStyle.Fill};
-            save.Text="Save changes";save.Icon="check";save.Primary=true;save.BackColor=surface;save.Font=Face(9.5f,true);save.Size=new Size(S(136),S(38));save.ForeColor=text;save.Click+=(sender,e)=>SaveEntry();buttons.Controls.Add(save);
-            var discard=Button("Discard",()=>LoadEntry(editing),false,76);discard.ForeColor=text;discard.Secondary=true;buttons.Controls.Add(discard);
-            remove.Text="";remove.Icon="trash";remove.Danger=true;remove.AccessibleName="Delete login";tips.SetToolTip(remove,"Delete login");remove.BackColor=surface;remove.Font=Face(9.5f,true);remove.ForeColor=text;remove.Size=new Size(S(36),S(38));remove.Click+=(sender,e)=>DeleteEntry();buttons.Controls.Add(remove);
-            historyButton=Button("",ShowHistory,false,32,"history");historyButton.AccessibleName="View login history";tips.SetToolTip(historyButton,"View encrypted login history");buttons.Controls.Add(historyButton);
-            var footer=new Panel {Dock=DockStyle.Bottom,BackColor=surface,Height=S(70),Padding=new Padding(S(24),S(14),S(24),S(12))};footer.Controls.Add(buttons);split.Panel2.Controls.Add(footer);
-            Action footerLayout=()=>{save.Location=new Point(buttons.Width-save.Width,0);discard.Location=new Point(save.Left-S(84),S(1));remove.Location=Point.Empty;historyButton.Location=new Point(S(44),S(1));};buttons.Resize+=(sender,e)=>footerLayout();footerLayout();
-            footer.Paint+=(sender,e)=>{using(var pen=new Pen(Chrome.Color("#1b1a18")))e.Graphics.DrawLine(pen,0,0,footer.Width,0);};
+            save.Text="Save";save.Icon="check";save.Primary=true;save.BackColor=surface;save.Font=Face(9,true);save.Size=new Size(S(96),S(32));save.ForeColor=text;save.Click+=(sender,e)=>SaveEntry();buttons.Controls.Add(save);
+            var discard=Button("Discard",()=>LoadEntry(editing),false,80);discard.ForeColor=text;discard.Secondary=true;discard.Height=S(32);buttons.Controls.Add(discard);
+            remove.Text="";remove.Icon="trash";remove.Danger=true;remove.AccessibleName="Delete login";tips.SetToolTip(remove,"Delete login");remove.BackColor=surface;remove.Font=Face(9,true);remove.ForeColor=text;remove.Size=new Size(S(32),S(32));remove.Click+=(sender,e)=>DeleteEntry();buttons.Controls.Add(remove);
+            historyButton=Button("",ShowHistory,false,32,"history");historyButton.ForeColor=muted;historyButton.Height=S(32);historyButton.AccessibleName="View login history";tips.SetToolTip(historyButton,"View encrypted login history");buttons.Controls.Add(historyButton);
+            var footer=new Panel {Dock=DockStyle.Bottom,BackColor=surface,Height=S(54),Padding=new Padding(S(20),S(11),S(20),S(11))};footer.Controls.Add(buttons);split.Panel2.Controls.Add(footer);
+            Action footerLayout=()=>{save.Location=new Point(buttons.Width-save.Width,0);discard.Location=new Point(save.Left-discard.Width-S(8),0);remove.Location=Point.Empty;historyButton.Location=new Point(S(38),0);};buttons.Resize+=(sender,e)=>footerLayout();footerLayout();
+            footer.Paint+=(sender,e)=>{using(var pen=new Pen(line))e.Graphics.DrawLine(pen,0,0,footer.Width,0);};
             editor.Controls.Add(fields);FinishSshFields();
             search.TextChanged+=(sender,e)=>{if(!loading && store.IsOpen)RefreshEntries(editing);};
             list.SelectionChanged+=(sender,e)=>{if(loading||list.SelectedRows.Count==0)return;var entry=list.SelectedRows[0].Tag as PwEntry;if(entry==editing)return;if(!DiscardChanges()){RefreshEntries(editing);return;}LoadEntry(entry);};
@@ -497,16 +531,16 @@ namespace MessengerDock {
             var g=e.Graphics;g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
             var bounds=e.CellBounds;bool selected=list.Rows[e.RowIndex].Selected;
             string name=entry.Strings.ReadSafe(PwDefs.TitleField),user=entry.Strings.ReadSafe(PwDefs.UserNameField);
-            using(var shape=Chrome.Round(new RectangleF(bounds.X+1,bounds.Y+S(3),bounds.Width-3,bounds.Height-S(6)),S(10)))
-            using(var brush=new SolidBrush(selected?Chrome.Color("#493129"):hoveredRow==e.RowIndex?Chrome.Color("#2a2926"):sidebar)){
-                g.FillPath(brush,shape);
-            }
+            var row=new RectangleF(bounds.X+1,bounds.Y+S(2),bounds.Width-3,bounds.Height-S(4));
+            if(selected||hoveredRow==e.RowIndex)using(var shape=Chrome.Round(row,S(7)))using(var brush=new SolidBrush(selected?card:Chrome.Color("#22211e")))g.FillPath(brush,shape);
+            if(selected)using(var brush=new SolidBrush(Chrome.Color("#d97757")))using(var bar=Chrome.Round(new RectangleF(row.X+1,row.Y+row.Height*0.3f,S(3),row.Height*0.4f),S(1.5f)))g.FillPath(brush,bar);
             bool key=SshKey.IsSshKey(entry);if(key){string host=entry.Strings.ReadSafe(PwDefs.UrlField);user=host.Length>0?host:user.Length>0?user:"SSH key";}
-            var icon=new Rectangle(bounds.X+S(12),bounds.Y+S(24),S(18),S(18));VaultGlyph.Draw(g,key?"terminal":"key",icon,muted);
-            int x=icon.Right+S(10),width=Math.Max(1,bounds.Right-x-S(24));
-            if(VaultStore.IsFavorite(entry))VaultGlyph.Draw(g,"star-filled",new Rectangle(bounds.Right-S(22),bounds.Y+S(25),S(13),S(13)),Chrome.Color("#d9a657"));
-            using(var font=Face(10,true))TextRenderer.DrawText(g,name,font,new Rectangle(x,bounds.Y+S(13),width,S(24)),text,TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine);
-            using(var font=Face(9))TextRenderer.DrawText(g,String.IsNullOrEmpty(user)?"No username":user,font,new Rectangle(x,bounds.Y+S(37),width,S(21)),muted,TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine);
+            int tile=S(30);VaultAvatar.Monogram(g,new Rectangle(bounds.X+S(10),bounds.Y+(bounds.Height-tile)/2,tile,tile),name,null,key);
+            bool favorite=VaultStore.IsFavorite(entry);
+            int x=bounds.X+S(10)+tile+S(10),width=Math.Max(1,bounds.Right-x-S(favorite?26:10));
+            if(favorite)VaultGlyph.Draw(g,"star-filled",new Rectangle(bounds.Right-S(22),bounds.Y+(bounds.Height-S(12))/2,S(12),S(12)),Chrome.Color("#d9a657"));
+            using(var font=Face(9.5f,true))TextRenderer.DrawText(g,name,font,new Rectangle(x,bounds.Y+S(8),width,S(19)),text,TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine|TextFormatFlags.NoPadding);
+            using(var font=Face(8.5f))TextRenderer.DrawText(g,String.IsNullOrEmpty(user)?"No username":user,font,new Rectangle(x,bounds.Y+S(27),width,S(17)),faint,TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine|TextFormatFlags.NoPadding);
         }
         void AddField(TableLayoutPanel table,string label,TextBox input) {input.AccessibleName=label;table.Controls.Add(Input(input,false,false,input==username?(Action)(()=>Copy(username.Text)):null,label));}
         void SetNotice(string message) {notice.ForeColor=muted;notice.Text=message;}
@@ -545,7 +579,7 @@ namespace MessengerDock {
             }
             list.ClearSelection();var selected=list.Rows.Cast<DataGridViewRow>().FirstOrDefault(r=>r.Tag==select);
             if(selected==null&&list.Rows.Count>0&&!dirty)selected=list.Rows[0];if(selected!=null)selected.Selected=true;
-            entryCount.Text=(activeFilter=="ssh"?"SSH keys  ":"Logins  ")+list.Rows.Count;emptyList.Text=activeFilter=="ssh"&&query.Length==0&&activeTag.Length==0?"No SSH keys yet.\nUse + above, then import your\nkey files or generate a new key.":entries.Count==0?"Your vault starts here.\nAdd your first login with + above.":(activeFilter=="health"&&query.Length==0&&activeTag.Length==0?"No local issues found.\nChecks cover weak, reused,\nand missing passwords.":"No matching logins.\nTry another view, tag, or search.");emptyList.Visible=list.Rows.Count==0;
+            entryCount.Text=(activeFilter=="ssh"?"SSH KEYS":activeFilter=="favorites"?"FAVORITES":activeFilter=="health"?"NEEDS ATTENTION":"LOGINS")+"  "+list.Rows.Count;emptyList.Text=activeFilter=="ssh"&&query.Length==0&&activeTag.Length==0?"No SSH keys yet.\nUse + above, then import your\nkey files or generate a new key.":entries.Count==0?"Your vault starts here.\nAdd your first login with + above.":(activeFilter=="health"&&query.Length==0&&activeTag.Length==0?"No local issues found.\nChecks cover weak, reused,\nand missing passwords.":"No matching logins.\nTry another view, tag, or search.");emptyList.Visible=list.Rows.Count==0;
             loading=false;if(!dirty)LoadEntry(selected==null?null:selected.Tag as PwEntry);
         }
         void LoadEntry(PwEntry entry) {
@@ -556,10 +590,10 @@ namespace MessengerDock {
             VaultIssue issue;healthDetail.Text=entry==null?"Local checks run after saving":(health.TryGetValue(entry,out issue)?VaultHealth.Describe(issue):"Local checks only")+"\nLocal review only; no breach monitoring.";healthDetail.ForeColor=entry!=null&&health.ContainsKey(entry)&&health[entry]!=VaultIssue.None?Chrome.Color("#d9a657"):muted;
             bool emptyHealth=entry==null&&activeFilter=="health";
             var fields=editor.Controls.OfType<TableLayoutPanel>().FirstOrDefault();if(fields!=null)foreach(Control control in fields.Controls)control.Visible=!emptyHealth||control==fields.Controls[0]||control==healthDetail;
-            favoriteButton.Visible=!emptyHealth;detailSubtitle.Text=emptyHealth?"Local password review":"Login  /  Personal vault";
+            favoriteButton.Visible=!emptyHealth;detailSubtitle.Text=emptyHealth?"Local password review":"Login  ·  Personal vault";
             if(emptyHealth)healthDetail.Text="No local issues found.\nLocal checks only; breach monitoring is not included.";
             ApplyKind(emptyHealth);
-            detailTitle.Text=emptyHealth?"Password health":entry==null?(editingSsh?"New SSH key":"New login"):entry.Strings.ReadSafe(PwDefs.TitleField);entryAvatar.Text=entry==null?"":detailTitle.Text;dirty=false;save.Enabled=false;remove.Enabled=entry!=null;historyButton.Enabled=entry!=null&&!editingSsh;loading=false;UpdateStrength();RefreshVaultStatus();
+            detailTitle.Text=emptyHealth?"Password health":entry==null?(editingSsh?"New SSH key":"New login"):entry.Strings.ReadSafe(PwDefs.TitleField);entryAvatar.Ssh=editingSsh;entryAvatar.Text=entry==null?"":detailTitle.Text;dirty=false;save.Enabled=false;remove.Enabled=entry!=null;historyButton.Enabled=entry!=null&&!editingSsh;loading=false;UpdateStrength();RefreshVaultStatus();
         }
         void SaveEntry() {
             try {editing=editingSsh?store.SaveSshKey(editing,title.Text,privateKey.Text,publicKey.Text,sshFileName,passphrase.Text,url.Text,notes.Text,pendingFavorite,tags.Text):store.SaveEntry(editing,title.Text,username.Text,password.Text,url.Text,notes.Text,pendingFavorite,tags.Text);healthDirty=true;dirty=false;RefreshEntries(editing);SetNotice("Saved to your encrypted vault");}
@@ -600,7 +634,7 @@ namespace MessengerDock {
             if(IsDisposed)return;
             if(historyDialog!=null)historyDialog.Close();strength.Clear();
             ClearCopiedClipboard();store.Lock();editing=null;dirty=false;changingMaster=false;resetting=false;
-            loading=true;list.Rows.Clear();hoveredRow=-1;search.Clear();activeFilter="all";activeTag="";health.Clear();healthDirty=true;pendingFavorite=false;UpdateFavorite();healthDetail.Text="";detailTitle.Text="New login";entryAvatar.Text="";entryCount.Text="All logins";foreach(var field in new[]{title,username,password,url,notes,tags,publicKey,privateKey,passphrase})field.Clear();sshFileName="";sshSummary.Text="";SetPrivateShown(false);reveal.Checked=false;loading=false;RenderGate();
+            loading=true;list.Rows.Clear();hoveredRow=-1;search.Clear();activeFilter="all";activeTag="";health.Clear();healthDirty=true;pendingFavorite=false;UpdateFavorite();healthDetail.Text="";detailTitle.Text="New login";entryAvatar.Text="";entryCount.Text="LOGINS";foreach(var field in new[]{title,username,password,url,notes,tags,publicKey,privateKey,passphrase})field.Clear();sshFileName="";sshSummary.Text="";SetPrivateShown(false);reveal.Checked=false;loading=false;RenderGate();
         }
         public void FocusVault() {if(ContainsFocus)return;if(ActiveControl!=null && ActiveControl.Visible && ActiveControl.CanFocus && ActiveControl.Focus())return;if(gate.Visible)master.Focus();else search.Focus();}
         protected override void Dispose(bool disposing) {
