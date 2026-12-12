@@ -290,8 +290,8 @@ namespace MessengerDock {
         static string SshFolder {get {return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),".ssh");}}
 
         void BuildSshFields(TableLayoutPanel fields) {
-            var mono=new Font("Cascadia Mono",S(12.5f),FontStyle.Regular,GraphicsUnit.Pixel);
-            sshSummary.Dock=DockStyle.Fill;sshSummary.Height=S(46);sshSummary.Font=Face(9);sshSummary.ForeColor=muted;sshSummary.AutoEllipsis=true;sshSummary.Padding=new Padding(S(2),S(4),0,0);sshSummary.Margin=new Padding(0,0,0,S(4));
+            var mono=new Font("Cascadia Mono",S(12),FontStyle.Regular,GraphicsUnit.Pixel);
+            sshSummary.Dock=DockStyle.Fill;sshSummary.Height=S(40);sshSummary.Font=Face(8.5f);sshSummary.ForeColor=muted;sshSummary.AutoEllipsis=true;sshSummary.Padding=new Padding(S(2),S(4),0,0);sshSummary.Margin=new Padding(0,0,0,S(4));
             publicKey.AccessibleName="Public key";
             var publicFrame=Input(publicKey,false,true,()=>Copy(publicKey.Text),"Public key  /  safe to share");
             publicKey.Font=mono;publicKey.ScrollBars=ScrollBars.None;
@@ -307,12 +307,12 @@ namespace MessengerDock {
             generateButton=Button("Generate new key",ShowKeyTypeMenu,false,170,"refresh");generateButton.ForeColor=Chrome.Color("#e58b6d");
             showPrivate=Button("Show private key",()=>SetPrivateShown(!privateShown),false,172,"eye");
             var export=Button("Save to .ssh folder",ExportSshKey,false,176,"export");
-            foreach(var button in new[]{import,generateButton,showPrivate,export}){button.Secondary=true;button.Height=S(34);actions.Controls.Add(button);}
+            foreach(var button in new[]{import,generateButton,showPrivate,export}){button.Secondary=true;button.Height=S(32);actions.Controls.Add(button);}
             tips.SetToolTip(import,"Choose your private key; its .pub file next to it is picked up automatically.");
             tips.SetToolTip(export,"Write the pair to disk with a private-key file only your Windows account can read.");
             passphrase.AccessibleName="Key passphrase";
             var passphraseFrame=Input(passphrase,false,false,()=>Copy(passphrase.Text),"Key passphrase  /  leave empty if the key has none");
-            passphrase.UseSystemPasswordChar=true;passphrase.Font=new Font("Cascadia Mono",S(14),FontStyle.Regular,GraphicsUnit.Pixel);
+            passphrase.UseSystemPasswordChar=true;passphrase.Font=new Font("Cascadia Mono",S(13),FontStyle.Regular,GraphicsUnit.Pixel);
             sshRows=new Control[]{sshSummary,publicFrame,privateFrame,actions,passphraseFrame};
             foreach(var row in sshRows){row.Visible=false;fields.Controls.Add(row);}
             keyTypeMenu=new ModernMenu();
@@ -378,7 +378,7 @@ namespace MessengerDock {
             foreach(var row in loginRows)row.Visible=!editingSsh;
             foreach(var row in sshRows)row.Visible=editingSsh;
             siteCaption.Text=editingSsh?"Host or service":"Website";url.AccessibleName=siteCaption.Text;
-            detailSubtitle.Text=editingSsh?"SSH key  /  Personal vault":"Login  /  Personal vault";
+            detailSubtitle.Text=editingSsh?"SSH key  \u00b7  Personal vault":"Login  \u00b7  Personal vault";
         }
         void ShowKeyTypeMenu() {Touch();keyTypeMenu.Show(generateButton,new Point(0,generateButton.Height));}
         bool ReplaceKey(string question) {

@@ -99,7 +99,7 @@ selection and mouse capture on a separate Windows desktop without user input.
 Passwords: organization and local health
 --------------------------------------
 Use the star in a login's heading to mark it as a favorite. Add comma-separated
-tags in the Tags field. Save changes commits favorites, tags, and login edits
+tags in the Tags field. Save commits favorites, tags, and login edits
 together. Favorites and tags are protected fields inside the encrypted KDBX file;
 existing logins keep working without conversion. Changing views or searching does
 not discard unsaved edits. Use Favorites, All tags, and the search field to narrow
@@ -208,3 +208,14 @@ The MessengerIsolation Vencord plugin (vencord/isolation, installed by
 install-sidebar.ps1) keeps each Discord client inside its window: no global
 hotkeys or push to talk, no game detection, and the in-game overlay is off.
 Shortcuts that work while Discord is focused are unaffected.
+
+SITE TABS (Noosphere, Orbisphere, VPN, Relays)
+These tabs show the real noo/orbi/vpn/relays.spherein.space pages inside the
+dock (Microsoft Edge WebView2, its own profile in %LOCALAPPDATA%\MessengerDock\WebView).
+Sign in once with your security key; the session is kept like a browser's.
+A page starts the first time its tab is opened; all four share one browser
+process. Back/forward work on these tabs; right-click a tab for Reload page or
+Open in browser. Closing a tab frees its page. Links to other sites open in
+your default browser. MessengerDock.exe --select noo|orbi|vpn|relays opens one.
+The WebView2 SDK files (Microsoft.Web.WebView2.*.dll, WebView2Loader.dll) must
+sit beside MessengerDock.exe; they are signed Microsoft files, not in git.

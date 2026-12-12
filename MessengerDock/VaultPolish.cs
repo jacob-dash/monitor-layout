@@ -24,11 +24,13 @@ namespace MessengerDock {
         }
         public void Clear(){level=0;caption="";AccessibleDescription="";Invalidate();}
         protected override void OnPaint(PaintEventArgs e) {
-            e.Graphics.Clear(BackColor);if(level==0)return;float scale=DeviceDpi/96f;
+            e.Graphics.Clear(BackColor);if(level==0)return;float scale=DeviceDpi*VaultScale.Zoom/96f;
             Color ink=Chrome.Color(level==1?"#e06c6c":level==2?"#d9a657":"#7fbf8f");
-            TextRenderer.DrawText(e.Graphics,caption,Font,new Point(2,0),ink);
-            float width=(Width-3*6*scale)/4f;
-            for(int i=0;i<4;i++)using(var shape=Chrome.Round(new RectangleF(i*(width+6*scale),Height-5*scale,width,3*scale),1.4f*scale))using(var brush=new SolidBrush(i<level?ink:Chrome.Color("#3a3834")))e.Graphics.FillPath(brush,shape);
+            e.Graphics.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            float width=22*scale,gap=4*scale,bar=4*scale,top=(Height-bar)/2f;
+            for(int i=0;i<4;i++)using(var shape=Chrome.Round(new RectangleF(2*scale+i*(width+gap),top,width,bar),bar/2))using(var brush=new SolidBrush(i<level?ink:Chrome.Color("#34322e")))e.Graphics.FillPath(brush,shape);
+            int x=(int)(2*scale+4*(width+gap)+6*scale);
+            TextRenderer.DrawText(e.Graphics,caption.Replace("Password strength: ",""),Font,new Rectangle(x,0,Math.Max(1,Width-x),Height),ink,TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding|TextFormatFlags.SingleLine);
         }
     }
     public sealed partial class VaultControl {

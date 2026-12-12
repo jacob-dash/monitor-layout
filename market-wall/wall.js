@@ -1,4 +1,4 @@
-// The Market Wall's page: tiles, strip, movers, live prices, and the two buttons (Nova, the site).
+// The Market Wall's page: tiles, strip, movers, live prices, and the buttons (Exodus, OBS, the site, music, Nova).
 // Served by market_wall.py with wall.html and wall.css; the data comes from its /api.
 const grid = document.getElementById('grid');
 // /wall?preview is a look at this page that changes nothing: it does not load Nova's page (two of her pages
@@ -160,7 +160,8 @@ function setRoom(room) {
   const fits = Number.isFinite(room?.exodus) ? Math.max(10, Math.min(18, Math.floor(room.exodus))) : 18;
   document.body.style.setProperty('--compact', `${fits}px`);
 }
-setInterval(async () => { try { const s = await (await fetch('/api/state')).json(); setSite(s.site); setLive(s.obs); setRoom(s.room); if (s.version !== version) poll(true); if (!PREVIEW && s.version >= seen) show(s.view || 'wall'); } catch (error) {} }, 2000);
+async function follow() { try { const s = await (await fetch('/api/state')).json(); setSite(s.site); setLive(s.obs); setMusic(s.music); setRoom(s.room); if (s.version !== version) poll(true); if (!PREVIEW && s.version >= seen) show(s.view || 'wall'); } catch (error) {} }
+setInterval(follow, 2000);
 
 // Nova shares this window. Her page is loaded behind the wall as soon as she answers, without being asked
 // for, and stays loaded, so she hears and talks whichever of the two is showing and swapping is instant.
@@ -228,6 +229,8 @@ if (!PREVIEW) { setInterval(tendNova, 3000); tendNova(); }
 function put(next) {
   view = next;
   siteButton.classList.toggle('on', next === 'site');
+  musicButton.classList.toggle('on', next === 'music');
+  musicTitle();
   for (const [name, app] of Object.entries(APPS)) {
     app.button.classList.toggle('on', next === name);
     app.button.title = (name === 'obs' && live ? `OBS is ${live}. ` : '') + (next === name ? 'Back to the charts' : `Show ${app.label} over the charts (starts it if it is not running)`);
@@ -274,6 +277,31 @@ function setSite(site) {
   document.getElementById('strip').style.setProperty('--site', on ? '28px' : '0px');
 }
 siteButton.addEventListener('click', () => show(view === 'site' ? 'wall' : 'site', true));
+// The music button shows the music site's player over the chart tiles, in a window of its own that
+// market_wall.py keeps (signed in once, like the site). The player goes on playing behind the charts: the
+// button is green while a song plays and its note names the song. A right-click plays or pauses without
+// leaving the charts; with the player not open yet, it opens it.
+const musicButton = document.getElementById('music');
+let music = {};   // what the music window last said: open, playing, title, artist
+function musicTitle() {
+  const song = [music.artist, music.title].filter(Boolean).join(' - ');
+  musicButton.title = (song ? `${music.playing ? 'Playing' : 'Paused'}: ${song}. ` : '') +
+    (view === 'music' ? 'Back to the charts' : 'Show the music player over the charts') +
+    (music.open ? `. Right-click to ${music.playing ? 'pause' : 'play'}` : '');
+  musicButton.setAttribute('aria-label', musicButton.title);
+}
+function setMusic(now) {
+  music = now || {};
+  musicButton.classList.toggle('live', !!music.playing);
+  musicTitle();
+}
+musicButton.addEventListener('click', () => show(view === 'music' ? 'wall' : 'music', true));
+musicButton.addEventListener('contextmenu', (event) => {
+  event.preventDefault();
+  if (PREVIEW) return;
+  if (!music.open) return show('music', true);
+  fetch('/api/music', {method: 'POST', body: JSON.stringify({do: 'toggle'})}).then(() => setTimeout(follow, 1500), () => {});
+});
 function reportTiles() {
   if (PREVIEW) return;
   const box = grid.getBoundingClientRect();
@@ -409,7 +437,7 @@ grid.addEventListener('mousemove', (event) => { pointer = [event.clientX, event.
 grid.addEventListener('mouseleave', () => { pointer = null; for (const box of grid.querySelectorAll('.chart.hover')) box.classList.remove('hover'); });
 // Safety net for the whole page, as on the Stream Wall: whatever the renderer holds on to (it reached ~710 MB
 // and ~5,400 handles), a page that has been up 20 hours loads itself again, but only unseen or at night: while
-// another window (the site, Exodus, OBS) covers the charts, or else at 5 a.m. Never while Nova is showing, nor
+// another window (the site, the music, Exodus, OBS) covers the charts, or else at 5 a.m. Never while Nova is showing, nor
 // while she has been busy in the last minutes, since her page is part of this one. The view is kept by the
 // server, so the wall comes back as it was.
 const PAGE_BORN = Date.now(), PAGE_RELOAD_AFTER = 20 * 3600e3, PAGE_RELOAD_HOUR = 5;
