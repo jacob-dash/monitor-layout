@@ -1,4 +1,4 @@
-"""Provider boundary and crop tests; never sends screenshots to a provider."""
+"""Provider boundary, reply parsing, overlay and crop tests; never sends screenshots to a provider."""
 import io
 import json
 import subprocess
@@ -11,6 +11,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from PIL import Image
 import screen_translate as screen
 
+REPLY = json.dumps({'source_language': 'Japanese', 'blocks': [
+    {'box': [100, 100, 900, 400], 'original': 'こんにちは', 'translation': 'Hello'},
+    {'box': [100, 500, 900, 900], 'original': '世界', 'translation': 'World'}]})
+
 
 class Translation(unittest.TestCase):
     def setUp(self):
@@ -20,14 +24,27 @@ class Translation(unittest.TestCase):
         self.assertEqual(screen.selection_box((90, 50), (-5, 10), (80, 40)), (0, 10, 80, 40))
         self.assertIsNone(screen.selection_box((0, 0), (1, 30), (80, 40)))
 
-    def test_local_request_contains_image_and_target_language(self):
-        response = io.BytesIO(json.dumps({'message': {'content': ' Bonjour '}}).encode())
+    def test_local_request_contains_image_target_json_and_keep_alive(self):
+        response = io.BytesIO(json.dumps({'message': {'content': REPLY}}).encode())
         with patch.object(screen.urllib.request, 'urlopen', return_value=response) as call:
             result = screen.translate(self.image, dict(screen.DEFAULTS, target='French'))
         body = json.loads(call.call_args.args[0].data)
         self.assertIn('French', body['messages'][0]['content'])
+        self.assertIn('0-1000', body['messages'][0]['content'])
         self.assertEqual(len(body['messages'][0]['images']), 1)
-        self.assertEqual(result, 'Bonjour')
+        self.assertEqual(body['keep_alive'], screen.KEEP_ALIVE)
+        self.assertEqual(body['format'], 'json')
+        self.assertEqual(result.text, 'Hello\n\nWorld')
+        self.assertEqual(result.original, 'こんにちは\n\n世界')
+        self.assertEqual(result.source, 'Japanese')
+        self.assertEqual(result.provider, 'Local')
+        self.assertEqual(result.blocks[0]['box'], (0.1, 0.1, 0.9, 0.4))
+
+    def test_plain_text_reply_is_still_a_translation(self):
+        response = io.BytesIO(json.dumps({'message': {'content': ' Bonjour '}}).encode())
+        with patch.object(screen.urllib.request, 'urlopen', return_value=response):
+            result = screen.translate(self.image, screen.DEFAULTS)
+        self.assertEqual((result.text, result.blocks, result.source), ('Bonjour', [], ''))
 
     def test_local_error_does_not_fall_back_to_cloud(self):
         with patch.object(screen.urllib.request, 'urlopen', side_effect=OSError('offline')), \
@@ -36,6 +53,21 @@ class Translation(unittest.TestCase):
                 screen.translate(self.image, screen.DEFAULTS)
             cloud.assert_not_called()
 
+    def test_fallback_goes_to_claude_only_when_turned_on(self):
+        claude = subprocess.CompletedProcess([], 0, json.dumps({'result': REPLY}), '')
+        with patch.object(screen.urllib.request, 'urlopen', side_effect=OSError('offline')), \
+                patch.object(screen.shutil, 'which', return_value='claude.exe'), \
+                patch.object(screen.subprocess, 'run', return_value=claude) as cloud:
+            result = screen.translate(self.image, dict(screen.DEFAULTS, fallback='On'))
+        cloud.assert_called_once()
+        self.assertEqual(result.provider, 'Claude (fallback)')
+        self.assertEqual(result.text, 'Hello\n\nWorld')
+
+    def test_defaults_are_local_with_haiku_and_no_fallback(self):
+        self.assertEqual(screen.DEFAULTS['provider'], 'Local (Ollama)')
+        self.assertEqual(screen.DEFAULTS['claude_model'], 'haiku')
+        self.assertEqual(screen.DEFAULTS['fallback'], 'Off')
+
     def test_claude_only_has_read_access_and_temporary_crop_is_removed(self):
         observed = []
         def run(command, **kwargs):
@@ -43,11 +75,56 @@ class Translation(unittest.TestCase):
             self.assertTrue((observed[0] / 'selection.png').exists())
             self.assertEqual(command[command.index('--tools') + 1], 'Read')
             self.assertIn('--no-session-persistence', command)
+            self.assertIn('in pixels of this 80x40 image', command[2])
             return subprocess.CompletedProcess(command, 0, '{"result":"Hello"}', '')
         with patch.object(screen.shutil, 'which', return_value='claude.exe'), \
                 patch.object(screen.subprocess, 'run', side_effect=run):
-            self.assertEqual(screen.translate(self.image, dict(screen.DEFAULTS, provider='Claude (signed-in CLI)')), 'Hello')
+            result = screen.translate(self.image, dict(screen.DEFAULTS, provider='Claude (signed-in CLI)'))
+        self.assertEqual(result.text, 'Hello')
         self.assertFalse(observed[0].exists())
+
+    def test_claude_pixel_boxes_become_fractions(self):
+        reply = json.dumps({'source_language': 'Korean', 'blocks': [
+            {'box': [8, 4, 72, 36], 'original': '안녕', 'translation': 'Hi'}]})
+        result = screen.parse_reply(reply, (80, 40))
+        self.assertEqual(result.blocks[0]['box'], (0.1, 0.1, 0.9, 0.9))
+
+    def test_reply_in_code_fence_with_bad_boxes_and_empty_blocks(self):
+        reply = '```json\n' + json.dumps({'source_language': 'German', 'blocks': [
+            {'box': 'nowhere', 'original': 'Hallo', 'translation': 'Hello'},
+            {'box': [5, 5, 5, 5], 'original': 'Tschüss', 'translation': ''},
+            {'original': '', 'translation': ''}, 'junk']}) + '\n```'
+        result = screen.parse_reply(reply)
+        self.assertEqual(result.text, 'Hello\n\nTschüss')
+        self.assertEqual([b['box'] for b in result.blocks], [None, None])
+        self.assertEqual(screen.parse_reply('{"source_language": "", "blocks": []}').text, screen.NO_TEXT)
+
+    def test_large_images_are_shrunk_before_sending(self):
+        big = Image.new('RGBA', (4000, 1000))
+        small = screen.prepare(big)
+        self.assertEqual(small.mode, 'RGB')
+        self.assertEqual(max(small.size), screen.MAX_SIDE)
+
+    def test_overlay_covers_the_box_and_keeps_the_size(self):
+        image = Image.new('RGB', (400, 200), 'white')
+        blocks = [dict(box=(0.1, 0.1, 0.9, 0.5), original='x', translation='A rather long translated sentence '
+                       'that has to wrap over several lines'), dict(box=None, original='y', translation='z')]
+        drawn = screen.render_overlay(image, blocks, 'English')
+        self.assertEqual(drawn.size, image.size)
+        self.assertNotEqual(drawn.getpixel((200, 60)), (255, 255, 255))
+        self.assertEqual(drawn.getpixel((5, 190)), (255, 255, 255))
+
+    def test_a_box_a_line_off_snaps_to_the_text_and_a_busy_area_keeps_it(self):
+        from PIL import ImageDraw
+        image = Image.new('L', (300, 200), 255)
+        ImageDraw.Draw(image).rectangle((40, 80, 200, 110), fill=0)  # the "text"
+        self.assertEqual(screen.snap_box(image, [40, 70, 200, 100]), [37, 77, 204, 114])
+        noise = Image.effect_noise((300, 200), 120)
+        self.assertEqual(screen.snap_box(noise, [40, 60, 200, 90]), [40, 60, 200, 90])
+
+    def test_font_follows_the_target_script(self):
+        self.assertTrue(screen.font_file('Japanese').endswith('YuGothM.ttc'))
+        self.assertTrue(screen.font_file('English').endswith('segoeui.ttf'))
 
 
 if __name__ == '__main__':
