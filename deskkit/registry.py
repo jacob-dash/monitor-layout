@@ -51,6 +51,8 @@ KEYS = {
     'End': 'MonitorPrivacy.exe: black out the Market Wall (M5)',
     'Page Down': 'MonitorPrivacy.exe: black out every monitor',
     'Page Up': 'screen_translate.py: select a region to translate',
+    'Alt+Page Up': 'screen_translate.py: translate the last image again',
+    'Alt+Shift+Page Up': 'screen_translate.py: translate the clipboard image, or open the popup to drop one',
     'F24': "Nova: her mic key, pressed for you by Mouse Button 5",
     'Mouse Button 5': "nova_mic_button (bin exe or .py): Nova's mic on and off, while she runs",
     'Mouse Button 4': "librewolf_mute (bin exe): press Hang up, else Call now, in the Market Wall's calling tool while it shows; else mute the Video Viewer only, or the music window's player when no video has sound and a song plays",
