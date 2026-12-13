@@ -112,6 +112,12 @@ class Translation(unittest.TestCase):
         self.assertEqual([b['box'] for b in result.blocks], [None, None])
         self.assertEqual(screen.parse_reply('{"source_language": "", "blocks": []}').text, screen.NO_TEXT)
 
+    def test_other_box_shapes_are_understood(self):
+        for box in ([[100, 200], [500, 800]], {'x0': 100, 'y0': 200, 'x1': 500, 'y1': 800},
+                    {'x': 100, 'y': 200, 'width': 400, 'height': 600}):
+            self.assertEqual(screen._box(box, (1000, 1000)), (0.1, 0.2, 0.5, 0.8), box)
+        self.assertIsNone(screen._box({'q': 1}, (1000, 1000)))
+
     def test_large_images_are_shrunk_before_sending(self):
         big = Image.new('RGBA', (4000, 1000))
         small = screen.prepare(big)
