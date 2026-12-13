@@ -154,24 +154,36 @@ def ask_claude(image, prompt, config):
     executable = shutil.which('claude')
     if not executable:
         raise RuntimeError('Claude Code is missing. Install it and run claude auth login first.')
-    # Only the image goes into this temporary working directory; deleted after the request.
+    buf = io.BytesIO()
+    image.save(buf, format='PNG')
+    # The image goes in on stdin as a content block, so the model gets no tools at all (no file access)
+    # and nothing is written to disk. The empty working folder is deleted afterwards.
+    message = dict(type='user', message=dict(role='user', content=[
+        dict(type='image', source=dict(type='base64', media_type='image/png',
+                                       data=base64.b64encode(buf.getvalue()).decode('ascii'))),
+        dict(type='text', text=prompt)]))
+    command = [executable, '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
+               '--model', config['claude_model'], '--tools', '', '--max-turns', '1',
+               '--no-session-persistence', '--safe-mode', '--strict-mcp-config',
+               '--mcp-config', '{"mcpServers":{}}']
     with tempfile.TemporaryDirectory(prefix='screen-translate-') as folder:
-        path = Path(folder) / 'selection.png'
-        image.save(path)
-        command = [executable, '-p', 'Read selection.png with the Read tool. ' + prompt,
-                   '--model', config['claude_model'], '--output-format', 'json',
-                   '--tools', 'Read', '--allowedTools', 'Read', '--max-turns', '3',
-                   '--no-session-persistence', '--safe-mode', '--strict-mcp-config',
-                   '--mcp-config', '{"mcpServers":{}}']
-        completed = subprocess.run(command, cwd=folder, capture_output=True, text=True,
-                                   encoding='utf-8', timeout=240,
+        completed = subprocess.run(command, cwd=folder, input=json.dumps(message) + '\n', capture_output=True,
+                                   text=True, encoding='utf-8', timeout=240,
                                    creationflags=subprocess.CREATE_NO_WINDOW)
-        if completed.returncode:
-            raise RuntimeError(completed.stderr.strip() or completed.stdout.strip() or 'Claude failed.')
-        response = json.loads(completed.stdout)
-        if response.get('is_error'):
-            raise RuntimeError(response.get('result') or str(response))
-        return response.get('result', '')
+    result = None
+    for line in completed.stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get('type') == 'result':
+            result = event
+    if completed.returncode or result is None:
+        raise RuntimeError(completed.stderr.strip() or (result or {}).get('result') or
+                           completed.stdout.strip()[-500:] or 'Claude failed.')
+    if result.get('is_error'):
+        raise RuntimeError(result.get('result') or str(result))
+    return result.get('result', '')
 
 
 def translate(image, config):

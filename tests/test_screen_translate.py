@@ -54,7 +54,7 @@ class Translation(unittest.TestCase):
             cloud.assert_not_called()
 
     def test_fallback_goes_to_claude_only_when_turned_on(self):
-        claude = subprocess.CompletedProcess([], 0, json.dumps({'result': REPLY}), '')
+        claude = subprocess.CompletedProcess([], 0, json.dumps({'type': 'result', 'result': REPLY}), '')
         with patch.object(screen.urllib.request, 'urlopen', side_effect=OSError('offline')), \
                 patch.object(screen.shutil, 'which', return_value='claude.exe'), \
                 patch.object(screen.subprocess, 'run', return_value=claude) as cloud:
@@ -68,20 +68,33 @@ class Translation(unittest.TestCase):
         self.assertEqual(screen.DEFAULTS['claude_model'], 'haiku')
         self.assertEqual(screen.DEFAULTS['fallback'], 'Off')
 
-    def test_claude_only_has_read_access_and_temporary_crop_is_removed(self):
+    def test_claude_gets_no_tools_and_the_image_only_on_stdin(self):
         observed = []
         def run(command, **kwargs):
-            observed.append(Path(kwargs['cwd']))
-            self.assertTrue((observed[0] / 'selection.png').exists())
-            self.assertEqual(command[command.index('--tools') + 1], 'Read')
+            folder = Path(kwargs['cwd'])
+            observed.append(folder)
+            self.assertEqual(list(folder.iterdir()), [])
+            self.assertEqual(command[command.index('--tools') + 1], '')
             self.assertIn('--no-session-persistence', command)
-            self.assertIn('in pixels of this 80x40 image', command[2])
-            return subprocess.CompletedProcess(command, 0, '{"result":"Hello"}', '')
+            message = json.loads(kwargs['input'])
+            image, text = message['message']['content']
+            self.assertEqual(image['source']['media_type'], 'image/png')
+            self.assertIn('in pixels of this 80x40 image', text['text'])
+            out = '\n'.join([json.dumps({'type': 'system', 'tools': []}),
+                             json.dumps({'type': 'result', 'is_error': False, 'result': 'Hello'})])
+            return subprocess.CompletedProcess(command, 0, out, '')
         with patch.object(screen.shutil, 'which', return_value='claude.exe'), \
                 patch.object(screen.subprocess, 'run', side_effect=run):
             result = screen.translate(self.image, dict(screen.DEFAULTS, provider='Claude (signed-in CLI)'))
         self.assertEqual(result.text, 'Hello')
         self.assertFalse(observed[0].exists())
+
+    def test_claude_error_result_is_raised(self):
+        out = json.dumps({'type': 'result', 'is_error': True, 'result': 'Not logged in'})
+        with patch.object(screen.shutil, 'which', return_value='claude.exe'), \
+                patch.object(screen.subprocess, 'run', return_value=subprocess.CompletedProcess([], 1, out, '')):
+            with self.assertRaisesRegex(RuntimeError, 'Not logged in'):
+                screen.translate(self.image, dict(screen.DEFAULTS, provider='Claude (signed-in CLI)'))
 
     def test_claude_pixel_boxes_become_fractions(self):
         reply = json.dumps({'source_language': 'Korean', 'blocks': [
