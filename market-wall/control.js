@@ -44,7 +44,7 @@
       return row;
     }));
     // The site fields follow the saved values, except while one of them is being typed in.
-    if (!$('site').contains(document.activeElement)) { $('site-name').value = state.site?.name || ''; $('site-url').value = state.site?.url || ''; }
+    if (!$('site').contains(document.activeElement)) { $('site-name').value = state.site?.name || ''; $('site-url').value = state.site?.url || ''; $('site-width').value = state.site?.width || ''; }
     for (const row of $('results').children) if (row.dataset.symbol) row.classList.toggle('have', state.symbols.some((entry) => entry.symbol === row.dataset.symbol));
   }
 
@@ -70,7 +70,7 @@
     event.preventDefault();
     document.activeElement?.blur();
     const url = $('site-url').value.trim();
-    run({ do: 'site', name: $('site-name').value.trim(), url }, url ? 'Site saved' : 'Site button removed');
+    run({ do: 'site', name: $('site-name').value.trim(), url, width: $('site-width').value.trim() || null }, url ? 'Site saved' : 'Site button removed');
   };
   $('open').onclick = () => run({ do: 'open' }, 'Wall window opened');
 

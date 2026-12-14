@@ -31,9 +31,10 @@
   <form id="site" class="search site">
     <input id="site-name" placeholder="Name" maxlength="20" autocomplete="off" aria-label="Name of the site">
     <input id="site-url" placeholder="https://..." autocomplete="off" spellcheck="false" aria-label="Address of the site">
+    <input id="site-width" class="width" type="number" min="600" max="2560" step="10" placeholder="Width" title="Layout width in pixels: the page is zoomed out until it is this wide. Empty: 1440. Smaller shows it larger." aria-label="Layout width of the site in pixels">
     <button type="submit" class="primary">Save</button>
   </form>
-  <p class="hint">One web site, a work tool for example, shown over the chart tiles in a window of its own with no browser bar; the strip above and the movers stay in view. The small button left of Nova on the wall opens it and, pressed again, brings the charts back. It keeps its own sign-in and is not part of Edge. Change the address here at any time; leave it empty to remove the button.</p>
+  <p class="hint">One web site, a work tool for example, shown over the chart tiles in a window of its own with no browser bar; the strip above and the movers stay in view. The small button left of Nova on the wall opens it and, pressed again, brings the charts back. It keeps its own sign-in and is not part of Edge. Change the address here at any time; leave it empty to remove the button. Width is the page width it is laid out at (empty: 1440, zoomed out to fit); a site made for the space, like the CRM at about 1200, reads larger with less.</p>
   <p class="hint">Drag a row to change the order. The wall fits up to twenty-four tiles and arranges them by itself.</p>
 </main>
 <div id="toast" role="status" aria-live="polite"></div>

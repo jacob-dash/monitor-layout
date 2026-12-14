@@ -623,9 +623,13 @@ def _follow_app(view):
 # which reads the count of such asks with the rest of the state, presses the page's own button and says
 # whether there was one to press (/api/called). The mouse helper waits for that answer: with no button to
 # press (the page is elsewhere) the press mutes the video as it always did.
-# The buttons a press looks for, first found first: during a call it hangs up, otherwise it calls. Their words
-# on the page, whatever their case, and what the mouse helper is told was done.
-CALL_BUTTONS = (('Hang up', 'hangup'), ('Call now', 'call'))
+# The buttons a press looks for, first found first, and what the mouse helper is told was done. A '#name' is the
+# button's element id (the CRM's Call, crm.spherein.space's Leads screen, is #call-btn: renaming it there breaks
+# this); anything else is the button's words on the page, whatever their case. The CRM has no hang-up of its own
+# (the call is on the phone, through BlueDial): while it is on a call its Call is disabled, nothing is pressed and
+# the press mutes the video as usual. The words are for any other calling tool: during a call it hangs up,
+# otherwise it calls.
+CALL_BUTTONS = (('#call-btn', 'call'), ('Hang up', 'hangup'), ('Call now', 'call'))
 CALL_LOG = BASE / 'market-wall-call.log'  # one line per press: what the page had, and whether it was pressed
 # Returns what it found as well as whether it pressed, so a press that only muted can be told apart from one
 # that never reached the page. With click false (a dry run) it looks and presses nothing.
@@ -644,7 +648,7 @@ PRESS_CALL = """((click) => {
   const usable = one => !one.disabled && one.getAttribute('aria-disabled') !== 'true' && one.getClientRects().length;
   let found = 0, button = null, action = null;
   for (const [words, doing] of wanted) {
-    const named = all.filter(one => names(one).includes(words));
+    const named = all.filter(one => words.startsWith('#') ? one.id === words.slice(1) : names(one).includes(words));
     found += named.length;
     button = named.find(usable);
     if (button) { action = doing; break; }
@@ -655,12 +659,14 @@ PRESS_CALL = """((click) => {
   return {pressed: !!(button && click), action, found, usable: !!button, page: location.href,
           frames: document.querySelectorAll('iframe').length, ready: document.readyState,
           buttons: all.length, near: found ? undefined : near};
-})(%%s)""" % json.dumps([[words.lower(), doing] for words, doing in CALL_BUTTONS])
+})(%%s)""" % json.dumps([[words if words.startswith('#') else words.lower(), doing] for words, doing in CALL_BUTTONS])
 CALL_WAIT = 1.5  # seconds the wall waits for the site window's answer; the window looks four times a second
 # The site window only covers the chart tiles, about 1080 CSS pixels wide, where a web app lays itself out as
 # for a small laptop or tablet (names cut short, headers wrapped). It is zoomed out until its page is at least
-# this wide, the layout it has in a full-width browser.
+# this wide, the layout it has in a full-width browser. A site that lays itself out well at the tiles' own width
+# (the CRM does) is given a smaller "width" on the control page and is then shown at full size; never zoomed in.
 SITE_WIDTH = 1440
+SITE_WIDTHS = (600, 2560)  # the layout widths the control page takes
 # Parked off the screen, the site is only told to use less memory once it has been out of sight this long, so a
 # quick swap back to it is not slowed by paged-out memory.
 SITE_THRIFTY_AFTER = 300
@@ -897,7 +903,8 @@ def run_site(kind='site'):
                 thrifty = low
             # Zoomed out to a desktop-width layout (tiles are in the wall's CSS pixels, the same scale as the site's).
             # Rounded down, so the page is never left a few pixels short of the width it needs.
-            want = math.floor(min(1.0, tiles['width']/(MUSIC_WIDTH if player else SITE_WIDTH))*100)/100 if tiles.get('width') else 1.0
+            wide = MUSIC_WIDTH if player else (saved.get('site') or {}).get('width') or SITE_WIDTH
+            want = math.floor(min(1.0, tiles['width']/wide)*100)/100 if tiles.get('width') else 1.0
             if want != zoomed and wallwindow.zoom(site, want):
                 zoomed = want
             wallwindow.fill(site)
@@ -965,7 +972,15 @@ def act(request):
             url, name = str(request.get('url', '')).strip(), str(request.get('name', '')).strip()[:20] or 'Site'
             if url and not re.fullmatch(r'https?://[^\s"<>]{3,500}', url):
                 raise ValueError('The address has to start with https:// or http://')
-            state['site'] = dict(name=name, url=url)
+            width = request.get('width') or None  # the layout width the page is zoomed out to; none: SITE_WIDTH
+            if width is not None:
+                try:
+                    width = int(width)
+                except (TypeError, ValueError):
+                    width = 0
+                if not SITE_WIDTHS[0] <= width <= SITE_WIDTHS[1]:
+                    raise ValueError(f'The layout width is a number of pixels from {SITE_WIDTHS[0]} to {SITE_WIDTHS[1]}, or empty.')
+            state['site'] = dict(name=name, url=url, **(dict(width=width) if width else {}))
             if not url and state.get('view') == 'site':
                 state['view'] = 'wall'
         else:
