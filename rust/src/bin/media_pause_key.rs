@@ -1,6 +1,6 @@
 //! Map the physical Pause key to play/pause of the video being watched, without changing focus.
 //!
-//! A video showing in the Video Viewer (binideo_viewer.exe) comes first and is asked directly.
+//! A video showing in the Video Viewer (bin\video_viewer.exe) comes first and is asked directly.
 //!
 //! The key is taken system-wide, so no other window ever sees it. A video open in LibreWolf is toggled
 //! through the Fill Browser Video add-on, which asks this helper for key presses over a local connection
@@ -254,26 +254,33 @@ fn serve(bridge: Arc<Bridge>, port: u16) -> std::io::Result<()> {
 
 // ---- the Video Viewer ----
 
-/// Ask the Video Viewer (binideo_viewer.exe) something over its local link; None when it is not running.
+/// Ask the Video Viewer (bin\video_viewer.exe) something over its local link; None when it is not running.
 fn viewer(path: &str) -> Option<Value> {
     let address = std::net::SocketAddr::from(([127, 0, 0, 1], VIEWER_PORT));
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_millis(300)).ok()?;
     stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
-    let request = format!(
-        "POST {path} HTTP/1.1
-Host: 127.0.0.1
-Origin: moz-extension://pause-key
-Content-Length: 2
-Connection: close
-
-{{}}"
-    );
-    stream.write_all(request.as_bytes()).ok()?;
+    stream.write_all(viewer_request(path).as_bytes()).ok()?;
     let mut answer = String::new();
     let _ = stream.read_to_string(&mut answer);
-    serde_json::from_str(answer.split_once("
+    viewer_answer(&answer)
+}
 
-")?.1).ok()
+/// The request the viewer's link takes: a POST from an add-on origin with an empty JSON body.
+fn viewer_request(path: &str) -> String {
+    format!(
+        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: moz-extension://pause-key\r\n\
+         Content-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+    )
+}
+
+/// The JSON body of the viewer's answer, if it answered 200.
+fn viewer_answer(answer: &str) -> Option<Value> {
+    let (head, body) = answer.split_once("\r\n\r\n").or_else(|| answer.split_once("\n\n"))?;
+    let status = head.lines().next()?;
+    if status.split_whitespace().nth(1) != Some("200") {
+        return None;
+    }
+    serde_json::from_str(body.trim()).ok()
 }
 
 /// A video showing in the viewer is the one the key is for, whichever window has the keyboard and
@@ -761,5 +768,58 @@ mod tests {
         assert_eq!(bridge.toggle(), Some(false));
         assert_eq!(add_on.join().unwrap(), Some(1));
         assert_eq!(bridge.next(Duration::from_millis(50)), None); // the press is not handed out twice
+    }
+
+    #[test]
+    fn viewer_request_is_proper_http() {
+        let request = viewer_request("/pause");
+        let (head, body) = request.split_once("\r\n\r\n").expect("head ends with a blank CRLF line");
+        assert!(head.starts_with("POST /pause HTTP/1.1\r\n"));
+        assert!(!head.replace("\r\n", "").contains('\n'), "no bare line feeds");
+        assert!(head.contains("\r\nOrigin: moz-extension://"));
+        assert!(head.contains("\r\nContent-Length: 2"));
+        assert_eq!(body, "{}");
+    }
+
+    #[test]
+    fn viewer_answer_reads_the_viewers_crlf_reply() {
+        // The shape the viewer's own reply() writes; the old reader looked for "\n\n" and never found it.
+        let answer = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 35\r\n\
+                      Cache-Control: no-store\r\nConnection: close\r\n\r\n{\"status\":\"playing\",\"paused\":false}";
+        let body = viewer_answer(answer).expect("body parsed");
+        assert_eq!(body["status"], "playing");
+        assert_eq!(body["paused"], false);
+        assert_eq!(viewer_answer("HTTP/1.1 403 Forbidden\r\n\r\n{}"), None);
+        assert_eq!(viewer_answer(""), None);
+    }
+
+    #[test]
+    fn a_press_reaches_a_live_viewer_link() {
+        // A stand-in for the viewer's link on a spare port, answering the way the real one does.
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut out = stream.try_clone().unwrap();
+            let mut input = BufReader::new(stream);
+            let mut line = String::new();
+            input.read_line(&mut line).unwrap();
+            loop {
+                let mut header = String::new();
+                input.read_line(&mut header).unwrap();
+                if header.trim_end().is_empty() {
+                    break;
+                }
+            }
+            reply(&mut out, "200 OK", &json!({"status": "playing", "paused": false}), Some("moz-extension://x"), true)
+                .unwrap();
+            line
+        });
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream.write_all(viewer_request("/pause").as_bytes()).unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        assert_eq!(server.join().unwrap(), "POST /pause HTTP/1.1\r\n");
+        assert_eq!(viewer_answer(&answer).unwrap()["paused"], false);
     }
 }
