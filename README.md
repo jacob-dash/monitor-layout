@@ -78,7 +78,7 @@ A local server on `http://localhost:8792` and a borderless WebView2 window in th
 - **Movers.** Yahoo's top gainers, losers and most active, each scrolling on its own.
 - **Live.** Crypto ticks from Coinbase, everything else from Yahoo's streaming feed, pushed to the page over server-sent events.
 - **Nova.** The heart in the strip shows my voice assistant's state; click it to swap her page in.
-- **Site button.** Swaps one chosen web site in over the charts, kept in its own window and profile so calls survive wall restarts.
+- **Site button.** Swaps one chosen web site in over the charts (my CRM's calling screen, `https://crm.spherein.space/#leads`), kept in its own window and profile so calls survive wall restarts. Its optional layout width (1200 for the CRM, which is laid out for the tile area) sets how far the page is zoomed out; empty means 1440.
 - **Music button.** Shows my self-hosted music player over the charts in a window of its own. It keeps playing behind the charts; the button is green while a song plays and names it, and a right-click plays or pauses.
 
 The control page is the Markets tab in NewsMap (or `http://localhost:8792`). Choices are saved in `market-wall-state.json`.
@@ -141,7 +141,7 @@ Press **Page Up**, drag a rectangle around text on any monitor, and release. A p
 ## Hotkeys
 
 - **Pause key** plays or pauses video in LibreWolf only, without moving focus (through the add-on when possible, otherwise LibreWolf's media session).
-- **Mouse Button 4** mutes and unmutes the Video Viewer only. While the Market Wall shows its calling tool, a press instead clicks the page's **Hang up** during a call or its **Call now** otherwise, and leaves the viewer's sound alone; with neither button on the page it mutes as usual. Modifier keys always pass through.
+- **Mouse Button 4** mutes and unmutes the Video Viewer only. While the Market Wall shows its calling tool, a press instead clicks the page's call button and leaves the viewer's sound alone: the CRM's **Call** (`#call-btn`, which hands the number to the phone app), or on another tool its **Hang up** during a call or **Call now** otherwise. With no such button to press (the CRM while it is on a call, or another page) it mutes as usual. Modifier keys always pass through.
 - **Mouse Button 5** toggles Nova's listening while she runs, and is a normal Forward button when she doesn't. Modifier keys always pass through.
 
 ## Look and feel

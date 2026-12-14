@@ -1,6 +1,9 @@
 """The Market Wall's own logic: run with  python -m unittest discover tests  from the Pepsi folder. Nothing
 here reaches the network or the running wall, and the saved state file is never touched."""
 import copy
+import json
+import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -99,6 +102,18 @@ class Actions(unittest.TestCase):
         wall.act(dict(do='site', name='Work', url='https://example.com/calls'))
         wall.act(dict(do='view', view='site'))
         self.assertEqual(wall.state['view'], 'site')
+
+    def test_the_site_can_have_a_layout_width(self):
+        wall.act(dict(do='site', name='CRM', url='https://crm.example.com/#leads', width='1200'))
+        self.assertEqual(wall.state['site'], dict(name='CRM', url='https://crm.example.com/#leads', width=1200))
+        for wrong in ('wide', 100, 5000, -1200):
+            with self.assertRaises(ValueError):
+                wall.act(dict(do='site', name='CRM', url='https://crm.example.com/', width=wrong))
+        self.assertEqual(wall.state['site']['width'], 1200)  # a refused change keeps what was there
+        wall.act(dict(do='site', name='CRM', url='https://crm.example.com/', width=None))
+        self.assertNotIn('width', wall.state['site'])  # empty: the default zoom-out to SITE_WIDTH
+        wall.act(dict(do='site', name='CRM', url='https://crm.example.com/', width=''))
+        self.assertNotIn('width', wall.state['site'])
 
     def test_the_wallet_button_starts_exodus_only_when_it_has_no_window(self):
         asked, kept = [], (wall.appwindow.show_or_start, wall.appwindow.windows_of)
@@ -360,6 +375,53 @@ class CallButton(unittest.TestCase):
     def test_an_old_answer_does_not_count_for_a_new_ask(self):
         wall.call_answered(wall.calls['asked'], True)
         self.assertFalse(wall.ask_call(wait=0.05)[0])
+
+
+# A stand-in page for PRESS_CALL: just enough of the DOM (buttons with ids, words, disabled) to run the script
+# the site window runs, in node. Prints what the script returned and which buttons were clicked.
+FAKE_PAGE = r"""
+const page = JSON.parse(process.argv[2]), clicked = [];
+const button = b => ({ id: b.id || '', disabled: !!b.disabled, innerText: b.text, textContent: b.text, tagName: 'BUTTON',
+  getAttribute: name => name === 'aria-label' ? (b.label || null) : null, getClientRects: () => [1],
+  matches: sel => sel.includes('button'), click: () => clicked.push(b.id || b.text), shadowRoot: null });
+const all = page.map(button);
+globalThis.document = { querySelectorAll: sel => sel === '*' ? all : [], readyState: 'complete' };
+globalThis.location = { href: 'https://crm.example.com/#leads' };
+const result = eval(process.argv[1]);
+console.log(JSON.stringify({ result, clicked }));
+"""
+
+
+@unittest.skipUnless(shutil.which('node'), 'node is not on PATH')
+class CallButtonScript(unittest.TestCase):
+    """The script the site window runs on a press, against stand-in pages: the CRM's Call by its id, words else."""
+    def press(self, page, click=True):
+        script = wall.PRESS_CALL % ('true' if click else 'false')
+        out = subprocess.run(['node', '-e', FAKE_PAGE, script, json.dumps(page)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return json.loads(out.stdout)
+
+    def test_the_crm_call_button_is_pressed_by_its_id(self):
+        seen = self.press([dict(text='Call back'), dict(id='call-btn', text='Call'), dict(text='Skip')])
+        self.assertEqual(seen['clicked'], ['call-btn'])
+        self.assertEqual(seen['result']['action'], 'call')
+
+    def test_a_crm_on_a_call_has_nothing_to_press(self):
+        # Its Call is disabled ("On the phone") and it has no hang-up: the press mutes the video instead.
+        seen = self.press([dict(id='call-btn', text='On the phone', disabled=True), dict(text='Call back')])
+        self.assertEqual(seen['clicked'], [])
+        self.assertFalse(seen['result']['pressed'])
+        self.assertEqual(seen['result']['found'], 1)
+
+    def test_a_dry_run_presses_nothing(self):
+        seen = self.press([dict(id='call-btn', text='Call')], click=False)
+        self.assertEqual(seen['clicked'], [])
+        self.assertTrue(seen['result']['usable'])
+
+    def test_other_tools_still_go_by_their_words(self):
+        self.assertEqual(self.press([dict(text='Hang up'), dict(text='Call now')])['clicked'], ['Hang up'])
+        self.assertEqual(self.press([dict(text='CALL NOW')])['clicked'], ['CALL NOW'])
+        self.assertEqual(self.press([dict(text='Call')])['clicked'], [])  # words alone must match whole
 
 
 def chart(price):
