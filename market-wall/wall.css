@@ -10,15 +10,19 @@
 }
 html, body { height: 100%; margin: 0; background: var(--surface); color: var(--text); overflow: hidden;
              font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
-body { display: grid; grid-template-columns: minmax(0, 1fr) clamp(170px, 15.5vw, 220px); grid-template-rows: auto minmax(0, 1fr); gap: 1px; background: var(--line); }
+body { display: grid; grid-template-columns: minmax(0, 1fr) clamp(170px, 15.5vw, 220px); grid-template-rows: auto auto minmax(0, 1fr); gap: 1px; background: var(--line); }
+/* Row 1 the strip, across; below it the chart tiles on the left (rows 2-3), and on the right the app dock (row 2)
+   over the movers (row 3). */
+#grid { grid-column: 1; grid-row: 2 / 4; }
+#apps { grid-column: 2; grid-row: 2; }
+#side { grid-column: 2; grid-row: 3; }
 .up { color: var(--up); } .down { color: var(--down); }
 
 /* ---- The strip: two bands on one grid of ten equal columns ------------------------------------------------
    First band: the ten futures and macro numbers, a quiet capital label over the price (left) and the day's
-   change (right). Second band, lower: breadth under the first two columns, the eleven sectors as heat cells,
-   then the square buttons. The buttons take their width from the sectors (--site is the site button's,
-   0 while there is none), and the breadth cell is worked out so it still ends exactly under the second column. */
-#strip { grid-column: 1 / -1; min-width: 0; background: var(--surface); display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto auto auto; }
+   change (right). Second band, lower: breadth under the first two columns, then the eleven sectors as heat
+   cells across the rest. (The app buttons are not here: they have a dock of their own over the movers.) */
+#strip { grid-column: 1 / -1; grid-row: 1; min-width: 0; background: var(--surface); display: grid; grid-template-columns: minmax(0, 1fr); }
 #strip-data { display: contents; }
 .futures { grid-column: 1 / -1; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); border-bottom: 1px solid var(--line); }
 .fut { padding: 6px 11px 5px; border-right: 1px solid var(--line); min-width: 0; white-space: nowrap; overflow: hidden; }
@@ -32,7 +36,7 @@ body { display: grid; grid-template-columns: minmax(0, 1fr) clamp(170px, 15.5vw,
 .fut .p { font-size: 14.5px; }
 .fut .c { font-size: 12px; }
 
-.breadth { grid-column: 1; display: grid; align-items: center; grid-template-columns: calc((100% + var(--site, 0px) + 112px) / 5) minmax(0, 1fr);
+.breadth { grid-column: 1; display: grid; align-items: center; grid-template-columns: 20% minmax(0, 1fr);
            font-size: 11px; white-space: nowrap; overflow: hidden; }
 .bcell, .sec { display: flex; align-items: center; justify-content: space-between; gap: 4px; height: 25px; box-sizing: border-box; min-width: 0; overflow: hidden; }
 /* Breadth: the members up in green and those down in red, and along the foot of the cell a hairline split
@@ -49,44 +53,37 @@ body { display: grid; grid-template-columns: minmax(0, 1fr) clamp(170px, 15.5vw,
 .sec .l { color: #c9c3b9; }
 .sec b { font-weight: 600; font-variant-numeric: tabular-nums; }
 
-/* The square buttons at the end of the second band. #site: a web site of your choice (set on the control
-   page) shown over the chart tiles in a window of its own; orange while it is up. #swap: Nova. Her heart's
-   colour is what she is doing (green and filled while she listens, amber while she is busy, red and hollow
-   when she cannot hear, grey while she is not there); the note under the pointer says it in words. */
-#wallet, #obs, #site, #music, #swap { grid-row: 2; width: 28px; height: 25px; margin: 0; padding: 0 0 1px; display: grid; place-items: center; border: 0;
-               background: none; cursor: pointer; transition: background .2s, color .2s; }
-/* #wallet and #obs, the first two: the Exodus window, or OBS, over the chart tiles; orange while it is up. */
-#wallet { grid-column: 2; border-left: 1px solid var(--line); color: #c9c3b9; }
-#obs { grid-column: 3; border-left: 1px solid var(--line); color: #c9c3b9; }
-#wallet svg, #obs svg, #site svg, #music svg, #swap svg { display: block; width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round;
-                       stroke-linejoin: round; transition: fill .2s; }
-#site { grid-column: 4; border-left: 1px solid var(--line); color: #c9c3b9; }
-#site[hidden] { display: none; }
-#wallet.on, #obs.on, #site.on, #music.on { background: rgba(217, 119, 87, .18); color: var(--accent); }
-/* Green and filled while OBS is streaming or recording, whichever view is up. */
-#obs.live { color: var(--up); background: rgba(127, 191, 143, .16); }
-#obs.live svg circle + circle { fill: currentColor; }
-/* #music: the music site's player over the chart tiles; orange while it is up, green and filled while a song
-   plays, whichever view is up. */
-#music { grid-column: 5; border-left: 1px solid var(--line); color: #c9c3b9; }
-#music.live { color: var(--up); background: rgba(127, 191, 143, .16); }
-#music.live svg circle { fill: currentColor; }
-#swap { grid-column: 6; border-left: 1px solid var(--line); color: var(--muted); }
-#swap.on { color: var(--up); } #swap.busy { color: var(--accent); } #swap.off { color: var(--down); }
+/* The app dock: a row of rounded tiles over the movers, as wide as their column. #wallet: Exodus, #obs: OBS,
+   #site: a web site of your choice (set on the control page; hidden while there is none), #music: the music
+   player, each shown over the chart tiles in a window of its own, and orange while it is up. #swap: Nova. Her
+   heart's colour is what she is doing (green and filled while she listens, amber while she is busy, red and
+   hollow when she cannot hear, grey while she is not there); the note under the pointer says it in words. */
+#apps { position: relative; display: flex; gap: 5px; padding: 6px 8px; background: var(--surface); }
+#apps button { flex: 1 1 0; min-width: 0; height: 30px; margin: 0; padding: 0; display: grid; place-items: center;
+               border: 1px solid #34322e; border-radius: 8px; background: #2a2926; color: #c9c3b9; cursor: pointer;
+               transition: background .2s, color .2s, border-color .2s; }
+#apps button[hidden] { display: none; }
+#apps svg { display: block; width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round;
+            stroke-linejoin: round; transition: fill .2s; }
+#apps button:hover { background: #312f2b; border-color: var(--edge); color: var(--text); }
+#apps button:active { background: var(--accent-press); }
+#apps button.on:not(#swap) { background: rgba(217, 119, 87, .16); border-color: rgba(217, 119, 87, .45); color: var(--accent); }
+/* Green and filled while OBS is streaming or recording, or a song plays, whichever view is up. */
+#obs.live, #music.live { color: var(--up); background: rgba(127, 191, 143, .13); border-color: rgba(127, 191, 143, .4); }
+#obs.live svg circle + circle, #music.live svg circle { fill: currentColor; }
+#apps #swap { color: var(--muted); }
+#apps #swap.on { color: var(--up); } #apps #swap.busy { color: var(--accent); } #apps #swap.off { color: var(--down); }
 #swap.on svg, #swap.busy svg { fill: currentColor; }
-#wallet:hover, #obs:hover, #site:hover, #music:hover, #swap:hover { background: var(--accent-faint); color: var(--accent); }
-#wallet:active, #obs:active, #site:active, #music:active, #swap:active { background: var(--accent-press); }
 /* Why a click on the heart did nothing (she is not running), for a few seconds. */
-/* The thin strip while Exodus is up (wall.js): no futures band, and one band of sectors and buttons exactly as
+/* The thin strip while Exodus is up (wall.js): no futures band, and one band of breadth and sectors exactly as
    tall as the room Exodus leaves (--compact, 10-18px). Words are sized to the band and centred without the
    usual bottom padding, so a short band still shows them whole. */
 body.compact .futures { display: none; }
-body.compact #wallet, body.compact #obs, body.compact #site, body.compact #music, body.compact #swap { grid-row: 1; }  /* beside the sectors: one band */
-body.compact .bcell, body.compact .sec, body.compact #wallet, body.compact #obs, body.compact #site, body.compact #music, body.compact #swap { height: var(--compact, 18px); padding-bottom: 0; }
+body.compact .bcell, body.compact .sec { height: var(--compact, 18px); padding-bottom: 0; }
 body.compact .bcell .l, body.compact .bcell .v, body.compact .sec { font-size: clamp(8.5px, calc(var(--compact, 18px) - 7px), 10px); line-height: 1; }
 body.compact .bcell .l { letter-spacing: .03em; }
-body.compact #wallet svg, body.compact #obs svg, body.compact #site svg, body.compact #music svg, body.compact #swap svg { width: min(12px, calc(var(--compact, 18px) - 3px)); height: min(12px, calc(var(--compact, 18px) - 3px)); }
-#swap-note { position: fixed; top: 72px; right: 6px; z-index: 2; padding: 6px 10px; border-radius: 6px; background: var(--raised);
+/* Under the dock, at its right end (the heart). */
+#swap-note { position: absolute; top: calc(100% + 4px); right: 8px; z-index: 2; white-space: nowrap; padding: 6px 10px; border-radius: 6px; background: var(--raised);
              border: 1px solid var(--edge); font-size: 12px; }
 /* Nova's page, over the whole wall while the view is "nova". */
 #nova { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; z-index: 3; background: var(--canvas); }

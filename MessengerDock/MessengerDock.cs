@@ -74,7 +74,28 @@ namespace MessengerDock {
         [DllImport("shell32.dll", CharSet=CharSet.Unicode)] public static extern int SetCurrentProcessExplicitAppUserModelID(string id);
         [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd,System.Text.StringBuilder name,int maximum);
         public static string ClassName(IntPtr hwnd) { var name=new System.Text.StringBuilder(128); return GetClassName(hwnd,name,name.Capacity)>0?name.ToString():""; }
+        [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+        [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+        [DllImport("kernel32.dll", CharSet=CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr process, int flags, System.Text.StringBuilder name, ref int size);
+        // Find and Matches ask this for every top-level window on every 750 ms poll. Process.MainModule walked
+        // the whole module list (and threw for protected processes) each time: while a tab waited for an app
+        // that was restarting itself (Telegram after an update), the dock's UI thread sat at 100 % for the
+        // 35 s attach window and Windows closed it as hung. QueryFullProcessImageName is one cheap call.
         public static string Exe(IntPtr hwnd) {
+            int pid; GetWindowThreadProcessId(hwnd, out pid);
+            return ProcessExe(pid);
+        }
+        public static string ProcessExe(int pid) {
+            if(pid<=0) return "";
+            var process=OpenProcess(0x1000,false,pid); // PROCESS_QUERY_LIMITED_INFORMATION
+            if(process==IntPtr.Zero) return "";
+            try { var name=new System.Text.StringBuilder(1024); int size=name.Capacity; return QueryFullProcessImageName(process,0,name,ref size)?name.ToString(0,size):""; }
+            finally { CloseHandle(process); }
+        }
+        // The path the process was started from, which survives a rename of the running exe (unlike Exe).
+        // Only the dock's own instance checks use it: the exe swap renames the running dock first, and the
+        // new build must still find and --close it. Slow; call it last in a filter.
+        public static string LaunchedExe(IntPtr hwnd) {
             int pid; GetWindowThreadProcessId(hwnd, out pid);
             try { using (var p = Process.GetProcessById(pid)) return p.MainModule.FileName; } catch { return ""; }
         }
@@ -122,7 +143,7 @@ namespace MessengerDock {
             if(!Matches())return false;
             var h=new IntPtr(Handle);
             var holder=(Native.GetStyle(h,-16).ToInt64()&0x40000000L)!=0?Native.GetParent(h):Native.GetStyle(h,-8);
-            return holder!=IntPtr.Zero && Native.IsWindow(holder) && String.Equals(Native.Exe(holder),Application.ExecutablePath,StringComparison.OrdinalIgnoreCase);
+            return holder!=IntPtr.Zero && Native.IsWindow(holder) && String.Equals(Native.LaunchedExe(holder),Application.ExecutablePath,StringComparison.OrdinalIgnoreCase);
         }
         public void Restore(bool show=true) {
             if (!Matches()) return;
@@ -1053,7 +1074,7 @@ namespace MessengerDock {
         public static int PhoenixProcessId(DiscordProfile profile) {
             foreach(var process in Process.GetProcesses()) using(process) {
                 if(!PhoenixNames.Any(n=>String.Equals(process.ProcessName+".exe",n,StringComparison.OrdinalIgnoreCase)))continue;
-                try{if(MatchesProfile(profile,process.MainModule.FileName))return process.Id;}catch{}
+                if(MatchesProfile(profile,Native.ProcessExe(process.Id)))return process.Id;
             }
             return 0;
         }
@@ -1200,7 +1221,7 @@ namespace MessengerDock {
         }
         public static bool IsIsolatedProcess(DiscordProfile profile,int processId) {
             if(String.IsNullOrEmpty(profile.InstanceId)||profile.InstanceProcessId!=processId||profile.InstanceProcessStartUtcTicks==0)return false;
-            try {using(var process=Process.GetProcessById(processId))return !process.HasExited && process.StartTime.ToUniversalTime().Ticks==profile.InstanceProcessStartUtcTicks && MatchesProfile(profile,process.MainModule.FileName);}catch{return false;}
+            try {using(var process=Process.GetProcessById(processId))return !process.HasExited && process.StartTime.ToUniversalTime().Ticks==profile.InstanceProcessStartUtcTicks && MatchesProfile(profile,Native.ProcessExe(processId));}catch{return false;}
         }
         public static void InitializeDiscordData(string directory) {
             // Let the desktop client choose its normal startup route. Forcing
@@ -1288,10 +1309,12 @@ namespace MessengerDock {
                 return phone;
             }
             var matches=new List<IntPtr>();
+            var exes=new Dictionary<int,string>(); // one lookup per process, not per window
             Native.EnumWindows((h,d)=>{
-                string executable=Native.Exe(h);
-                bool match=index==1?String.Equals(Path.GetFileNameWithoutExtension(executable),"Telegram",StringComparison.OrdinalIgnoreCase):MatchesProfile(profiles[index],executable);
                 int processId;Native.GetWindowThreadProcessId(h,out processId);
+                string executable;
+                if(!exes.TryGetValue(processId,out executable)) exes[processId]=executable=Native.ProcessExe(processId);
+                bool match=index==1?String.Equals(Path.GetFileNameWithoutExtension(executable),"Telegram",StringComparison.OrdinalIgnoreCase):MatchesProfile(profiles[index],executable);
                 // A Phoenix account runs from its own folder, so its path alone identifies it.
                 if(index!=1 && match && !profiles[index].Phoenix) {
                     if(!String.IsNullOrEmpty(profiles[index].InstanceId))match=IsIsolatedProcess(profiles[index],processId);
@@ -1954,7 +1977,7 @@ namespace MessengerDock {
                 bool delivered=false;
                 Native.EnumWindows((h,d)=>{
                     int pid; Native.GetWindowThreadProcessId(h,out pid);
-                    if(pid!=Process.GetCurrentProcess().Id && Native.GetStyle(h,-8)==IntPtr.Zero && (args[0]=="--close" || openPhone || Native.IsWindowVisible(h)) && (Native.GetStyle(h,-16).ToInt64()&0x000f0000)==0x000f0000 && String.Equals(Native.Exe(h),Application.ExecutablePath,StringComparison.OrdinalIgnoreCase)) {
+                    if(pid!=Process.GetCurrentProcess().Id && Native.GetStyle(h,-8)==IntPtr.Zero && (args[0]=="--close" || openPhone || Native.IsWindowVisible(h)) && (Native.GetStyle(h,-16).ToInt64()&0x000f0000)==0x000f0000 && String.Equals(Native.LaunchedExe(h),Application.ExecutablePath,StringComparison.OrdinalIgnoreCase)) {
                         int tabIndex;
                         if(args[0]=="--close-tab") { if(args.Length<2 || !Int32.TryParse(args[1],out tabIndex)) return false; Native.SendMessage(h,0x8003,new IntPtr(tabIndex),IntPtr.Zero); }
                         else Native.SendMessage(h,args[0]=="--close"?0x8002u:0x8001u,new IntPtr(openPhone?3:args.Length>1 && args[1].Equals("telegram",StringComparison.OrdinalIgnoreCase)?1:args.Length>1 && args[1].Equals("mail",StringComparison.OrdinalIgnoreCase)?2:args.Length>1 && args[1].Equals("t3",StringComparison.OrdinalIgnoreCase)?4:args.Length>1 && WebSites.Find(args[1].ToLowerInvariant())!=null?10+Array.IndexOf(WebSites.All,WebSites.Find(args[1].ToLowerInvariant())):0),IntPtr.Zero);
@@ -1970,7 +1993,7 @@ namespace MessengerDock {
             bool first;
             using(var mutex=new Mutex(true,"Local\\Pepsi.MessengerDock",out first)) {
                 if(!first) {
-                    Native.EnumWindows((h,d)=>{int pid;Native.GetWindowThreadProcessId(h,out pid);if(pid!=Process.GetCurrentProcess().Id && Native.GetStyle(h,-8)==IntPtr.Zero && (Native.GetStyle(h,-16).ToInt64()&0x000f0000)==0x000f0000 && String.Equals(Native.Exe(h),Application.ExecutablePath,StringComparison.OrdinalIgnoreCase)){Native.PostMessage(h,0x8007,IntPtr.Zero,IntPtr.Zero);return false;}return true;},IntPtr.Zero);return;
+                    Native.EnumWindows((h,d)=>{int pid;Native.GetWindowThreadProcessId(h,out pid);if(pid!=Process.GetCurrentProcess().Id && Native.GetStyle(h,-8)==IntPtr.Zero && (Native.GetStyle(h,-16).ToInt64()&0x000f0000)==0x000f0000 && String.Equals(Native.LaunchedExe(h),Application.ExecutablePath,StringComparison.OrdinalIgnoreCase)){Native.PostMessage(h,0x8007,IntPtr.Zero,IntPtr.Zero);return false;}return true;},IntPtr.Zero);return;
                 }
                 if(args.Length==1 && args[0]=="--recover") { Recover(); return; }
                 Recover(); Native.SetCurrentProcessExplicitAppUserModelID("Pepsi.MessengerDock");
