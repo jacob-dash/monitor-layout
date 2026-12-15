@@ -88,7 +88,8 @@ SP100 = ('AAPL ABBV ABT ACN ADBE AIG AMD AMGN AMT AMZN AVGO AXP BA BAC BK BKNG B
          'QCOM RTX SBUX SCHW SO SPG T TGT TMO TMUS TSLA TXN UNH UNP UPS USB V VZ WFC WMT XOM').split()
 # Each list scrolls on the wall; Yahoo hands out at most 250 a request (its screens hold roughly 100-300).
 SCANS = [('gainers', 'day_gainers', 250), ('losers', 'day_losers', 250), ('active', 'most_actives', 250)]
-side = dict(at=0, breadth=None, sectors=[], movers={})  # the slower-moving panels, refreshed once a minute
+side = dict(at=0, breadth=None, sectors=[], movers={}, got={})  # the slower-moving panels, refreshed once a minute
+SIDE_STALE = 600  # a panel Yahoo has not refreshed for this long is shown dimmed; got: panel -> when it last was
 
 lock = threading.Lock()
 state = dict(version=1, range='1D', dense=True, strip=True, symbols=[dict(symbol=symbol, name=name) for symbol, name in DEFAULT])
@@ -127,6 +128,25 @@ def merge(bars, limit):
     return [[round(group[0][0], 4), round(max(bar[1] for bar in group), 4), round(min(bar[2] for bar in group), 4),
              round(group[-1][3], 4), group[0][4], int(sum(bar[5] for bar in group))]
             for group in (bars[n:n+size] for n in range(0, len(bars), size))]
+
+STEPS = {'5m': 300, '15m': 900, '30m': 1800, '90m': 5400}  # seconds in each intraday bar Yahoo is asked for
+
+def fold_quote(bars, ends, step):
+    """Yahoo ends an intraday series with the last quote as a bar of its own: flat, without volume, and stamped
+    with the time of the trade rather than the start of a bar. After the close that is the closing print, stamped
+    at the end of the session (16:00 for a stock, whose last real bar began at 15:55); while the market trades it
+    comes less than a whole bar after the bar it belongs to. It is not a bar: counted as one, a finished stock
+    day is 79 bars, and the last 78 of them left out the opening five minutes and shifted every candle. Its price
+    is folded into the bar before it. `ends` are the times the sessions in the series end."""
+    if len(bars) < 2:
+        return bars
+    opened, high, low, close, at, volume = bars[-1]
+    before = bars[-2]
+    if volume or not opened == high == low == close:
+        return bars
+    if at not in ends and not (step and at-before[4] < step):
+        return bars
+    return bars[:-2]+[(before[0], max(before[1], close), min(before[2], close), close, before[4], before[5])]
 
 refreshing = set()  # (symbol, range) keys being fetched in the background
 refreshing_lock = threading.Lock()
@@ -180,10 +200,12 @@ def series(symbol, span, wait=False):
                 for n, bar in enumerate(zip(quote.get('open') or [], quote.get('high') or [], quote.get('low') or [],
                                             quote.get('close') or [], result.get('timestamp') or []))
                 if all(isinstance(value, (int, float)) and math.isfinite(value) for value in bar)]
+        regular = (meta.get('currentTradingPeriod') or {}).get('regular') or {}
         if rolling:
             since = time.time()-(hours or 24)*3600
             bars = [bar for bar in coinbase_day(symbol) or bars if bar[4] >= since]
-        regular = (meta.get('currentTradingPeriod') or {}).get('regular') or {}
+        else:
+            bars = fold_quote(bars, session_ends(meta), STEPS.get(interval))
         if session:
             bars = bars[-(hours*12 if hours else SESSION_BARS):]
         candles = merge(bars, limit)
@@ -211,6 +233,15 @@ def series(symbol, span, wait=False):
         return dict(symbol=symbol, error=str(error)[:120] or 'No data')
     cache[key] = (time.time(), tile)
     return tile
+
+def session_ends(meta):
+    """When each session in a chart answer ends (Yahoo lists them for intraday series, a day to a list)."""
+    ends = {(meta.get('currentTradingPeriod') or {}).get('regular', {}).get('end')}
+    for day in meta.get('tradingPeriods') or []:
+        for period in day if isinstance(day, list) else [day]:
+            if isinstance(period, dict):
+                ends.add(period.get('end'))
+    return ends-{None}
 
 def with_live(tile, span):
     """Finish a tile: the streamed price (a chart fetch can be half a minute old) and today's change.
@@ -285,12 +316,22 @@ def fields(data):
             break
     return out
 
+FEED_HELD = 30  # a connection that lasted this many seconds was a working one
+reconnecting = set()  # feeds closed on purpose (resubscribe), to connect again at once
+
+def feed_wait(refused):
+    """Seconds before a dropped feed is connected again: two after a connection that worked, then doubling to
+    a minute while it keeps being turned away (a key that was withdrawn, a block, no network). Every two
+    seconds for ever was 43,000 tries a day at a server that had already said no."""
+    return min(60, 2*2**min(refused, 5))
+
 def feed(name, url, subscribe, read, wanted, always=(), headers=None, limit=None):
     """Keep one streaming connection open for the symbols it should carry, reconnecting when it drops."""
     try:
         import websocket
     except ImportError:
         return  # Without the websocket-client package the wall falls back to its periodic refresh.
+    refused = 0
     while True:
         with lock:
             symbols = [entry['symbol'] for entry in state['symbols'] if wanted(entry['symbol'])]
@@ -307,8 +348,12 @@ def feed(name, url, subscribe, read, wanted, always=(), headers=None, limit=None
                     pass  # Not a price message.
             sockets[name] = websocket.WebSocketApp(url, header=headers or ['User-Agent: '+net.AGENT],
                                                    on_open=opened, on_message=received)
+            began = time.monotonic()
             sockets[name].run_forever(ping_interval=30, ping_timeout=10)
-        time.sleep(2)
+            on_purpose = name in reconnecting
+            reconnecting.discard(name)
+            refused = 0 if on_purpose or time.monotonic()-began >= FEED_HELD else refused+1
+        time.sleep(feed_wait(refused))
 
 def read_yahoo(message):
     data = fields(base64.b64decode(message['message']))
@@ -360,6 +405,7 @@ def is_crypto(symbol):
     return bool(re.fullmatch(r'[A-Z0-9]{2,10}-USD', symbol))
 
 def resubscribe():
+    reconnecting.update(sockets)
     for socket in list(sockets.values()):
         try:
             socket.close()  # Each feed loop reconnects with the current symbol list.
@@ -386,8 +432,12 @@ def extras():
             moves = day_moves(SP100)
             if len(moves) > 50:
                 side['breadth'] = dict(up=sum(1 for move in moves.values() if move > 0), down=sum(1 for move in moves.values() if move < 0), of=len(moves))
+                side['got']['breadth'] = time.time()
             sector = day_moves([symbol for symbol, _ in SECTORS])
-            side['sectors'] = [dict(name=name, change=sector[symbol]) for symbol, name in SECTORS if symbol in sector]
+            if sector or not side['sectors']:  # an empty answer does not wipe the row
+                side['sectors'] = [dict(name=name, change=sector[symbol]) for symbol, name in SECTORS if symbol in sector]
+            if sector:
+                side['got']['sectors'] = time.time()
         except (OSError, ValueError, KeyError, TypeError):
             pass  # Keep the previous numbers.
         for key, scan, count in SCANS:
@@ -395,13 +445,20 @@ def extras():
                 quotes = fetch(f'https://query1.finance.yahoo.com/v1/finance/screener/predefined/saved?scrIds={scan}&count={count}')['finance']['result'][0]['quotes']
                 side['movers'][key] = [dict(symbol=quote['symbol'], name=quote.get('shortName') or '', price=quote.get('regularMarketPrice'),
                                             change=quote.get('regularMarketChangePercent') or 0) for quote in quotes[:count]]
+                side['got'][key] = time.time()
             except (OSError, ValueError, KeyError, TypeError, IndexError):
                 pass
     strip = []
     for (symbol, label), tile in zip(STRIP, pool.map(lambda entry: with_live(series(entry[0], '1D'), '1D'), STRIP)):
         if 'price' in tile:
             strip.append(dict(symbol=symbol, label=label, price=tile['price'], change=tile['change'], day_start=tile['day_start'], open=tile['open']))
-    return dict(strip=strip, breadth=side['breadth'], sectors=side['sectors'], movers=side['movers'])
+    return dict(strip=strip, breadth=side['breadth'], sectors=side['sectors'], movers=side['movers'], stale=side_stale())
+
+def side_stale(now=None):
+    """The side panels whose numbers are older than SIDE_STALE: Yahoo stopped answering for them, and what the
+    wall still shows (it keeps the last numbers) must not pass for the market as it is."""
+    now = time.time() if now is None else now
+    return sorted(panel for panel, at in side['got'].items() if now-at > SIDE_STALE)
 
 def search(query):
     found = fetch('https://query2.finance.yahoo.com/v1/finance/search?newsCount=0&quotesCount=10&q='+urllib.parse.quote_plus(query))

@@ -449,6 +449,11 @@ setInterval(() => {
 const strip = new Map();
 const signed = (value) => `${value >= 0 ? '+' : '−'}${Math.abs(value).toFixed(2)}%`;
 function renderExtras(data) {
+  // An error answer (the server could not reach Yahoo) has no strip: keep what is shown, and keep the strip's
+  // live prices going (clearing first left them dead until the next good answer).
+  if (!Array.isArray(data?.strip)) return;
+  const old = new Set(data.stale || []), late = (name) => old.has(name) ? ' stale' : '';
+  const lateNote = (name) => old.has(name) ? ' (not refreshed for a while: these numbers are old)' : '';
   strip.clear();
   for (const item of data.strip) strip.set(item.symbol, item);
   const futures = data.strip.map((item) => `<div class="fut${item.open ? ' live' : ''}" data-symbol="${esc(item.symbol)}"><div class="l">${esc(item.label)}</div><div class="v"><span class="p">${plain(item.price)}</span><span class="c ${item.change >= 0 ? 'up' : 'down'}">${signed(item.change)}</span></div></div>`).join('');
@@ -456,11 +461,11 @@ function renderExtras(data) {
   const tint = (change) => `rgba(${change >= 0 ? '127,191,143' : '224,108,108'},${Math.min(0.46, 0.07 + Math.abs(change) / 3 * 0.39).toFixed(2)})`;
   const sectors = (data.sectors || []).map((s) => `<div class="sec" style="--heat:${tint(s.change)}" title="${esc(s.name)} sector"><span class="l">${esc(s.name)}</span><b>${signed(s.change)}</b></div>`).join('');
   document.getElementById('strip-data').innerHTML =`<div class="futures">${futures}</div>` +
-    `<div class="breadth"><div class="bcell"><span class="l">S&amp;P 100 breadth</span>${b ? `<span class="v" title="${b.up} of the ${b.of} members are up today, ${b.down} are down"><span class="up">${b.up} up</span><span class="down">${b.down} down</span></span><i class="split"><i style="width:${(b.up / Math.max(1, b.up + b.down) * 100).toFixed(1)}%"></i></i>` : '<span class="wait">waiting for data</span>'}</div><div class="sectors">${sectors}</div></div>`;
+    `<div class="breadth"><div class="bcell${late('breadth')}"><span class="l">S&amp;P 100 breadth</span>${b ? `<span class="v" title="${b.up} of the ${b.of} members are up today, ${b.down} are down${lateNote('breadth')}"><span class="up">${b.up} up</span><span class="down">${b.down} down</span></span><i class="split"><i style="width:${(b.up / Math.max(1, b.up + b.down) * 100).toFixed(1)}%"></i></i>` : '<span class="wait">waiting for data</span>'}</div><div class="sectors${late('sectors')}">${sectors}</div></div>`;
   const list = (key, title, items) => {
     if (!items?.length) return '';
     const biggest = Math.max(...items.map((m) => Math.abs(m.change)), 0.01);
-    return `<section class="list"><h3>${title}<small>${items.length}</small></h3><div class="rows" data-list="${key}">` + items.map((m) => {
+    return `<section class="list${late(key)}" title="${old.has(key) ? title + lateNote(key) : ''}"><h3>${title}<small>${items.length}</small></h3><div class="rows" data-list="${key}">` + items.map((m) => {
       const width = (Math.abs(m.change) / biggest * 100).toFixed(1), tone = m.change >= 0 ? '127,191,143' : '224,108,108';
       return `<div class="mover" title="${esc(m.name)}" style="background:linear-gradient(to left, rgba(${tone},.13) ${width}%, transparent ${width}%)"><b>${esc(m.symbol)}</b><span>${m.price != null ? plain(m.price) : ''}</span><i class="${m.change >= 0 ? 'up' : 'down'}">${signed(m.change)}</i></div>`;
     }).join('') + '</div></section>';
