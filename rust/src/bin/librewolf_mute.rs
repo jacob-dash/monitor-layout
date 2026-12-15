@@ -6,10 +6,14 @@
 //! button during a call, or its "Call now" button otherwise. A press that calls or hangs up leaves the viewer's
 //! sound alone; only when the page had neither button, or the site is not showing, does it mute and unmute.
 //!
-//! When the Video Viewer has no video open (not running, or its mixer entry idle) and the wall's music window is
-//! playing a song, the press goes to the music player instead (market_wall.py, /api/music "mute"), which
-//! presses the player's own mute button. The music window shares its browser with the wall's other windows,
-//! so its mixer entry is never touched.
+//! When the Video Viewer has no video sounding (not running, its video closed, or its video paused) and the
+//! wall's music window is playing a song, the press goes to the music player instead (market_wall.py,
+//! /api/music "mute"), which presses the player's own mute button. The music window shares its browser with
+//! the wall's other windows, so its mixer entry is never touched.
+//!
+//! A paused video has no active mixer entry either (the player stops its sound stream while paused), so with
+//! no song playing the viewer itself is asked whether a video is up; if one is, the press mutes or unmutes it
+//! as it would while playing.
 //!
 //! Only its entry in the Windows volume mixer changes; Firefox, LibreWolf and everything else keep their sound. While
 //! this runs the click is kept from every other program, so a browser does not go back a page. With
@@ -18,14 +22,13 @@
 //! A second copy exits at once.  --probe  lists their audio sessions and changes nothing.
 #![windows_subsystem = "windows"]
 
-use std::fs::OpenOptions;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
-use pepsi::{attach_parent_console, mutex, single_instance, wide};
+use pepsi::{attach_parent_console, log_line, mutex, single_instance, viewer, wide};
 use windows::core::{Interface, Result, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{CloseHandle, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Media::Audio::{
@@ -51,15 +54,14 @@ const MODIFIER_KEYS: [i32; 5] = [0x10, 0x11, 0x12, 0x5B, 0x5C]; // Shift, Ctrl, 
 const WALL_PORT: u16 = 8792; // market_wall.py (deskkit/registry.py PORTS)
 const PRESSED: u32 = WM_APP; // the button went down
 const ANSWERED: u32 = WM_APP + 1; // the wall's answer, as wparam: 0 nothing pressed, 1 called, 2 hung up
+const SILENT: u32 = WM_APP + 2; // no video is sounding; wparam bit 1: the music took the press, bit 2: a video is up
 
 static KEPT: AtomicBool = AtomicBool::new(false); // the press was kept from the window, so its release is too
 static THREAD: AtomicU32 = AtomicU32::new(0);
 
 fn log(text: &str) {
     let home = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_default();
-    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(home.join("librewolf_mute.log")) {
-        let _ = writeln!(file, "{text}");
-    }
+    log_line(&home.join("librewolf_mute.log"), text); // dated; emptied once it passes 200 KB
 }
 
 /// The file name of a running program, lower case, or "" when it cannot be asked.
@@ -169,16 +171,82 @@ fn mute_music() -> bool {
     .unwrap_or(false)
 }
 
-/// No video has sound: the press goes to the music player if a song is playing. Done on its own thread, since
-/// the message loop's thread is the one Windows asks about every mouse event.
-fn mute_music_instead() {
-    std::thread::spawn(|| {
-        log(if mute_music() {
-            "no video program has sound; muted or unmuted the music player"
-        } else {
-            "no video program has sound to mute, and no song is playing"
-        });
+/// What a press does to the Video Viewer's mixer entries when none of them is sounding.
+#[derive(Debug, PartialEq)]
+enum Silent {
+    /// A paused video is up and no song took the press: mute or unmute the video.
+    Toggle,
+    /// No video is up: a mute left on the idle viewer is cleared, so the next video does not start silent.
+    Clear,
+    /// A video is up but the press went to a playing song: the video keeps the sound setting it was given.
+    Leave,
+}
+
+fn silent_press(music_took: bool, video_up: bool) -> Silent {
+    match (video_up, music_took) {
+        (true, false) => Silent::Toggle,
+        (true, true) => Silent::Leave,
+        (false, _) => Silent::Clear,
+    }
+}
+
+/// No video is sounding: the press goes to the music player if a song is playing, and the viewer is asked
+/// whether a (paused) video is up. Done on its own thread, since the message loop's thread is the one Windows
+/// asks about every mouse event; the answer is posted back to it (SILENT). `ask_viewer` is false when the
+/// viewer has no mixer entry at all, so it is not running or has never played: nothing to ask.
+fn silent(ask_viewer: bool) {
+    let home = THREAD.load(Ordering::Relaxed);
+    std::thread::spawn(move || {
+        let music = mute_music();
+        let video = ask_viewer
+            && viewer::ask("/state", Duration::from_millis(400)).is_some_and(|state| viewer::showing(&state));
+        unsafe {
+            let _ = PostThreadMessageW(home, SILENT, WPARAM(music as usize | (video as usize) << 1), LPARAM(0));
+        }
     });
+}
+
+/// Mute everything still audible; only when all are silent does the press unmute.
+fn toggle_all(volumes: &[&ISimpleAudioVolume]) -> Result<&'static str> {
+    let mut muted = true;
+    for volume in volumes {
+        muted &= unsafe { volume.GetMute()? }.as_bool();
+    }
+    for volume in volumes {
+        unsafe { volume.SetMute(!muted, std::ptr::null())? };
+    }
+    Ok(if muted { "unmuted" } else { "muted" })
+}
+
+/// The answer to `silent`: finish the press on the viewer's (inactive) mixer entries.
+fn finish_silent(music_took: bool, video_up: bool) {
+    let done = (|| -> Result<String> {
+        let sessions = video_sessions()?;
+        let volumes: Vec<&ISimpleAudioVolume> = sessions.iter().map(|session| &session.2).collect();
+        Ok(match silent_press(music_took, video_up) {
+            Silent::Toggle if !volumes.is_empty() => format!("{} the paused video", toggle_all(&volumes)?),
+            Silent::Toggle => "a video is up but has no sound yet; nothing to mute".to_string(),
+            Silent::Leave => "the video is paused; muted or unmuted the music player".to_string(),
+            Silent::Clear => {
+                for volume in &volumes {
+                    unsafe {
+                        if volume.GetMute().is_ok_and(|muted| muted.as_bool()) {
+                            let _ = volume.SetMute(false, std::ptr::null());
+                        }
+                    }
+                }
+                if music_took {
+                    "no video program has sound; muted or unmuted the music player".to_string()
+                } else {
+                    "no video program has sound to mute, and no song is playing".to_string()
+                }
+            }
+        })
+    })();
+    match done {
+        Ok(text) => log(&text),
+        Err(error) => log(&format!("could not change the video's sound: {error}")),
+    }
 }
 
 /// Mute or unmute the Video Viewer: toggled when the press did nothing on the wall, only muted when it
@@ -193,30 +261,16 @@ fn toggle_mute(pressed: Pressed) {
     let done = (|| -> Result<Option<&'static str>> {
         let (sessions, idle): (Vec<_>, Vec<_>) = video_sessions()?.into_iter().partition(|session| session.3);
         if sessions.is_empty() {
-            // No video open: the press is for the music. A mute left on the idle viewer is cleared, so the
-            // next video does not start silent.
-            for (_, _, volume, _) in &idle {
-                unsafe {
-                    if volume.GetMute().is_ok_and(|muted| muted.as_bool()) {
-                        let _ = volume.SetMute(false, std::ptr::null());
-                    }
-                }
-            }
+            // Nothing sounding: a song, a paused video, or nothing at all. Found out off this thread.
+            silent(!idle.is_empty());
             return Ok(None);
         }
-        // Anything still audible: silence everything. Only when all are silent does the press unmute.
-        let mut muted = true;
-        for (_, _, volume, _) in &sessions {
-            muted &= unsafe { volume.GetMute()? }.as_bool();
-        }
-        for (_, _, volume, _) in &sessions {
-            unsafe { volume.SetMute(!muted, std::ptr::null())? };
-        }
-        Ok(Some(if muted { "unmuted" } else { "muted" }))
+        let volumes: Vec<&ISimpleAudioVolume> = sessions.iter().map(|session| &session.2).collect();
+        toggle_all(&volumes).map(Some)
     })();
     match done {
         Ok(Some(text)) => log(text),
-        Ok(None) => mute_music_instead(),
+        Ok(None) => {}
         Err(error) => log(&format!("could not change the video's sound: {error}")),
     }
 }
@@ -304,6 +358,8 @@ fn main() {
                 } else {
                     toggle_mute(Pressed::Nothing);
                 }
+            } else if message.message == SILENT {
+                finish_silent(message.wParam.0 & 1 != 0, message.wParam.0 & 2 != 0);
             } else if message.message == ANSWERED {
                 toggle_mute(match message.wParam.0 {
                     1 => Pressed::Called,
@@ -313,5 +369,23 @@ fn main() {
             }
         }
         let _ = UnhookWindowsHookEx(hook);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_paused_video_takes_the_press_unless_a_song_did() {
+        // (the music took it, a video is up)
+        assert_eq!(silent_press(false, true), Silent::Toggle);
+        assert_eq!(silent_press(true, true), Silent::Leave);
+    }
+
+    #[test]
+    fn with_no_video_up_a_leftover_mute_is_cleared() {
+        assert_eq!(silent_press(false, false), Silent::Clear);
+        assert_eq!(silent_press(true, false), Silent::Clear);
     }
 }

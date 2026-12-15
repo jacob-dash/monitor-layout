@@ -140,8 +140,8 @@ Press **Page Up**, drag a rectangle around text on any monitor, and release. A p
 
 ## Hotkeys
 
-- **Pause key** plays or pauses video in LibreWolf only, without moving focus (through the add-on when possible, otherwise LibreWolf's media session).
-- **Mouse Button 4** mutes and unmutes the Video Viewer only. While the Market Wall shows its calling tool, a press instead clicks the page's call button and leaves the viewer's sound alone: the CRM's **Call** (`#call-btn`, which hands the number to the phone app), or on another tool its **Hang up** during a call or **Call now** otherwise. With no such button to press (the CRM while it is on a call, or another page) it mutes as usual. Modifier keys always pass through.
+- **Pause key** plays or pauses the video being watched, without moving focus: a video up in the Video Viewer first (playing, paused or stopped on its last picture), otherwise video in LibreWolf only (through the add-on when possible, else LibreWolf's media session).
+- **Mouse Button 4** mutes and unmutes the Video Viewer only, also while its video is paused; with no video sounding and a song playing on the wall, it mutes the song instead. While the Market Wall shows its calling tool, a press instead clicks the page's call button and leaves the viewer's sound alone: the CRM's **Call** (`#call-btn`, which hands the number to the phone app), or on another tool its **Hang up** during a call or **Call now** otherwise. With no such button to press (the CRM while it is on a call, or another page) it mutes as usual. Modifier keys always pass through.
 - **Mouse Button 5** toggles Nova's listening while she runs, and is a normal Forward button when she doesn't. Modifier keys always pass through.
 
 ## Look and feel

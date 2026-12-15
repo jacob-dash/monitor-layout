@@ -20,7 +20,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use pepsi::{attach_parent_console, base_dir, log_line, mutex, single_instance, wide};
+use pepsi::{attach_parent_console, base_dir, log_line, mutex, single_instance, viewer, wide};
 use serde_json::{json, Value};
 use windows::core::{PCWSTR, PWSTR};
 use windows::Media::Control::{
@@ -40,7 +40,6 @@ use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, WM_HOTKEY};
 const PORT: u16 = 8797; // deskkit/registry.py PORTS['pause_key']
 const POLL: Duration = Duration::from_secs(25);
 const VK_PAUSE: u32 = 0x13;
-const VIEWER_PORT: u16 = 8798; // deskkit/registry.py PORTS['video_viewer']
 
 /// Where log lines go: the helper's log, or the console in the test and probe modes.
 static LOG: OnceLock<Option<PathBuf>> = OnceLock::new();
@@ -254,43 +253,16 @@ fn serve(bridge: Arc<Bridge>, port: u16) -> std::io::Result<()> {
 
 // ---- the Video Viewer ----
 
-/// Ask the Video Viewer (bin\video_viewer.exe) something over its local link; None when it is not running.
-fn viewer(path: &str) -> Option<Value> {
-    let address = std::net::SocketAddr::from(([127, 0, 0, 1], VIEWER_PORT));
-    let mut stream = TcpStream::connect_timeout(&address, Duration::from_millis(300)).ok()?;
-    stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
-    stream.write_all(viewer_request(path).as_bytes()).ok()?;
-    let mut answer = String::new();
-    let _ = stream.read_to_string(&mut answer);
-    viewer_answer(&answer)
-}
-
-/// The request the viewer's link takes: a POST from an add-on origin with an empty JSON body.
-fn viewer_request(path: &str) -> String {
-    format!(
-        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nOrigin: moz-extension://pause-key\r\n\
-         Content-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
-    )
-}
-
-/// The JSON body of the viewer's answer, if it answered 200.
-fn viewer_answer(answer: &str) -> Option<Value> {
-    let (head, body) = answer.split_once("\r\n\r\n").or_else(|| answer.split_once("\n\n"))?;
-    let status = head.lines().next()?;
-    if status.split_whitespace().nth(1) != Some("200") {
-        return None;
-    }
-    serde_json::from_str(body.trim()).ok()
-}
-
 /// A video showing in the viewer is the one the key is for, whichever window has the keyboard and
 /// whether or not a browser is there to pass the press on. Some(now paused) if it took the press.
-fn viewer_toggle() -> Option<bool> {
-    let showing = |state: &Value| matches!(state.get("status").and_then(Value::as_str), Some("loading" | "playing"));
-    if !showing(&viewer("/state")?) {
+/// One stopped on its last picture counts too (as the add-on has it): its page sits paused under the
+/// viewer, and a press passed on to the browser would start that copy playing unseen.
+fn viewer_toggle(port: u16) -> Option<bool> {
+    let wait = Duration::from_secs(2);
+    if !viewer::showing(&viewer::ask_at(port, "/state", wait)?) {
         return None;
     }
-    viewer("/pause")?.get("paused").and_then(Value::as_bool).map(|before| !before)
+    viewer::ask_at(port, "/pause", wait)?.get("paused").and_then(Value::as_bool).map(|before| !before)
 }
 
 // ---- LibreWolf's Windows media session ----
@@ -699,7 +671,7 @@ fn main() {
         }
     };
     let worker = session_worker();
-    let _ = std::fs::write(base.join("media_pause_key.status"), "Pause hotkey registered (LibreWolf only)\n");
+    let _ = std::fs::write(base.join("media_pause_key.status"), "Pause hotkey registered (Video Viewer first, then LibreWolf)\n");
     pepsi::release_startup_memory();
     let mut message = MSG::default();
     loop {
@@ -714,7 +686,7 @@ fn main() {
         if message.message != WM_HOTKEY || message.wParam.0 != 1 {
             continue;
         }
-        if let Some(paused) = viewer_toggle() {
+        if let Some(paused) = viewer_toggle(viewer::PORT) {
             log(&format!("Pause: the Video Viewer's video {}", if paused { "paused" } else { "resumed" }));
             continue;
         }
@@ -770,56 +742,54 @@ mod tests {
         assert_eq!(bridge.next(Duration::from_millis(50)), None); // the press is not handed out twice
     }
 
-    #[test]
-    fn viewer_request_is_proper_http() {
-        let request = viewer_request("/pause");
-        let (head, body) = request.split_once("\r\n\r\n").expect("head ends with a blank CRLF line");
-        assert!(head.starts_with("POST /pause HTTP/1.1\r\n"));
-        assert!(!head.replace("\r\n", "").contains('\n'), "no bare line feeds");
-        assert!(head.contains("\r\nOrigin: moz-extension://"));
-        assert!(head.contains("\r\nContent-Length: 2"));
-        assert_eq!(body, "{}");
-    }
-
-    #[test]
-    fn viewer_answer_reads_the_viewers_crlf_reply() {
-        // The shape the viewer's own reply() writes; the old reader looked for "\n\n" and never found it.
-        let answer = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 35\r\n\
-                      Cache-Control: no-store\r\nConnection: close\r\n\r\n{\"status\":\"playing\",\"paused\":false}";
-        let body = viewer_answer(answer).expect("body parsed");
-        assert_eq!(body["status"], "playing");
-        assert_eq!(body["paused"], false);
-        assert_eq!(viewer_answer("HTTP/1.1 403 Forbidden\r\n\r\n{}"), None);
-        assert_eq!(viewer_answer(""), None);
-    }
-
-    #[test]
-    fn a_press_reaches_a_live_viewer_link() {
-        // A stand-in for the viewer's link on a spare port, answering the way the real one does.
+    /// A stand-in for the viewer on a spare port: answers every request with this status, and reports the
+    /// paths it was asked for.
+    fn stand_in(status: &'static str, requests: usize) -> (u16, thread::JoinHandle<Vec<String>>) {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            let mut out = stream.try_clone().unwrap();
-            let mut input = BufReader::new(stream);
-            let mut line = String::new();
-            input.read_line(&mut line).unwrap();
-            loop {
-                let mut header = String::new();
-                input.read_line(&mut header).unwrap();
-                if header.trim_end().is_empty() {
-                    break;
+            let mut paths = Vec::new();
+            for _ in 0..requests {
+                let (stream, _) = listener.accept().unwrap();
+                let mut out = stream.try_clone().unwrap();
+                let mut input = BufReader::new(stream);
+                let mut line = String::new();
+                input.read_line(&mut line).unwrap();
+                loop {
+                    let mut header = String::new();
+                    input.read_line(&mut header).unwrap();
+                    if header.trim_end().is_empty() {
+                        break;
+                    }
                 }
+                let mut body = [0u8; 2];
+                input.read_exact(&mut body).unwrap();
+                reply(&mut out, "200 OK", &json!({"status": status, "paused": false}), Some("moz-extension://x"), true).unwrap();
+                paths.push(line.split_whitespace().nth(1).unwrap_or("").to_string());
             }
-            reply(&mut out, "200 OK", &json!({"status": "playing", "paused": false}), Some("moz-extension://x"), true)
-                .unwrap();
-            line
+            paths
         });
-        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        stream.write_all(viewer_request("/pause").as_bytes()).unwrap();
-        let mut answer = String::new();
-        stream.read_to_string(&mut answer).unwrap();
-        assert_eq!(server.join().unwrap(), "POST /pause HTTP/1.1\r\n");
-        assert_eq!(viewer_answer(&answer).unwrap()["paused"], false);
+        (port, server)
+    }
+
+    #[test]
+    fn a_press_pauses_the_viewers_video() {
+        for status in ["playing", "loading", "ended"] {
+            let (port, server) = stand_in(status, 2);
+            assert_eq!(viewer_toggle(port), Some(true), "{status}");
+            assert_eq!(server.join().unwrap(), ["/state", "/pause"], "{status}");
+        }
+    }
+
+    #[test]
+    fn a_press_passes_a_viewer_with_no_video() {
+        for status in ["idle", "closed", "error"] {
+            let (port, server) = stand_in(status, 1);
+            assert_eq!(viewer_toggle(port), None, "{status}");
+            assert_eq!(server.join().unwrap(), ["/state"], "{status}"); // never asked to pause
+        }
+        // No viewer at all.
+        let port = TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+        assert_eq!(viewer_toggle(port), None);
     }
 }
