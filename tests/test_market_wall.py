@@ -486,5 +486,103 @@ class StaleWhileRefreshing(unittest.TestCase):
             self.assertEqual(wall.series('QQQ', '1M')['price'], 110.0)
 
 
+def day_chart(bars, ends, price, previous=100.0):
+    """A Yahoo chart answer for a stock: these bars, in sessions that end at these times."""
+    opens, highs, lows, closes, times, volumes = (list(column) for column in zip(*bars))
+    return {'chart': {'result': [{
+        'meta': {'regularMarketPrice': price, 'previousClose': previous, 'instrumentType': 'EQUITY',
+                 'currentTradingPeriod': {'regular': {'start': ends[-1]-23400, 'end': ends[-1]}},
+                 'tradingPeriods': [[{'start': end-23400, 'end': end}] for end in ends]},
+        'timestamp': times,
+        'indicators': {'quote': [{'open': opens, 'high': highs, 'low': lows, 'close': closes, 'volume': volumes}]}}]}}
+
+
+class QuoteBar(unittest.TestCase):
+    """Yahoo ends an intraday series with the last quote as a bar of its own. It is not one."""
+    OPEN = 1797258600  # Monday 2026-12-14, 9:30 in New York
+    CLOSE = OPEN+23400
+
+    def day(self):
+        return [(100.0, 101.0, 99.0, 100.5, self.OPEN+n*300, 10) for n in range(78)]
+
+    def test_the_closing_print_joins_the_last_bar(self):
+        bars = self.day()+[(98.5, 98.5, 98.5, 98.5, self.CLOSE, 0)]
+        folded = wall.fold_quote(bars, {self.CLOSE}, 300)
+        self.assertEqual(len(folded), 78)
+        self.assertEqual(folded[0][4], self.OPEN)                      # the opening bar is still there
+        self.assertEqual(folded[-1], (100.0, 101.0, 98.5, 98.5, self.CLOSE-300, 10))  # closed at the print, which was its low
+
+    def test_the_quote_of_a_bar_still_forming_joins_it(self):
+        bars = self.day()[:13]+[(102.0, 102.0, 102.0, 102.0, self.OPEN+12*300+137, 0)]
+        folded = wall.fold_quote(bars, {self.CLOSE}, 300)
+        self.assertEqual(len(folded), 13)
+        self.assertEqual(folded[-1][1:5], (102.0, 99.0, 102.0, self.OPEN+12*300))  # a new high, the same bar
+
+    def test_a_real_bar_is_left_alone(self):
+        day = self.day()
+        self.assertEqual(wall.fold_quote(day, {self.CLOSE}, 300), day)                      # has volume, is not flat
+        quiet = day[:5]+[(100.0, 100.0, 100.0, 100.0, self.OPEN+5*300, 0)]
+        self.assertEqual(wall.fold_quote(quiet, {self.CLOSE}, 300), quiet)                  # flat, but a whole bar later
+        self.assertEqual(wall.fold_quote(quiet, {self.CLOSE}, None), quiet)                 # daily bars: never by spacing
+        self.assertEqual(wall.fold_quote(day[:1], {self.CLOSE}, 300), day[:1])
+        self.assertEqual(wall.fold_quote([], set(), 300), [])
+
+    def test_a_finished_day_is_drawn_from_its_opening_bar(self):
+        bars = self.day()+[(98.5, 98.5, 98.5, 98.5, self.CLOSE, 0)]
+        with patch.object(wall, 'cache', {}), patch.object(wall, 'fetch', return_value=day_chart(bars, [self.CLOSE], 98.5)):
+            tile = wall.series('SPY', '1D')
+        self.assertEqual(len(tile['candles']), 39)                # ten-minute candles, 9:30 to 16:00
+        self.assertEqual(tile['candles'][0][4], self.OPEN)        # it began at 9:35 with the print counted as a bar
+        self.assertEqual(tile['candles'][-1][4], self.CLOSE-600)
+        self.assertEqual(tile['candles'][-1][3], 98.5)            # and still ends on the closing price
+
+    def test_session_ends_are_read_from_either_shape(self):
+        meta = {'currentTradingPeriod': {'regular': {'end': 30}}, 'tradingPeriods': [[{'end': 10}], {'end': 20}, None]}
+        self.assertEqual(wall.session_ends(meta), {10, 20, 30})
+        self.assertEqual(wall.session_ends({}), set())
+
+
+class FeedRetry(unittest.TestCase):
+    def test_a_feed_that_keeps_being_refused_is_asked_less_and_less(self):
+        waits = [wall.feed_wait(refused) for refused in range(8)]
+        self.assertEqual(waits[0], 2)                      # a working connection that dropped: at once, as before
+        self.assertEqual(waits, sorted(waits))
+        self.assertEqual(max(waits), 60)
+        self.assertEqual(wall.feed_wait(10_000), 60)
+
+    def test_a_change_of_symbols_reconnects_at_once(self):
+        class Socket:
+            closed = False
+            def close(self):
+                self.closed = True
+        socket = Socket()
+        with patch.object(wall, 'sockets', {'yahoo': socket}), patch.object(wall, 'reconnecting', set()) as marked:
+            wall.resubscribe()
+            self.assertTrue(socket.closed)
+            self.assertEqual(marked, {'yahoo'})   # so the short connection is not counted as a refusal
+
+
+class SidePanels(unittest.TestCase):
+    def test_a_panel_yahoo_stopped_refreshing_is_named_stale(self):
+        now = 1_000_000.0
+        got = dict(breadth=now-30, sectors=now-wall.SIDE_STALE-1, gainers=now-3600, losers=now-wall.SIDE_STALE+5)
+        with patch.dict(wall.side, got=got):
+            self.assertEqual(wall.side_stale(now), ['gainers', 'sectors'])
+        with patch.dict(wall.side, got={}):
+            self.assertEqual(wall.side_stale(now), [])     # nothing fetched yet is "waiting", not stale
+
+    def test_a_failed_refresh_keeps_the_numbers_and_their_age(self):
+        kept = dict(at=0, breadth=dict(up=1, down=2, of=3), sectors=[dict(name='Tech', change=1.0)],
+                    movers=dict(gainers=[dict(symbol='A', name='', price=1, change=2)]), got=dict(breadth=5.0, sectors=5.0, gainers=5.0))
+        with patch.dict(wall.side, kept, clear=True), patch.object(wall, 'fetch', side_effect=OSError('down')), \
+                patch.object(wall, 'series', return_value=dict(symbol='X', error='down')):
+            told = wall.extras()
+            self.assertEqual(told['breadth'], dict(up=1, down=2, of=3))
+            self.assertEqual(told['sectors'], [dict(name='Tech', change=1.0)])
+            self.assertEqual(told['movers']['gainers'][0]['symbol'], 'A')
+            self.assertEqual(told['stale'], ['breadth', 'gainers', 'sectors'])
+            self.assertEqual(told['strip'], [])
+
+
 if __name__ == '__main__':
     unittest.main()
