@@ -60,7 +60,7 @@
     {
       "id": "pause-key",
       "name": "Pause key",
-      "about": "The Pause key plays or pauses video in LibreWolf only, without changing focus.",
+      "about": "The Pause key plays or pauses the Video Viewer's video, else video in LibreWolf only, without changing focus.",
       "exe": "bin/media_pause_key.exe",
       "match": "media_pause_key\\.exe",
       "stop": "kill"
