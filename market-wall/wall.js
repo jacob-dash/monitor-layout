@@ -272,9 +272,7 @@ const APPS = {exodus: {button: document.getElementById('wallet'), label: 'Exodus
 function setSite(site) {
   const on = !!site?.url;
   if (on) { let host = site.url; try { host = new URL(site.url).host; } catch (error) {} siteButton.title = view === 'site' ? 'Back to the charts' : `Show ${site.name || 'the site'} over the charts (${host})`; siteButton.setAttribute('aria-label', siteButton.title); }
-  if (siteButton.hidden === !on) return;
   siteButton.hidden = !on;
-  document.getElementById('strip').style.setProperty('--site', on ? '28px' : '0px');
 }
 siteButton.addEventListener('click', () => show(view === 'site' ? 'wall' : 'site', true));
 // The music button shows the music site's player over the chart tiles, in a window of its own that

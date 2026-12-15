@@ -840,6 +840,11 @@ class Ticker:
             self.close()
             return
         self.hide_taskbar()
+        # The strip has been found running but hidden (the taskbar under it hidden too): show it again.
+        if not self.layout.u.IsWindowVisible(self.hwnd):
+            self.layout.u.ShowWindowAsync(self.hwnd, 4)
+            self.layout.u.SetWindowPos(self.hwnd, w.HWND(-1), self.rect[0], self.rect[3]-self.height,
+                                       self.width, self.height, 0x0010)
         self.root.after(1500, self.housekeeping)
 
     def close(self):
