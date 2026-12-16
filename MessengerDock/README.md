@@ -53,6 +53,10 @@ The script installs [Mailspring](https://getmailspring.com) per user through win
 
 The **T3 Code** tab docks the installed T3 Code desktop app (`%LOCALAPPDATA%\Programs\t3code`). It attaches to a running T3 Code window or starts the app, and keeps watching so a restarted T3 Code docks again by itself. Exiting Messenger Dock gives T3 Code back its own window. `MessengerDock.exe --select t3` switches to the tab. `T3Enabled` set to `false` in `preferences.xml` removes the tab.
 
+## Donut tab
+
+The **Donut** tab docks Donut, the EVE fleet launcher (`donut.exe`, built in the donut.spherein.space project under `launcher-rs\target\release`). It attaches to a running Donut window (title `Donut`) or starts the app; until the old build is swapped out it also docks a running `sphere-launcher.exe` from the same folder (title `Sphere`), so it never starts a second launcher beside it. Donut's own `donut.spherein.space` site window is never docked. Closing the tab closes Donut's window, and Donut then keeps its hosts running in the background. `MessengerDock.exe --select donut` switches to the tab. `DonutEnabled` set to `false` in `preferences.xml` removes the tab.
+
 ## Notes tab
 
 The **Notes** tab is a read-only view of the notes kept by a running NewsMap: titles on the left, the selected note on the right, most recently edited first. **Refresh** (or reselecting the tab) reloads the list. Notes are fetched from NewsMap's `GET /api/notes`; the dock never opens NewsMap's data files, and shows "NewsMap is not running" with a Retry button when nothing answers.
