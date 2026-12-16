@@ -26,7 +26,7 @@ static class Checks {
     [STAThread] static void Main() {
         Native.SetProcessDpiAwarenessContext(new IntPtr(-4));
         Application.EnableVisualStyles();
-        using(var form=new DockForm(new Preferences {PasswordsEnabled=false,MailEnabled=false,T3Enabled=false,NotesEnabled=false,BlueDialEnabled=false,WebTabsEnabled=false,DiscordProfiles=new List<DiscordProfile>{DockForm.InstalledDiscord("Discord","Discord.exe","Personal"),DockForm.InstalledDiscord("DiscordPTB","DiscordPTB.exe","Work")}})) {
+        using(var form=new DockForm(new Preferences {PasswordsEnabled=false,MailEnabled=false,T3Enabled=false,DonutEnabled=false,NotesEnabled=false,BlueDialEnabled=false,WebTabsEnabled=false,DiscordProfiles=new List<DiscordProfile>{DockForm.InstalledDiscord("Discord","Discord.exe","Personal"),DockForm.InstalledDiscord("DiscordPTB","DiscordPTB.exe","Work")}})) {
             var header=(HeaderWindow)Field(form,"header");
             try {
                 var bar=(Panel)Field(form,"bar");
@@ -178,6 +178,11 @@ static class Checks {
         Assert(DockForm.TabForShortcut(0,new int[0],-1)==-1,"All-closed tab shortcut failed");
         Assert(DockForm.IsOverlayWindow(0x082800A8),"Phoenix's hidden overlay window can be docked as its app window");
         Assert(!DockForm.IsOverlayWindow(0x00240100) && !DockForm.IsOverlayWindow(0x00200000) && !DockForm.IsOverlayWindow(0x80),"An app's main window is taken for an overlay");
+        using(var minimized=new Form{StartPosition=FormStartPosition.Manual,Bounds=new Rectangle(100,100,900,700),WindowState=FormWindowState.Minimized,ShowInTaskbar=false}) {
+            var h=minimized.Handle; Native.Rect restored;
+            Assert(Native.IsIconic(h),"Test window did not start minimized");
+            Assert(DockForm.RestoredRect(h,out restored) && restored.Right-restored.Left>400 && restored.Bottom-restored.Top>300,"A minimized app window is too small to dock (Phoenix after a crash restart)");
+        }
         var shortcut=new TabShortcutState(); int command;
         Assert(!shortcut.Handle(0xa2,true,false,out command),"Ctrl modifier was consumed");
         Assert(!shortcut.Handle(9,true,false,out command),"Other application's Ctrl+Tab was consumed");
@@ -301,7 +306,7 @@ static class Checks {
             Assert(saved.TelegramClosed && saved.ActiveDiscord==2 && saved.Selected==2 && saved.DiscordProfiles[1].Name=="Work" && saved.DiscordProfiles[1].Closed,"Account selection and tab names did not round-trip");
             Assert(saved.DiscordProfiles[1].InstanceId==isolatedB.InstanceId && saved.DiscordProfiles[1].InstanceProcessId==1234 && saved.DiscordProfiles[1].InstanceProcessStartUtcTicks==5678,"Isolated account identity/process ownership did not persist");
         }
-        using(var webDock=new DockForm(new Preferences {PasswordsEnabled=false,MailEnabled=false,T3Enabled=false,NotesEnabled=false,BlueDialEnabled=false,DiscordProfiles=new List<DiscordProfile>{DockForm.InstalledDiscord("Discord","Discord.exe","Personal")}})) {
+        using(var webDock=new DockForm(new Preferences {PasswordsEnabled=false,MailEnabled=false,T3Enabled=false,DonutEnabled=false,NotesEnabled=false,BlueDialEnabled=false,DiscordProfiles=new List<DiscordProfile>{DockForm.InstalledDiscord("Discord","Discord.exe","Personal")}})) {
             var webTabs=(List<TabButton>)Field(webDock,"tabs");
             var panes=(Dictionary<int,WebPane>)Field(webDock,"webPanes");
             Assert(webTabs.Count==2+WebSites.All.Length && panes.Count==WebSites.All.Length,"Each site needs one tab and one page");
@@ -323,7 +328,7 @@ static class Checks {
             }
             Assert(sawCut && sawIcons,"Narrowing the bar never cut a name or never reached icons");
         }
-        using(var mailDock=new DockForm(new Preferences {PasswordsEnabled=false,NotesEnabled=false,T3Enabled=false,WebTabsEnabled=false,DiscordProfiles=new List<DiscordProfile>{DockForm.InstalledDiscord("Discord","Discord.exe","Personal")}})) {
+        using(var mailDock=new DockForm(new Preferences {PasswordsEnabled=false,NotesEnabled=false,T3Enabled=false,DonutEnabled=false,WebTabsEnabled=false,DiscordProfiles=new List<DiscordProfile>{DockForm.InstalledDiscord("Discord","Discord.exe","Personal")}})) {
             var mailTabs=(List<TabButton>)Field(mailDock,"tabs");
             var mailProfiles=(List<DiscordProfile>)Field(mailDock,"profiles");
             Assert(mailTabs.Count==4 && mailTabs[2].Text=="Mail" && mailTabs[2].Mail && !mailTabs[0].Mail && !mailTabs[1].Mail,"Mail tab missing or mislabeled");
@@ -338,7 +343,7 @@ static class Checks {
             using(var stream=new MemoryStream()) {
                 mailProfiles[3].Name="BlueDial"; // Previously saved display name.
                 mailProfiles[3].Closed=true;
-                serializer.Serialize(stream,new Preferences {T3Enabled=false,WebTabsEnabled=false,DiscordProfiles=mailProfiles.Where(p=>p!=null).ToList(),TabOrder=new List<int>{0,3,2,1}}); stream.Position=0;
+                serializer.Serialize(stream,new Preferences {T3Enabled=false,DonutEnabled=false,WebTabsEnabled=false,DiscordProfiles=mailProfiles.Where(p=>p!=null).ToList(),TabOrder=new List<int>{0,3,2,1}}); stream.Position=0;
                 var restored=(Preferences)serializer.Deserialize(stream);
                 Assert(restored.MailEnabled && restored.DiscordProfiles.Count(p=>p.Mail)==1,"Mail tab did not round-trip");
                 using(var reopened=new DockForm(restored)) {
@@ -348,6 +353,27 @@ static class Checks {
                     var reopenedTabs=(List<TabButton>)Field(reopened,"tabs");
                     Assert(reopenedTabs[3].Text=="Phone" && ((List<int>)Field(reopened,"tabOrder")).Take(4).SequenceEqual(new[]{0,3,2,1}),"Renaming the saved phone tab changed its order");
                 }
+            }
+        }
+        // Donut (the EVE fleet launcher) docks only its main window: never its site window, never another app,
+        // and the pre-rename sphere-launcher.exe from the same folder counts as Donut until it is swapped out.
+        var donut=DockForm.InstalledDonut();
+        Assert(donut.Donut && donut.Name==DockForm.DonutName && donut.Executable.EndsWith(Path.Combine("launcher-rs","target","release","donut.exe"),StringComparison.OrdinalIgnoreCase),"Donut tab targets the wrong executable");
+        Assert(DockForm.IsDonutWindow(donut,donut.Executable,"Donut"),"Donut's main window is not docked");
+        Assert(!DockForm.IsDonutWindow(donut,donut.Executable,"Donut - donut.spherein.space"),"Donut's site window is docked as the app");
+        Assert(DockForm.IsDonutWindow(donut,Path.Combine(donut.Folder,"sphere-launcher.exe"),"Sphere") && !DockForm.IsDonutWindow(donut,Path.Combine(donut.Folder,"sphere-launcher.exe"),"Donut"),"The pre-rename launcher window is not recognised");
+        Assert(!DockForm.IsDonutWindow(donut,Path.Combine(Path.GetTempPath(),"donut.exe"),"Donut") && !DockForm.IsDonutWindow(donut,"","Donut"),"A donut.exe outside the launcher folder is docked");
+        using(var donutDock=new DockForm(new Preferences {PasswordsEnabled=false,MailEnabled=false,NotesEnabled=false,BlueDialEnabled=false,T3Enabled=false,WebTabsEnabled=false,DiscordProfiles=new List<DiscordProfile>{DockForm.InstalledDiscord("Discord","Discord.exe","Personal")}})) {
+            var donutTabs=(List<TabButton>)Field(donutDock,"tabs");
+            var donutProfiles=(List<DiscordProfile>)Field(donutDock,"profiles");
+            Assert(donutTabs.Count==3 && donutTabs[2].Donut && donutTabs[2].Text=="Donut" && donutProfiles[2].Donut,"Donut tab missing or mislabeled");
+            var isDiscord=donutDock.GetType().GetMethod("IsDiscordClient",BindingFlags.Instance|BindingFlags.NonPublic);
+            Assert(!(bool)isDiscord.Invoke(donutDock,new object[]{2}),"Donut is treated as a Discord account");
+            Assert((int)Field(donutDock,"selected")!=2,"Donut took the front tab when it joined");
+            using(var stream=new MemoryStream()) {
+                serializer.Serialize(stream,new Preferences {T3Enabled=false,WebTabsEnabled=false,PasswordsEnabled=false,MailEnabled=false,NotesEnabled=false,BlueDialEnabled=false,DiscordProfiles=donutProfiles.Where(p=>p!=null).ToList()}); stream.Position=0;
+                using(var reopened=new DockForm((Preferences)serializer.Deserialize(stream)))
+                    Assert(((List<DiscordProfile>)Field(reopened,"profiles")).Count(p=>p!=null && p.Donut)==1,"Donut tab was duplicated on restart");
             }
         }
         using(var rename=new RenameDialog("Personal",1.5f)) {
