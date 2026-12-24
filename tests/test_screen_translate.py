@@ -46,6 +46,31 @@ class Translation(unittest.TestCase):
             result = screen.translate(self.image, screen.DEFAULTS)
         self.assertEqual((result.text, result.blocks, result.source), ('Bonjour', [], ''))
 
+    def test_broken_json_is_never_shown_as_the_translation(self):
+        for raw in (REPLY[:-20], '```json\n' + REPLY[:60], '{', '{"source_language": "Japanese"}',
+                    'Here you go: ' + REPLY[:80]):
+            with self.assertRaisesRegex(RuntimeError, 'could not be read', msg=raw):
+                screen.parse_reply(raw)
+        for words in ('Bonjour', '{Exit} this way', '[Sign] Closed'):
+            self.assertEqual(screen.parse_reply(words).text, words)
+
+    def test_cut_off_local_answer_goes_to_claude_only_when_fallback_is_on(self):
+        claude = subprocess.CompletedProcess([], 0, json.dumps({'type': 'result', 'result': REPLY}), '')
+        for fallback in ('Off', 'On'):
+            response = io.BytesIO(json.dumps({'message': {'content': REPLY[:-20]}}).encode())
+            with patch.object(screen.urllib.request, 'urlopen', return_value=response), \
+                    patch.object(screen.shutil, 'which', return_value='claude.exe'), \
+                    patch.object(screen.subprocess, 'run', return_value=claude) as cloud:
+                config = dict(screen.DEFAULTS, fallback=fallback)
+                if fallback == 'Off':
+                    with self.assertRaisesRegex(RuntimeError, 'could not be read'):
+                        screen.translate(self.image, config)
+                    cloud.assert_not_called()
+                else:
+                    result = screen.translate(self.image, config)
+                    cloud.assert_called_once()
+                    self.assertEqual((result.text, result.provider), ('Hello\n\nWorld', 'Claude (fallback)'))
+
     def test_local_error_does_not_fall_back_to_cloud(self):
         with patch.object(screen.urllib.request, 'urlopen', side_effect=OSError('offline')), \
                 patch.object(screen.subprocess, 'run') as cloud:
