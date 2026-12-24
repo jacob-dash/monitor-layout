@@ -125,8 +125,13 @@ def _box(value, scale):
     return (x0, y0, x1, y1) if x1 - x0 > 0.005 and y1 - y0 > 0.005 else None
 
 
+# Starts like JSON (also inside a code fence), or names one of the keys the prompt asks for.
+JSON_LIKE = re.compile(r'^(?:```[a-zA-Z]*\s*)?(?:\[\s*)?\{\s*(?:["}]|$)|"(?:source_language|blocks)"\s*:')
+
+
 def parse_reply(raw, scale=(1000, 1000)):
-    """The model's JSON reply as a Result; a reply that is not the JSON shape is taken as plain translation.
+    """The model's JSON reply as a Result. A reply in plain words is taken as the translation; broken or cut-off
+    JSON raises RuntimeError and is never shown.
 
     scale: what the box numbers count up to (1000 for a 0-1000 scale, else the image's width and height)."""
     raw = (raw or '').strip()
@@ -139,6 +144,8 @@ def parse_reply(raw, scale=(1000, 1000)):
         except ValueError:
             data = None
     if not isinstance(data, dict) or not isinstance(data.get('blocks'), list):
+        if JSON_LIKE.search(raw):
+            raise RuntimeError('The answer could not be read (it may have been cut off). Try again, or a smaller region.')
         return Result(text=raw)
     blocks = []
     for block in data['blocks']:
@@ -214,6 +221,8 @@ def translate(image, config):
         try:
             raw = ask_ollama(image, build_prompt(config['target'], image.size, False), config)
             scale, used = (1000, 1000), 'Local'
+            if raw.strip():
+                parse_reply(raw, scale)     # an unreadable answer is a failed one: the fallback may help
         except RuntimeError:
             # Images leave this PC only when the owner turned the fallback on in Settings.
             if config.get('fallback') != 'On':
