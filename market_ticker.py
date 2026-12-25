@@ -18,15 +18,18 @@ import threading
 import time
 import urllib.request
 
-from deskkit import registry
+from deskkit import nova, registry
 
 BASE = Path(__file__).resolve().parent
 CONFIG = BASE / 'market-ticker.json'
 STOP = BASE / 'market-ticker.stop'
 STATE = BASE / 'market-ticker-state.json'
+CLAUDE_LIMITS = BASE / 'claude-limits.json'    # what the Claude tile shows, for the Stream Deck
 NOVA = f"http://127.0.0.1:{registry.PORTS['nova']}"
 # Nova's /api wants her local key, which she writes anew at each start (waifu/app/local_token.py).
 NOVA_TOKEN_FILE = Path(os.environ.get('LOCALAPPDATA', '')) / 'waifu' / 'nova-local.token'
+
+MIC_SETTLE = 1.5  # seconds after her microphone is switched in which her server may still say the old state
 
 def nova_headers():
     try:
@@ -41,7 +44,6 @@ TEXT, DIM, LINE, ACCENT, BACK = '#ece8e1', '#8a847a', '#3a3834', '#d97757', '#1b
 SURFACE, TEXT_2 = '#22211e', '#b8b2a8'
 WARN, BAD, RAIN = '#d9a657', '#e06c6c', '#6b9ce3'
 GREEN = '#7fbf8f'
-F24 = 0x87    # Nova's mic key ("listen_hotkey", plugins/hotkeys.py), as nova_mic_button.py sends it
 GAP, INSET = 6, 6    # between tiles, and above and below them
 
 PAIRS = (('RAM', 'VRAM'), ('DOWN', 'UP'))    # figures that share one tile, a row each
@@ -335,6 +337,7 @@ class Ticker:
         self.use_mic = self.config.get('mic', True)
         self.middle_end = self.right - MIC_WIDTH - GAP if self.use_mic else self.right
         self.mic_state, self.mic_wake = None, threading.Event()
+        self.mic_told, self.mic_drawn = 0., None  # when her microphone was last said to be switched, and the look on screen
         self.claude, self.claude_error = None, None
         self.temp_font = fonts.Font(family='Segoe UI', size=-30, weight='bold')
         self.metric_font = fonts.Font(family='Segoe UI', size=-22, weight='bold')
@@ -386,6 +389,8 @@ class Ticker:
             threading.Thread(target=self.poll_claude, daemon=True).start()
         if self.use_mic:
             threading.Thread(target=self.poll_mic, daemon=True).start()
+            threading.Thread(target=self.follow_mic, daemon=True).start()
+            self.root.after(1000, self.refresh_mic)
         self.root.after(0, self.draw)
         self.root.after(1000, self.housekeeping)
 
@@ -426,32 +431,66 @@ class Ticker:
                     connection.close()
                 connection = None
             with self.lock:
-                self.mic_state = state
+                self.take_mic(state)
             self.mic_wake.wait(self.config.get('mic_refresh_seconds', 1) if state else 5)
             self.mic_wake.clear()
+
+    def take_mic(self, state):
+        """Her own answer. Just after a switch she may still give the old one (opening the microphone takes up
+        to a second), which would flick the icon back: what was said then stands. Call with the lock held."""
+        if state and self.mic_state and time.monotonic()-self.mic_told < MIC_SETTLE:
+            state = dict(state, listening=self.mic_state.get('listening'))
+        self.mic_state = state
+
+    def switched_mic(self, on):
+        with self.lock:
+            if self.mic_state is not None:
+                self.mic_state = dict(self.mic_state, listening=on, hearing=False)
+                self.mic_told = time.monotonic()
+
+    def follow_mic(self):
+        """Her microphone was switched, on her page, the Stream Deck or the mouse: the wall says so at once."""
+        change = None
+        while not self.shutdown.is_set():
+            try:
+                on, now = nova.news(change)
+                if change is not None and now != change:
+                    self.switched_mic(on)
+                change = now
+            except (OSError, ValueError, KeyError):
+                change = None
+                self.shutdown.wait(2)
+
+    def refresh_mic(self):
+        """The strip is drawn once a second; a switched microphone is drawn between."""
+        with self.lock:
+            look = mic_look(self.mic_state)
+        if look != self.mic_drawn:
+            self.draw_mic()
+        self.root.after(50, self.refresh_mic)
 
     def mic_box(self):
         x0 = self.middle_end + GAP
         return x0, x0 + MIC_WIDTH
 
     def click(self, event):
-        """A click on the mic presses Nova's mic key, as the mouse's side button does."""
+        """A click on the mic switches Nova's microphone, as the mouse's side button does."""
         x0, x1 = self.mic_box()
         if not self.use_mic or not x0 <= event.x <= x1:
             return
         with self.lock:
             if self.mic_state is None:
                 return
-        user = c.windll.user32
-        user.keybd_event.argtypes = [w.BYTE, w.BYTE, w.DWORD, c.c_size_t]
-        user.keybd_event(F24, 0, 0, 0)
-        user.keybd_event(F24, 0, 2, 0)    # KEYEVENTF_KEYUP
-        self.root.after(300, self.mic_wake.set)    # show the new state without waiting for the next poll
+            on = not self.mic_state.get('listening')
+        self.switched_mic(on)
+        threading.Thread(target=nova.listen, args=(on,), daemon=True).start()
+        self.root.after(400, self.mic_wake.set)    # show the new state without waiting for the next poll
 
     def draw_mic(self):
         x0, x1 = self.mic_box()
         with self.lock:
             look = mic_look(self.mic_state)
+        self.mic_drawn = look
         key = ('mic', look)
         if key not in self.emoji_cache:
             from PIL import ImageTk
@@ -461,16 +500,19 @@ class Ticker:
 
     def poll_claude(self):
         from deskkit import claude_usage
+        good = 0.0
         while not self.shutdown.is_set():
             try:
                 found = claude_usage.fetch()
                 with self.lock:
                     self.claude, self.claude_error = found, None
+                good = time.time()
                 wait = self.config.get('claude_refresh_seconds', 300)
             except claude_usage.UsageError as error:
                 with self.lock:
                     self.claude_error = str(error)    # keeps the last figures, if any
                 wait = error.retry
+            claude_usage.share(CLAUDE_LIMITS, self.claude, self.claude_error, good)
             self.shutdown.wait(wait)
 
     def draw_claude(self):

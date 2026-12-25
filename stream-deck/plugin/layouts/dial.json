@@ -1,0 +1,10 @@
+{
+  "$schema": "https://schemas.elgato.com/streamdeck/plugins/layout.json",
+  "id": "space.spherein.pepsi.dial",
+  "items": [
+    {"key": "title", "type": "text", "rect": [12, 8, 176, 22], "font": {"size": 15, "weight": 400}, "color": "#b8b2a8", "alignment": "left", "text-overflow": "ellipsis"},
+    {"key": "icon", "type": "pixmap", "rect": [12, 38, 32, 32]},
+    {"key": "value", "type": "text", "rect": [54, 38, 134, 32], "font": {"size": 19, "weight": 600}, "color": "#ece8e1", "alignment": "left", "text-overflow": "ellipsis"},
+    {"key": "bar", "type": "bar", "rect": [12, 82, 176, 8], "value": 0, "range": {"min": 0, "max": 100}, "subtype": 4, "border_w": 0, "bar_bg_c": "#3a3834", "bar_fill_c": "#d97757"}
+  ]
+}

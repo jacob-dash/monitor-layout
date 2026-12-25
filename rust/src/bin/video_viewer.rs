@@ -18,18 +18,24 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicIsize, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use pepsi::viewer_bar::{self, Bar, Hit, Look};
 use pepsi::{attach_parent_console, base_dir, log_line, log_panics, mutex, single_instance, wide};
 use serde_json::{json, Value};
-use windows::core::{PCSTR, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::Graphics::Gdi::{GetStockObject, BLACK_BRUSH, HBRUSH};
+use windows::core::{w, PCSTR, PCWSTR};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{
+    DwmGetWindowAttribute, DwmRegisterThumbnail, DwmUnregisterThumbnail, DwmUpdateThumbnailProperties, DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY,
+    DWM_TNP_RECTDESTINATION, DWM_TNP_RECTSOURCE, DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE, DWMWA_CLOAKED,
+};
+use windows::Win32::Graphics::Gdi::{ClientToScreen, GetStockObject, BLACK_BRUSH, HBRUSH};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryExW, LOAD_WITH_ALTERED_SEARCH_PATH};
+use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
 use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
@@ -39,12 +45,18 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 const PORT: u16 = 8798; // deskkit/registry.py PORTS['video_viewer']
 const TITLE: &str = "Video Viewer"; // deskkit/registry.py TITLES['video_viewer']
 const WALL_PORT: u16 = 8792; // market_wall.py (deskkit/registry.py PORTS['market_wall']): its music window
+const WALL_TITLE: &str = "Market Wall"; // deskkit/registry.py TITLES['market_wall']
 const CLASS: &str = "PepsiVideoViewer";
 const POLL: Duration = Duration::from_secs(25);
 const SHOW: u32 = WM_APP + 1;
 const HIDE: u32 = WM_APP + 2;
 /// With "hide_idle": put the window away once nothing is playing (the player stays ready behind it).
 const IDLE: u32 = WM_APP + 3;
+/// Show the browser's own picture in the slot (see `mirror`), and take it away again.
+const MIRROR: u32 = WM_APP + 4;
+const UNMIRROR: u32 = WM_APP + 5;
+/// Take the place the wall now gives a video (see `follow_wall`), and come back in front of the wall.
+const PLACE: u32 = WM_APP + 6;
 const MOUSE_LEFT_WINDOW: u32 = 0x02A3; // WM_MOUSELEAVE
 
 static LOG: OnceLock<Option<PathBuf>> = OnceLock::new();
@@ -87,6 +99,7 @@ struct LogMessage {
 
 const EVENT_SHUTDOWN: c_int = 1;
 const EVENT_LOG: c_int = 2;
+const EVENT_START_FILE: c_int = 6;
 const EVENT_END_FILE: c_int = 7;
 const EVENT_FILE_LOADED: c_int = 8;
 const EVENT_PLAYBACK_RESTART: c_int = 21;
@@ -276,7 +289,11 @@ impl Resolved {
         self.available.and_then(|at| at.duration_since(SystemTime::now()).ok()).unwrap_or_default()
     }
     /// What to open now, and how long to wait first.
+    /// With the page's own picture up there is no hurry, and the streams it serves later are better and do not fail.
     fn now(&self) -> (&str, Duration) {
+        if MIRRORED.lock().unwrap().is_some() {
+            return (&self.url, self.wait());
+        }
         match (self.wait(), &self.quick) {
             (wait, Some(quick)) if !wait.is_zero() => (quick, Duration::ZERO),
             (wait, _) => (&self.url, wait),
@@ -296,7 +313,7 @@ const PREPARED_LIVE_FOR: Duration = Duration::from_secs(5 * 60);
 /// yt-dlp is not asked again for a page it could not work out for this long (the press still tries).
 const FAILED_FOR: Duration = Duration::from_secs(60);
 /// The longest one yt-dlp run is waited for.
-const PREPARE_LIMIT: Duration = Duration::from_secs(20);
+const PREPARE_LIMIT: Duration = Duration::from_secs(45);
 /// At most this many yt-dlp runs at once (Shorts start a video at every scroll).
 const PREPARE_AT_ONCE: usize = 3;
 
@@ -404,6 +421,16 @@ fn resolved_from(info: &Value, max_height: u64) -> Option<(Resolved, bool)> {
     Some((Resolved { url, user_agent, headers, available, quick }, live))
 }
 
+/// `prepare`, and with "finish" the answer comes only once the page is worked out (or could not be).
+fn prepare_and_wait(shared: &Arc<Shared>, body: &Value) -> Value {
+    let answer = prepare(shared, body);
+    if answer["prepared"] != "working" || !body.get("finish").and_then(Value::as_bool).unwrap_or(false) {
+        return answer;
+    }
+    take_prepared(shared, &text(body, "url"));
+    prepare(shared, body)
+}
+
 /// Start working out a page's stream, unless it is already done or under way. Answers at once.
 fn prepare(shared: &Arc<Shared>, body: &Value) -> Value {
     let url = text(body, "url");
@@ -487,7 +514,7 @@ fn take_prepared(shared: &Shared, url: &str) -> Option<Resolved> {
 /// A buffer mpv never fills: what keeps a held video at its first picture.
 const HOLD_WAIT: &str = "100000";
 /// The longest a video is held for the page.
-const HOLD_LIMIT: Duration = Duration::from_secs(12);
+const HOLD_LIMIT: Duration = Duration::from_secs(30);
 
 // ---- what is playing ----
 
@@ -541,6 +568,8 @@ struct Settings {
     mpv_log: Option<String>,
     ytdl: Option<String>,
     max_height: u64,
+    /// Give a video only the place of the wall's charts while the wall says so.
+    follow_wall: bool,
     accent: String,
     skin: Vec<(String, String)>,
     test: bool,
@@ -564,6 +593,16 @@ struct Shared {
     /// The page to hand mpv's own hook if the worked-out stream now loading will not open.
     fallback: Mutex<Option<String>>,
     window: AtomicIsize,
+    /// The window over the player's that shows the browser's picture until the player has its own.
+    mirror_window: AtomicIsize,
+    /// Where on the screen that picture is, as the add-on last said.
+    spot: Mutex<Option<Spot>>,
+    /// The page's video while its picture is up, and what has been asked of it here (see `asked`).
+    page: Mutex<Page>,
+    asks: Mutex<Asks>,
+    asks_changed: Condvar,
+    /// Where a video goes now: the whole slot, or the wall's chart tiles in it (see `follow_wall`).
+    slot: Mutex<[i32; 4]>,
 }
 
 impl Shared {
@@ -580,7 +619,12 @@ impl Shared {
     }
 
     fn post(&self, message: u32) {
-        let hwnd = HWND(self.window.load(Ordering::Relaxed) as *mut c_void);
+        if message == UNMIRROR {
+            // The player goes on from here: a click from now on is for it.
+            self.asks_changed.notify_all();
+        }
+        let window = if message == UNMIRROR { &self.mirror_window } else { &self.window };
+        let hwnd = HWND(window.load(Ordering::Relaxed) as *mut c_void);
         unsafe { let _ = PostMessageW(Some(hwnd), message, WPARAM(0), LPARAM(0)); }
     }
 
@@ -611,6 +655,8 @@ fn create(shared: &Arc<Shared>, mpv: &'static Mpv) -> Result<Player, String> {
         ("demuxer-max-bytes", "96MiB"),
         ("demuxer-max-back-bytes", "24MiB"),
         ("terminal", "no"),
+        // The picture keeps its pace while the PC is busy with other work.
+        ("priority", "abovenormal"),
     ];
     // No more picture than the window can show (YouTube would otherwise send 4K).
     let format = ytdl_format(&shared.settings);
@@ -710,6 +756,9 @@ fn create(shared: &Arc<Shared>, mpv: &'static Mpv) -> Result<Player, String> {
 fn events(shared: Arc<Shared>, mpv: &'static Mpv, player: Player) {
     let handle = player.0;
     let mut failed = false;
+    // Whether the player has begun on a file: a new player says first of all that it is idle, and that can be
+    // read here only after a video has been asked for, which would then count as closed.
+    let mut begun = false;
     loop {
         let event = unsafe { &*(mpv.wait_event)(handle, 1.0) };
         if shared.hold_until.lock().unwrap().is_some_and(|end| Instant::now() > end) {
@@ -717,6 +766,7 @@ fn events(shared: Arc<Shared>, mpv: &'static Mpv, player: Player) {
         }
         match event.id {
             EVENT_SHUTDOWN => break,
+            EVENT_START_FILE => begun = true,
             EVENT_LOG if !event.data.is_null() => unsafe {
                 let message = &*(event.data as *const LogMessage);
                 let text = |pointer: *const c_char| if pointer.is_null() { String::new() } else { CStr::from_ptr(pointer).to_string_lossy().into_owned() };
@@ -750,6 +800,9 @@ fn events(shared: Arc<Shared>, mpv: &'static Mpv, player: Player) {
                     playing.ready = true;
                     true
                 });
+                if !shared.snapshot().held {
+                    shared.post(UNMIRROR);
+                }
                 if let Some(asked) = shared.asked.lock().unwrap().take() {
                     let held = if shared.snapshot().held { " (held for the page)" } else { "" };
                     log(&format!("picture after {} ms{held}", asked.elapsed().as_millis()));
@@ -776,6 +829,7 @@ fn events(shared: Arc<Shared>, mpv: &'static Mpv, player: Player) {
                     if !shared.settings.stay_open {
                         mpv.run(handle, &["quit"]);
                     }
+                    shared.post(UNMIRROR);
                     shared.post(IDLE);
                 }
             }
@@ -814,7 +868,9 @@ fn events(shared: Arc<Shared>, mpv: &'static Mpv, player: Player) {
                         mpv.run(handle, &[if shared.settings.stay_open { "stop" } else { "quit" }]);
                     }
                     // Kept ready between videos: nothing loaded any more means the video was closed.
-                    (P_IDLE, FORMAT_FLAG) if flag() => {
+                    (P_IDLE, FORMAT_FLAG) if flag() && begun => {
+                        begun = false;
+                        shared.post(UNMIRROR); // closed (Esc) while the page's picture was still up
                         shared.update(|playing| {
                             if matches!(playing.status, "loading" | "playing" | "ended") {
                                 playing.status = "closed";
@@ -899,12 +955,14 @@ fn play(shared: &Arc<Shared>, body: &Value) -> Result<Value, String> {
                 .collect()
         })
         .unwrap_or_default();
-    let start = body.get("time").and_then(Value::as_f64).filter(|time| time.is_finite() && *time > 1.0);
+    let start = body.get("time").and_then(Value::as_f64).filter(|time| time.is_finite() && *time > 0.4);
     let title = text(body, "title");
     // "hold": load it and stop at the first picture, without sound, until /pause {paused:false}.
     // The page goes on playing meanwhile and hands over when it reaches `time`. mpv's own wait
     // for its buffer does the holding, so nothing on screen says "paused".
-    let hold = body.get("hold").and_then(Value::as_bool).unwrap_or(false) && start.is_some();
+    // A live stream has no such moment: it is held at whatever picture it starts with.
+    let live = body.get("live").and_then(Value::as_bool).unwrap_or(false);
+    let hold = body.get("hold").and_then(Value::as_bool).unwrap_or(false) && (start.is_some() || live);
     // A YouTube or Twitch page already worked out (see `prepare`): its stream is opened directly.
     let ready = take_prepared(shared, &url);
     if let Some(wait) = ready.as_ref().map(|ready| ready.now().1).filter(|wait| !wait.is_zero() && *wait < Duration::from_secs(15)) {
@@ -922,6 +980,8 @@ fn play(shared: &Arc<Shared>, body: &Value) -> Result<Value, String> {
         *shared.subtitles.lock().unwrap() = subtitles.clone();
         mpv.set(handle, "start", &start.map(|time| format!("{time:.3}")).unwrap_or_else(|| "none".into()));
         mpv.set(handle, "pause", "no");
+        // A video that goes round and round in the page (Shorts) does here too.
+        mpv.set(handle, "loop-file", if body.get("loop").and_then(Value::as_bool).unwrap_or(false) { "inf" } else { "no" });
         mpv.set(handle, "cache-pause", "yes");
         mpv.set(handle, "cache-pause-initial", if hold { "yes" } else { "no" });
         mpv.set(handle, "cache-pause-wait", if hold { HOLD_WAIT } else { "1" });
@@ -992,7 +1052,9 @@ fn play(shared: &Arc<Shared>, body: &Value) -> Result<Value, String> {
         true
     });
     shared.post(SHOW);
-    pause_music();
+    if !shared.settings.test {
+        pause_music();
+    }
     Ok(shared.snapshot().json())
 }
 
@@ -1021,7 +1083,12 @@ fn pause_music() {
 }
 
 /// Close the video and report where it had got to.
-fn stop(shared: &Shared) -> Value {
+fn stop(shared: &Shared, body: &Value) -> Value {
+    // With a session: that video only, not one that has taken its place.
+    if body.get("session").and_then(Value::as_u64).is_some_and(|session| session != shared.snapshot().session) {
+        return shared.snapshot().json();
+    }
+    shared.post(UNMIRROR);
     if let (Some(player), Some(Ok(mpv))) = (shared.player.lock().unwrap().as_ref(), shared.mpv.get()) {
         mpv.run(player.0, &[if shared.settings.stay_open { "stop" } else { "quit" }]);
     }
@@ -1062,6 +1129,8 @@ fn let_go(shared: &Shared, mpv: &Mpv, handle: Handle) {
         playing.held = false;
         true
     });
+    // The page has stopped at this very picture, and the player goes on from it.
+    shared.post(UNMIRROR);
 }
 
 /// Move a held video to another moment, and answer once its picture is waiting there.
@@ -1086,11 +1155,18 @@ fn seek(shared: &Shared, body: &Value) -> Value {
 
 fn pause(shared: &Shared, body: &Value) -> Value {
     if let (Some(player), Some(Ok(mpv))) = (shared.player.lock().unwrap().as_ref(), shared.mpv.get()) {
-        let_go(shared, mpv, player.0);
+        // Paused first: let go, it would show the next picture or two.
         match body.get("paused").and_then(Value::as_bool) {
             Some(paused) => mpv.set(player.0, "pause", if paused { "yes" } else { "no" }),
             None => mpv.run(player.0, &["cycle", "pause"]),
         };
+        if let Some(volume) = body.get("volume").and_then(Value::as_f64).filter(|volume| volume.is_finite()) {
+            mpv.set(player.0, "volume", &format!("{:.0}", volume.clamp(0.0, 100.0)));
+        }
+        if let Some(muted) = body.get("muted").and_then(Value::as_bool) {
+            mpv.set(player.0, "mute", if muted { "yes" } else { "no" });
+        }
+        let_go(shared, mpv, player.0);
     }
     shared.snapshot().json()
 }
@@ -1177,16 +1253,26 @@ fn connection(stream: TcpStream, shared: &Arc<Shared>) -> std::io::Result<()> {
                 Err(_) => return reply(&mut out, "400 Bad Request", &json!({}), origin, true),
             }
         };
+        if shared.settings.test && !matches!(path.as_str(), "/wait" | "/state" | "/asked") {
+            let ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
+            log(&format!("{ms} {path} {}", body.to_string().chars().take(400).collect::<String>()));
+        }
         let answer = match path.as_str() {
-            "/prepare" => prepare(shared, &body),
+            "/prepare" => prepare_and_wait(shared, &body),
             "/play" => play(shared, &body).unwrap_or_else(|error| {
                 log(&format!("play refused: {error}"));
                 json!({"error": error})
             }),
-            "/stop" => stop(shared),
+            "/stop" => stop(shared, &body),
             "/pause" => pause(shared, &body),
             "/seek" => seek(shared, &body),
             "/wait" => wait(shared, &body),
+            "/mirror" => mirror(shared, &body),
+            "/asked" => asked(shared, &body),
+            "/unmirror" => {
+                shared.post(UNMIRROR);
+                json!({})
+            }
             "/state" => shared.snapshot().json(),
             _ => {
                 reply(&mut out, "404 Not Found", &json!({}), origin, close)?;
@@ -1286,16 +1372,721 @@ fn key_name(key: u32) -> Option<String> {
     Some(full + &name)
 }
 
+// ---- the browser's own picture, until the player has one ----
+//
+// Opening a stream takes the player a second or more (YouTube's, up to ten), however it is asked. So the press
+// is answered with what is already playing: Windows draws the browser window's live picture (a DWM thumbnail,
+// cut to the video) in the slot, on the graphics card, while the page plays on with its sound. When the player
+// has its first picture the page stops there, the player goes on from it, and this is taken away.
+
+/// A video on the screen, in physical pixels: the whole picture, and the part of it that can be seen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Spot {
+    picture: [f64; 4], // left, top, width, height
+    seen: [f64; 4],
+}
+
+impl Spot {
+    fn from(body: &Value) -> Option<Spot> {
+        let four = |key: &str| -> Option<[f64; 4]> {
+            let values: Vec<f64> = body.get(key)?.as_array()?.iter().filter_map(Value::as_f64).filter(|n| n.is_finite() && n.abs() < 1e6).collect();
+            <[f64; 4]>::try_from(values).ok().filter(|r| r[2] >= 16.0 && r[3] >= 16.0)
+        };
+        Some(Spot { picture: four("picture")?, seen: four("seen")? })
+    }
+
+    /// Where the seen part goes in a window of this size: the whole picture fitted into it, as the player will.
+    fn place(&self, width: f64, height: f64) -> RECT {
+        let [left, top, w, h] = self.picture;
+        let scale = (width / w).min(height / h);
+        let (x, y) = ((width - w * scale) / 2.0, (height - h * scale) / 2.0);
+        let seen = self.seen;
+        let at = |n: f64| n.round() as i32;
+        RECT {
+            left: at(x + (seen[0] - left) * scale),
+            top: at(y + (seen[1] - top) * scale),
+            right: at(x + (seen[0] - left + seen[2]) * scale),
+            bottom: at(y + (seen[1] - top + seen[3]) * scale),
+        }
+    }
+}
+
+const MIRROR_CLASS: &str = "PepsiVideoMirror";
+/// The longest the browser's picture stays up, whatever happens.
+const MIRROR_LIMIT: Duration = Duration::from_secs(90);
+/// The live picture on show: its handle, the browser window it is of, and when it went up.
+static MIRRORED: Mutex<Option<(isize, isize, Instant)>> = Mutex::new(None);
+
+/// A new press: the picture may be of another window than the one that is up.
+static SEARCH_AGAIN: AtomicBool = AtomicBool::new(false);
+
+/// Put the browser's picture up (or follow it to where it has moved). Answers once it is on the screen.
+fn mirror(shared: &Shared, body: &Value) -> Value {
+    let asked = Instant::now();
+    let Some(spot) = Spot::from(body) else { return json!({"mirrored": false}) };
+    // Where a picture that is already up has moved to; it does not bring one back that has been taken away.
+    let follow = body.get("follow").and_then(Value::as_bool).unwrap_or(false);
+    if follow && MIRRORED.lock().unwrap().is_none() {
+        return json!({"mirrored": false});
+    }
+    *shared.spot.lock().unwrap() = Some(spot);
+    if let Some(page) = body.get("page").filter(|page| page.is_object()) {
+        shared.page.lock().unwrap().told(page);
+    }
+    if !follow {
+        // The deck's key may have been pressed since the last video.
+        SEARCH_AGAIN.store(true, Ordering::Relaxed);
+        if let Some((slot, _)) = wall_place(shared, None, Duration::from_millis(60)) {
+            *shared.slot.lock().unwrap() = slot;
+        }
+    }
+    let hwnd = HWND(shared.mirror_window.load(Ordering::Relaxed) as *mut c_void);
+    let up = unsafe { SendMessageW(hwnd, MIRROR, None, None) }.0 != 0;
+    if !follow {
+        log(&if up { format!("the page's picture up in {:.1} ms", asked.elapsed().as_secs_f64() * 1000.0) } else { format!("no browser window at {spot:?}") });
+    }
+    json!({"mirrored": up, "asked": shared.asks.lock().unwrap().last})
+}
+
+/// The page's video as last told, kept going by the clock.
+#[derive(Clone)]
+struct Page {
+    title: String,
+    time: f64,
+    duration: f64,
+    rate: f64,
+    paused: bool,
+    muted: bool,
+    volume: f64,
+    at: Instant,
+}
+
+impl Default for Page {
+    fn default() -> Page {
+        Page { title: String::new(), time: 0.0, duration: 0.0, rate: 1.0, paused: false, muted: false, volume: 100.0, at: Instant::now() }
+    }
+}
+
+impl Page {
+    fn told(&mut self, body: &Value) {
+        let number = |key: &str| body.get(key).and_then(Value::as_f64).filter(|n| n.is_finite());
+        let flag = |key: &str| body.get(key).and_then(Value::as_bool);
+        *self = Page {
+            title: body.get("title").map(|_| text(body, "title")).unwrap_or_else(|| self.title.clone()),
+            time: number("time").unwrap_or(0.0),
+            duration: number("duration").unwrap_or(0.0),
+            rate: number("rate").unwrap_or(1.0),
+            paused: flag("paused").unwrap_or(false),
+            muted: flag("muted").unwrap_or(false),
+            volume: number("volume").unwrap_or(100.0),
+            at: Instant::now(),
+        };
+    }
+    fn now(&self) -> f64 {
+        let time = if self.paused { self.time } else { self.time + self.at.elapsed().as_secs_f64() * self.rate };
+        if self.duration > 0.0 { time.min(self.duration) } else { time }
+    }
+    fn look(&self) -> Look {
+        Look { title: self.title.clone(), time: self.now(), duration: self.duration, paused: self.paused, muted: self.muted, volume: self.volume }
+    }
+}
+
+/// What was clicked on the bar over the page's picture, until the add-on has fetched it.
+#[derive(Default)]
+struct Asks {
+    last: u64,
+    waiting: Vec<(u64, Value)>,
+}
+
+fn ask(shared: &Shared, what: Value) {
+    let mut asks = shared.asks.lock().unwrap();
+    asks.last += 1;
+    let last = asks.last;
+    asks.waiting.push((last, what));
+    if asks.waiting.len() > 20 {
+        asks.waiting.remove(0);
+    }
+    shared.asks_changed.notify_all();
+}
+
+/// Answer with what was asked of the page after `seen`: at once if there is something, else when there is, or
+/// when its picture has been taken away ("up": false).
+fn asked(shared: &Shared, body: &Value) -> Value {
+    let seen = body.get("seen").and_then(Value::as_u64).unwrap_or(0);
+    let up = || MIRRORED.lock().unwrap().is_some();
+    let end = Instant::now() + POLL;
+    let mut asks = shared.asks.lock().unwrap();
+    while asks.last <= seen && up() && Instant::now() < end {
+        // Looked at again now and then: the picture goes a moment after this is woken for it.
+        asks = shared.asks_changed.wait_timeout(asks, Duration::from_millis(250)).unwrap().0;
+    }
+    let list: Vec<&Value> = asks.waiting.iter().filter(|(number, _)| *number > seen).map(|(_, what)| what).collect();
+    json!({"seen": asks.last, "asks": list, "up": up()})
+}
+
+// ---- where a video goes ----
+
+/// The Market Wall's place for whatever lies over its charts, out of its state: only the chart tiles, or (its
+/// "full" setting, the Stream Deck's key) all of it. None if it has not said.
+fn place_in(bounds: [i32; 4], state: &Value) -> Option<[i32; 4]> {
+    if state["full"] == true {
+        return Some(bounds);
+    }
+    let area = &state["area"];
+    let number = |key: &str| area[key].as_f64().filter(|n| n.is_finite());
+    let scale = number("scale")?;
+    let [left, top, right, bottom] = bounds;
+    let x = left + (number("left")? * scale).round() as i32;
+    let y = top + (number("top")? * scale).round() as i32;
+    let place = [x, y, right.min(x + (number("width")? * scale).round() as i32), bottom.min(y + (number("height")? * scale).round() as i32)];
+    (x >= left && y >= top && place[2] - x >= 200 && place[3] - y >= 120).then_some(place)
+}
+
+/// That place now, and the version of the wall's state it is from. With `after` the wall answers as soon as
+/// there is a newer one, or within a quarter of a second. None: no answer, and things stay as they are.
+fn wall_place(shared: &Shared, after: Option<u64>, patience: Duration) -> Option<([i32; 4], u64)> {
+    if !shared.settings.follow_wall {
+        return None;
+    }
+    let address = std::net::SocketAddr::from(([127, 0, 0, 1], WALL_PORT));
+    let started = Instant::now();
+    let mut stream = TcpStream::connect_timeout(&address, patience).ok()?;
+    let query = after.map(|version| format!("?after={version}")).unwrap_or_default();
+    stream.write_all(format!("GET /api/state{query} HTTP/1.1\r\nHost: 127.0.0.1:{WALL_PORT}\r\nConnection: close\r\n\r\n").as_bytes()).ok()?;
+    let mut answer = Vec::new();
+    let mut part = [0u8; 8192];
+    loop {
+        stream.set_read_timeout(Some(patience.checked_sub(started.elapsed()).filter(|left| !left.is_zero())?)).ok()?;
+        match stream.read(&mut part).ok()? {
+            0 => break,
+            read => answer.extend_from_slice(&part[..read]),
+        }
+        if answer.len() > 1 << 20 {
+            return None;
+        }
+    }
+    let answer = String::from_utf8_lossy(&answer);
+    let state: Value = serde_json::from_str(answer.split_once("\r\n\r\n")?.1).ok()?;
+    Some((place_in(shared.settings.bounds, &state)?, state["version"].as_u64().unwrap_or(0)))
+}
+
+/// While a video is up: keep it in the wall's place for it, which the Stream Deck's key changes.
+fn follow_wall(shared: Arc<Shared>) {
+    let mut version = None;
+    loop {
+        let hwnd = HWND(shared.window.load(Ordering::Relaxed) as *mut c_void);
+        if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+            version = None;
+            thread::sleep(Duration::from_millis(200));
+            continue;
+        }
+        let asked = Instant::now();
+        if let Some((slot, now)) = wall_place(&shared, version, Duration::from_secs(3)) {
+            version = Some(now);
+            let moved = std::mem::replace(&mut *shared.slot.lock().unwrap(), slot) != slot;
+            if moved {
+                shared.post(PLACE);
+            }
+        }
+        // The wall holds an answer for a quarter of a second at most: no quicker than that without a change.
+        thread::sleep(Duration::from_millis(50).saturating_sub(asked.elapsed()).max(Duration::from_millis(10)));
+    }
+}
+
+/// On the window's thread: both windows to where a video goes now.
+unsafe fn take_place(shared: &Shared, hwnd: HWND) {
+    let [left, top, right, bottom] = *shared.slot.lock().unwrap();
+    let mirror = HWND(shared.mirror_window.load(Ordering::Relaxed) as *mut c_void);
+    for window in [hwnd, mirror] {
+        let mut now = RECT::default();
+        let _ = GetWindowRect(window, &mut now);
+        if (now.left, now.top, now.right, now.bottom) != (left, top, right, bottom) {
+            let _ = SetWindowPos(window, None, left, top, right - left, bottom - top, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+    if IsWindowVisible(mirror).as_bool() {
+        mirror_up(shared, mirror);
+        draw_bar(shared);
+    }
+}
+
+/// A click on the wall beside a windowed video brings the wall's window up, over the video too: back in front at
+/// once. Only the wall's own page gives way, not another program's window.
+unsafe extern "system" fn came_forward(_: HWINEVENTHOOK, _: u32, window: HWND, _: i32, _: i32, _: u32, _: u32) {
+    let Some(shared) = SHARED.get() else { return };
+    let hwnd = HWND(shared.window.load(Ordering::Relaxed) as *mut c_void);
+    if IsWindowVisible(hwnd).as_bool() && is_wall(window) {
+        clear_of_wall(hwnd);
+    }
+}
+
+fn is_wall(window: HWND) -> bool {
+    let mut title = [0u16; 32];
+    let length = unsafe { GetWindowTextW(window, &mut title) } as usize;
+    String::from_utf16_lossy(&title[..length]) == WALL_TITLE
+}
+
+unsafe fn clear_of_wall(hwnd: HWND) {
+    if covering(hwnd).is_some_and(is_wall) {
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+        if covering(hwnd).is_some_and(is_wall) {
+            let _ = SetWindowPos(hwnd, Some(HWND_NOTOPMOST), 0, 0, 0, 0, flags);
+            let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+        }
+    }
+}
+
+// ---- the bar over the page's picture ----
+
+/// The bar, on the window's thread: its window, when it goes, and a place on the seek line being dragged to.
+struct Shown {
+    bar: Bar,
+    window: HWND,
+    until: Instant,
+    up: bool,
+    dragged: Option<f64>,
+}
+thread_local! {
+    static SHOWN: std::cell::RefCell<Option<Shown>> = const { std::cell::RefCell::new(None) };
+}
+/// As the skin's own "hidetimeout".
+const BAR_STAYS: Duration = Duration::from_millis(2500);
+const BAR_TIMER: usize = 2;
+
+/// Draw the bar as things are, or put it away when its time is over (it stays while the video is paused).
+fn draw_bar(shared: &Shared) {
+    SHOWN.with_borrow_mut(|shown| {
+        let Some(shown) = shown.as_mut().filter(|shown| shown.up) else { return };
+        let mut look = shared.page.lock().unwrap().look();
+        if let Some(part) = shown.dragged {
+            look.time = part * look.duration;
+        }
+        if Instant::now() > shown.until && !look.paused && shown.dragged.is_none() {
+            shown.up = false;
+            unsafe { let _ = ShowWindow(shown.window, SW_HIDE); }
+            return;
+        }
+        let [left, top, right, bottom] = *shared.slot.lock().unwrap();
+        shown.bar.draw(shown.window, left, top, right - left, bottom - top, &look);
+        unsafe {
+            if !IsWindowVisible(shown.window).as_bool() {
+                let _ = ShowWindow(shown.window, SW_SHOWNOACTIVATE);
+            }
+        }
+    });
+}
+
+fn touch_bar(shared: &Shared) {
+    let fresh = SHOWN.with_borrow_mut(|shown| {
+        shown.as_mut().is_some_and(|shown| {
+            shown.until = Instant::now() + BAR_STAYS;
+            !std::mem::replace(&mut shown.up, true)
+        })
+    });
+    if fresh {
+        draw_bar(shared);
+    }
+}
+
+/// The page's picture goes: the bar with it. True if it was up, so the player shows its own in its place.
+fn drop_bar() -> bool {
+    SHOWN.with_borrow_mut(|shown| {
+        shown.as_mut().is_some_and(|shown| {
+            shown.dragged = None;
+            unsafe { let _ = ShowWindow(shown.window, SW_HIDE); }
+            std::mem::replace(&mut shown.up, false)
+        })
+    })
+}
+
+/// Do something to the page's video: shown here at once, and asked of the page.
+fn work_page(shared: &Shared, hit: Hit) {
+    let mut page = shared.page.lock().unwrap();
+    let now = page.now();
+    (page.time, page.at) = (now, Instant::now());
+    let what = match hit {
+        Hit::Picture | Hit::Play => {
+            page.paused = !page.paused;
+            json!({"paused": page.paused})
+        }
+        Hit::Skip(by) if page.duration > 0.0 => {
+            page.time = (now + by).clamp(0.0, page.duration);
+            json!({"by": by})
+        }
+        Hit::Seek(part) if page.duration > 0.0 => {
+            page.time = part * page.duration;
+            json!({"time": page.time})
+        }
+        Hit::Mute => {
+            page.muted = !page.muted;
+            json!({"muted": page.muted})
+        }
+        Hit::Volume(volume) => {
+            (page.volume, page.muted) = (volume, false);
+            json!({"volume": volume, "muted": false})
+        }
+        Hit::Close => json!({"close": true}),
+        _ => return,
+    };
+    drop(page);
+    ask(shared, what);
+    touch_bar(shared);
+    draw_bar(shared);
+}
+
+/// The mouse and keyboard while the page's picture is up: they work the page's video, as they will the player's.
+/// False if it is something for the player after all.
+unsafe fn page_input(shared: &Shared, hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
+    let point = || {
+        let mut size = RECT::default();
+        let _ = GetClientRect(hwnd, &mut size);
+        let (x, y) = ((lparam.0 & 0xFFFF) as i16 as f64, ((lparam.0 >> 16) & 0xFFFF) as i16 as f64);
+        viewer_bar::hit(size.right as f64, size.bottom as f64, x, y)
+    };
+    let dragged = || SHOWN.with_borrow(|shown| shown.as_ref().and_then(|shown| shown.dragged));
+    let drag = |to: Option<f64>| SHOWN.with_borrow_mut(|shown| if let Some(shown) = shown { shown.dragged = to });
+    match message {
+        WM_MOUSEMOVE => {
+            // Windows also sends one when a window appears under a mouse that has not moved.
+            static LAST: Mutex<(i32, i32)> = Mutex::new((0, 0));
+            let mut at = POINT::default();
+            let _ = GetCursorPos(&mut at);
+            if std::mem::replace(&mut *LAST.lock().unwrap(), (at.x, at.y)) != (at.x, at.y) || shared.settings.test {
+                touch_bar(shared);
+            }
+            if dragged().is_some() {
+                let [left, _, right, _] = *shared.slot.lock().unwrap();
+                let x = (lparam.0 & 0xFFFF) as i16 as f64;
+                // Anywhere on the screen while the button is held: only the place along the line counts.
+                if let Hit::Seek(part) = viewer_bar::seek_at((right - left) as f64, point_height(hwnd), x) {
+                    drag(Some(part));
+                    draw_bar(shared);
+                }
+            }
+        }
+        WM_LBUTTONDOWN => {
+            let _ = SetForegroundWindow(hwnd);
+            let _ = SetFocus(Some(hwnd));
+            match point() {
+                Hit::Seek(part) if shared.page.lock().unwrap().duration > 0.0 => {
+                    drag(Some(part));
+                    SetCapture(hwnd);
+                    touch_bar(shared);
+                    draw_bar(shared);
+                }
+                hit => work_page(shared, hit),
+            }
+        }
+        WM_LBUTTONUP => {
+            if let Some(part) = dragged() {
+                drag(None);
+                let _ = ReleaseCapture();
+                work_page(shared, Hit::Seek(part));
+            }
+        }
+        WM_KEYDOWN => match wparam.0 as u32 {
+            0x1B => work_page(shared, Hit::Close),
+            0x25 => work_page(shared, Hit::Skip(-5.0)),
+            0x27 => work_page(shared, Hit::Skip(5.0)),
+            _ => {} // letters and the space bar come as WM_CHAR
+        },
+        WM_CHAR => match char::from_u32(wparam.0 as u32) {
+            Some(' ' | 'k' | 'p') => work_page(shared, Hit::Play),
+            Some('m') => work_page(shared, Hit::Mute),
+            Some('q') => work_page(shared, Hit::Close),
+            _ => {}
+        },
+        WM_MOUSEWHEEL => {
+            let up = ((wparam.0 >> 16) & 0xFFFF) as i16 > 0;
+            let volume = shared.page.lock().unwrap().volume;
+            work_page(shared, Hit::Volume((volume + if up { 5.0 } else { -5.0 }).clamp(0.0, 100.0)));
+        }
+        WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONDOWN | WM_MBUTTONUP => {}
+        _ => return false,
+    }
+    true
+}
+
+unsafe fn point_height(hwnd: HWND) -> f64 {
+    let mut size = RECT::default();
+    let _ = GetClientRect(hwnd, &mut size);
+    size.bottom as f64
+}
+
+/// The browser window with this spot in it: the one with the page's title if there is one (another of the
+/// browser's windows may be in front by now), or else the one in front, or else the topmost.
+fn browser_at(seen: [f64; 4], title: &str) -> Option<HWND> {
+    struct Search {
+        title: String,
+        named: Option<HWND>,
+        x: i32,
+        y: i32,
+        found: Option<HWND>,
+    }
+    unsafe fn holds(hwnd: HWND, x: i32, y: i32) -> bool {
+        let mut name = [0u16; 32];
+        let length = GetClassNameW(hwnd, &mut name) as usize;
+        let mut rect = RECT::default();
+        String::from_utf16_lossy(&name[..length]) == "MozillaWindowClass"
+            && IsWindowVisible(hwnd).as_bool()
+            && !IsIconic(hwnd).as_bool()
+            && GetWindowRect(hwnd, &mut rect).is_ok()
+            && (rect.left..rect.right).contains(&x)
+            && (rect.top..rect.bottom).contains(&y)
+    }
+    unsafe extern "system" fn each(hwnd: HWND, search: LPARAM) -> windows::core::BOOL {
+        let search = &mut *(search.0 as *mut Search);
+        if holds(hwnd, search.x, search.y) {
+            search.found.get_or_insert(hwnd);
+            let mut name = [0u16; 512];
+            let length = GetWindowTextW(hwnd, &mut name) as usize;
+            if !search.title.is_empty() && String::from_utf16_lossy(&name[..length]).starts_with(&search.title) {
+                search.named = Some(hwnd);
+                return false.into();
+            }
+        }
+        true.into()
+    }
+    let mut search = Search { title: title.to_string(), named: None, x: (seen[0] + seen[2] / 2.0) as i32, y: (seen[1] + seen[3] / 2.0) as i32, found: None };
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut search as *mut Search as isize)); // from the top down
+        if search.named.is_some() {
+            return search.named;
+        }
+        let front = GetForegroundWindow();
+        if holds(front, search.x, search.y) {
+            return Some(front);
+        }
+    }
+    search.found
+}
+
+/// On the window's thread: draw the spot in the mirror window and show it.
+fn mirror_up(shared: &Shared, hwnd: HWND) -> bool {
+    let Some(spot) = *shared.spot.lock().unwrap() else { return false };
+    let mut mirrored = MIRRORED.lock().unwrap();
+    // The window it is of does not change while it is up, whichever comes in front meanwhile.
+    let same = mirrored.filter(|_| !SEARCH_AGAIN.swap(false, Ordering::Relaxed)).map(|(_, of, _)| HWND(of as *mut c_void)).filter(|of| unsafe { IsWindow(Some(*of)) }.as_bool());
+    let title = shared.page.lock().unwrap().title.clone();
+    let Some(browser) = same.or_else(|| browser_at(spot.seen, &title)) else { return false };
+    unsafe {
+        if mirrored.is_some_and(|(_, of, _)| of != browser.0 as isize) {
+            if let Some((old, ..)) = mirrored.take() {
+                let _ = DwmUnregisterThumbnail(old);
+            }
+        }
+        let (thumbnail, since) = match *mirrored {
+            Some((thumbnail, _, since)) => (thumbnail, since),
+            None => match DwmRegisterThumbnail(hwnd, browser) {
+                Ok(thumbnail) => (thumbnail, Instant::now()),
+                Err(error) => {
+                    log(&format!("the page's picture could not be shown: {error}"));
+                    return false;
+                }
+            },
+        };
+        *mirrored = Some((thumbnail, browser.0 as isize, since));
+        let mut origin = POINT::default();
+        let _ = ClientToScreen(browser, &mut origin);
+        let [left, top, right, bottom] = *shared.slot.lock().unwrap();
+        let seen = spot.seen;
+        let source = RECT {
+            left: seen[0].round() as i32 - origin.x,
+            top: seen[1].round() as i32 - origin.y,
+            right: (seen[0] + seen[2]).round() as i32 - origin.x,
+            bottom: (seen[1] + seen[3]).round() as i32 - origin.y,
+        };
+        let properties = DWM_THUMBNAIL_PROPERTIES {
+            dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_VISIBLE | DWM_TNP_OPACITY | DWM_TNP_SOURCECLIENTAREAONLY,
+            rcDestination: spot.place((right - left) as f64, (bottom - top) as f64),
+            rcSource: source,
+            opacity: 255,
+            fVisible: true.into(),
+            fSourceClientAreaOnly: true.into(),
+        };
+        let shown = DwmUpdateThumbnailProperties(thumbnail, &properties).is_ok();
+        if !IsWindowVisible(hwnd).as_bool() {
+            // The player's window first, so that it is there and in front when this one goes.
+            show_player(shared, HWND(shared.window.load(Ordering::Relaxed) as *mut c_void));
+            let _ = SetTimer(Some(hwnd), BAR_TIMER, 200, None);
+            let after = if shared.settings.topmost { HWND_TOPMOST } else { HWND_TOP };
+            let _ = SetWindowPos(hwnd, Some(after), left, top, right - left, bottom - top, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            SetTimer(Some(hwnd), ON_TOP_TIMER, 1000, None);
+        }
+        shown
+    }
+}
+
+fn mirror_down(hwnd: HWND) {
+    let Some((thumbnail, ..)) = MIRRORED.lock().unwrap().take() else { return };
+    let bar = drop_bar();
+    unsafe {
+        // With nothing to play under it (the press was taken back), the player's window goes with it.
+        if let Some(shared) = SHARED.get() {
+            let player = HWND(shared.window.load(Ordering::Relaxed) as *mut c_void);
+            if matches!(shared.snapshot().status, "loading" | "playing" | "ended") {
+                if bar {
+                    // The player's own bar where this one was.
+                    tell(shared, &["script-message-to", "modernz", "osc-show"]);
+                }
+                if !in_front(player) {
+                    // Right under this one, which was seen to be in front.
+                    let _ = SetWindowPos(player, Some(hwnd), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                }
+            } else if shared.settings.hide_idle {
+                let _ = ShowWindow(player, SW_HIDE);
+            }
+        }
+        let _ = KillTimer(Some(hwnd), ON_TOP_TIMER);
+        let _ = KillTimer(Some(hwnd), BAR_TIMER);
+        let _ = ShowWindow(hwnd, SW_HIDE);
+        let _ = DwmUnregisterThumbnail(thumbnail);
+    }
+}
+
+unsafe extern "system" fn mirror_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match message {
+        MIRROR => LRESULT(SHARED.get().is_some_and(|shared| mirror_up(shared, hwnd)) as isize),
+        UNMIRROR => {
+            mirror_down(hwnd);
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == ON_TOP_TIMER => {
+            let since = MIRRORED.lock().unwrap().map(|(.., since)| since);
+            if since.is_some_and(|since| since.elapsed() > MIRROR_LIMIT) {
+                log("the player never took over from the page's picture; taken away");
+                mirror_down(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == BAR_TIMER => {
+            if let Some(shared) = SHARED.get() {
+                draw_bar(shared);
+            }
+            LRESULT(0)
+        }
+        // The mouse goes through to the player's window below, which hands it to `page_input`.
+        WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        _ => DefWindowProcW(hwnd, message, wparam, lparam),
+    }
+}
+
+const ON_TOP_TIMER: usize = 1;
+
+fn is_topmost(hwnd: HWND) -> bool {
+    (unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } & WS_EX_TOPMOST.0 as isize) != 0
+}
+
+/// The window shares its slot with the Market Wall, which is topmost too, so a viewer that is not topmost is
+/// shown underneath it and nothing seems to play. Seen 2026-12-18: the show call's HWND_TOPMOST did not take, and
+/// a second HWND_TOPMOST on the visible window did not either; taking it out of the topmost band first and then
+/// putting it back did. Only a window that has lost the flag is moved, so menus and the like that open over it
+/// are not covered again.
+fn keep_on_top(hwnd: HWND) {
+    if is_topmost(hwnd) {
+        return;
+    }
+    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    unsafe {
+        let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+        if !is_topmost(hwnd) {
+            let _ = SetWindowPos(hwnd, Some(HWND_NOTOPMOST), 0, 0, 0, 0, flags);
+            let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+        }
+    }
+    // A failure is logged once, not at every second it goes on.
+    static FAILED: AtomicBool = AtomicBool::new(false);
+    if is_topmost(hwnd) {
+        FAILED.store(false, Ordering::Relaxed);
+        log("the window was not on top; put back on top");
+    } else if !FAILED.swap(true, Ordering::Relaxed) {
+        log("the window could not be put on top");
+    }
+}
+
+/// Whether nothing of another program lies over the middle of the window. The topmost flag alone does not say so:
+/// a window can have it and still be under the wall's (2026-12-23, after it had been hidden).
+fn in_front(hwnd: HWND) -> bool {
+    covering(hwnd).is_none()
+}
+
+/// The window of another program that lies over the middle of this one, if there is one.
+fn covering(hwnd: HWND) -> Option<HWND> {
+    unsafe {
+        let mut own = RECT::default();
+        let _ = GetWindowRect(hwnd, &mut own);
+        let (x, y) = ((own.left + own.right) / 2, (own.top + own.bottom) / 2);
+        let mut above = hwnd;
+        while let Ok(next) = GetWindow(above, GW_HWNDPREV) {
+            above = next;
+            let (mut rect, mut process, mut cloaked) = (RECT::default(), 0u32, 0u32);
+            GetWindowThreadProcessId(above, Some(&mut process));
+            if process == std::process::id() || !IsWindowVisible(above).as_bool() || GetWindowRect(above, &mut rect).is_err() {
+                continue;
+            }
+            let _ = DwmGetWindowAttribute(above, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut c_void, 4);
+            let through = GetWindowLongPtrW(above, GWL_EXSTYLE) & WS_EX_TRANSPARENT.0 as isize != 0;
+            if cloaked == 0 && !through && (rect.left..rect.right).contains(&x) && (rect.top..rect.bottom).contains(&y) {
+                return Some(above);
+            }
+        }
+        None
+    }
+}
+
+/// Bring the player's window up in its place, without taking the keyboard from the browser. Nothing is done to
+/// one that is up and in front already: the page's picture may be over it.
+unsafe fn show_player(shared: &Shared, hwnd: HWND) {
+    let [left, top, right, bottom] = *shared.slot.lock().unwrap();
+    if IsWindowVisible(hwnd).as_bool() && in_front(hwnd) {
+        take_place(shared, hwnd);
+        return;
+    }
+    let after = if shared.settings.topmost { HWND_TOPMOST } else { HWND_TOP };
+    let _ = SetWindowPos(hwnd, Some(after), left, top, right - left, bottom - top, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    if shared.settings.topmost {
+        if !is_topmost(hwnd) || !in_front(hwnd) {
+            // See keep_on_top: out of the topmost band and back in.
+            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+            let _ = SetWindowPos(hwnd, Some(HWND_NOTOPMOST), 0, 0, 0, 0, flags);
+            let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+            if !in_front(hwnd) {
+                log("the window could not be brought in front");
+            }
+        }
+        // Looked at again while it is up: see keep_on_top.
+        SetTimer(Some(hwnd), ON_TOP_TIMER, 1000, None);
+    }
+}
+
 unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let Some(shared) = SHARED.get() else {
         return DefWindowProcW(hwnd, message, wparam, lparam);
     };
+    if (WM_KEYDOWN..=WM_CHAR).contains(&message) || (WM_MOUSEMOVE..=WM_MOUSEWHEEL).contains(&message) {
+        let up = MIRRORED.lock().unwrap().is_some();
+        if up && page_input(shared, hwnd, message, wparam, lparam) {
+            return LRESULT(0);
+        }
+    }
     match message {
         SHOW => {
-            let [left, top, right, bottom] = shared.settings.bounds;
-            let after = if shared.settings.topmost { HWND_TOPMOST } else { HWND_TOP };
-            // Shown without taking the keyboard from the browser.
-            let _ = SetWindowPos(hwnd, Some(after), left, top, right - left, bottom - top, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            show_player(shared, hwnd);
+            LRESULT(0)
+        }
+        PLACE => {
+            take_place(shared, hwnd);
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == ON_TOP_TIMER => {
+            if IsWindowVisible(hwnd).as_bool() {
+                keep_on_top(hwnd);
+                clear_of_wall(hwnd);
+            } else {
+                let _ = KillTimer(Some(hwnd), ON_TOP_TIMER);
+            }
             LRESULT(0)
         }
         // The player draws in a child window that takes no input itself: it expects the window around
@@ -1372,20 +2163,26 @@ unsafe extern "system" fn window_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
         HIDE => {
             // A newer video may already be starting in place of the one that closed.
             if shared.player.lock().unwrap().is_none() {
+                shared.post(UNMIRROR);
                 let _ = ShowWindow(hwnd, SW_HIDE);
             }
             LRESULT(0)
         }
         IDLE => {
             // Only if no new video has started meanwhile.
-            if shared.settings.hide_idle && !matches!(shared.snapshot().status, "loading" | "playing" | "ended") {
-                let _ = ShowWindow(hwnd, SW_HIDE);
+            if !matches!(shared.snapshot().status, "loading" | "playing" | "ended") {
+                if MIRRORED.lock().unwrap().is_some() {
+                    return LRESULT(0); // a new press: its picture is up, and the player follows
+                }
+                if shared.settings.hide_idle {
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                }
             }
             LRESULT(0)
         }
         WM_CLOSE => {
             let shared = shared.clone();
-            thread::spawn(move || stop(&shared));
+            thread::spawn(move || stop(&shared, &json!({})));
             let _ = ShowWindow(hwnd, SW_HIDE);
             LRESULT(0)
         }
@@ -1459,6 +2256,7 @@ fn main() {
             hide_idle: saved.get("hide_idle").and_then(Value::as_bool).unwrap_or(false),
             mpv_folders,
             mpv_log: option("--mpv-log"),
+            follow_wall: saved.get("follow_wall").and_then(Value::as_bool).unwrap_or(true),
             test,
             skin: saved
                 .get("skin")
@@ -1492,6 +2290,12 @@ fn main() {
         prepared_changed: Condvar::new(),
         fallback: Mutex::new(None),
         window: AtomicIsize::new(0),
+        mirror_window: AtomicIsize::new(0),
+        spot: Mutex::new(None),
+        page: Mutex::new(Page::default()),
+        asks: Mutex::new(Asks::default()),
+        asks_changed: Condvar::new(),
+        slot: Mutex::new(bounds),
     });
     let _ = SHARED.set(shared.clone());
     let (queue, commands) = mpsc::channel();
@@ -1531,6 +2335,48 @@ fn main() {
             }
         };
         shared.window.store(hwnd.0 as isize, Ordering::Relaxed);
+        let mirror_class = wide(MIRROR_CLASS);
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(mirror_proc), lpszClassName: PCWSTR(mirror_class.as_ptr()), ..window_class });
+        // Owned by the player's window, so it is always above it.
+        match CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            PCWSTR(mirror_class.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            WS_POPUP,
+            bounds[0], bounds[1], bounds[2] - bounds[0], bounds[3] - bounds[1],
+            Some(hwnd),
+            None,
+            Some(instance.into()),
+            None,
+        ) {
+            Ok(mirror) => shared.mirror_window.store(mirror.0 as isize, Ordering::Relaxed),
+            Err(error) => log(&format!("no window for the page's picture: {error}")),
+        }
+        // Over that one, and never in the mouse's way: clicks on it land on the player's window as well.
+        match CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST,
+            w!("Static"),
+            PCWSTR(title.as_ptr()),
+            WS_POPUP,
+            bounds[0], bounds[1], 1, 1,
+            Some(HWND(shared.mirror_window.load(Ordering::Relaxed) as *mut c_void)),
+            None,
+            Some(instance.into()),
+            None,
+        ) {
+            Ok(window) => {
+                let icons = shared.settings.mpv_folders.iter().map(|folder| folder.join("skin").join("modernz-icons.ttf")).find(|file| file.is_file());
+                let bar = Bar::new(icons.as_deref(), &shared.settings.accent);
+                SHOWN.set(Some(Shown { bar, window, until: Instant::now(), up: false, dragged: None }));
+            }
+            Err(error) => log(&format!("no window for the bar: {error}")),
+        }
+        if shared.settings.follow_wall {
+            let wall = shared.clone();
+            thread::spawn(move || follow_wall(wall));
+            const FOREGROUND: u32 = 0x0003; // EVENT_SYSTEM_FOREGROUND, told to this thread
+            SetWinEventHook(FOREGROUND, FOREGROUND, None, Some(came_forward), 0, 0, 0);
+        }
 
         let listener = match TcpListener::bind(("127.0.0.1", port)) {
             Ok(listener) => listener,
@@ -1561,5 +2407,32 @@ fn main() {
             let _ = TranslateMessage(&message);
             DispatchMessageW(&message);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_video_takes_the_charts_place_or_the_whole_wall() {
+        let slot = [-2160, 0, 0, 1068];
+        let mut state = json!({"full": false, "area": {"left": 0.0, "top": 70.33, "width": 1219.0, "height": 641.67, "scale": 1.5}});
+        assert_eq!(place_in(slot, &state), Some([-2160, 105, -331, 1068]));
+        state["full"] = json!(true);
+        assert_eq!(place_in(slot, &state), Some(slot));
+        assert_eq!(place_in(slot, &json!({"area": {}})), None); // the wall's page has not said yet
+    }
+
+    #[test]
+    fn the_pages_clock_runs_only_while_it_plays() {
+        let mut page = Page::default();
+        page.told(&json!({"time": 10.0, "duration": 60.0, "paused": true}));
+        page.at -= Duration::from_secs(5);
+        assert_eq!(page.now(), 10.0);
+        page.paused = false;
+        assert!((page.now() - 15.0).abs() < 0.5);
+        page.at -= Duration::from_secs(100);
+        assert_eq!(page.now(), 60.0);
     }
 }

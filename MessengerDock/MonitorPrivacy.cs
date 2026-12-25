@@ -10,8 +10,10 @@ using System.Threading;
 using System.Windows.Forms;
 
 // Black-out keys, independent of Messenger Dock and of whichever app has focus:
-//   Scroll Lock  Messenger Dock          Home  Stream Wall
-//   End          Market Wall             Page Down  every monitor
+//   F14  Messenger Dock          F15  Stream Wall
+//   F16  Market Wall             F17  every monitor
+// No keyboard has these keys. The Stream Deck plugin (rust/src/bin/stream_deck.rs) posts their WM_HOTKEY to this
+// window by number (1 to 4, the order below) instead of pressing them; its key names are the Key texts.
 // Each key toggles its own cover. A cover follows its window while it moves and hides while the window is gone.
 internal sealed class PrivacyCover : Form {
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
@@ -23,7 +25,7 @@ internal sealed class PrivacyCover : Form {
         Text="Monitor Privacy Cover"; FormBorderStyle=FormBorderStyle.None;
         BackColor=Color.Black; ShowInTaskbar=false; StartPosition=FormStartPosition.Manual;
         AutoScaleMode=AutoScaleMode.None;
-        hint="Blacked out. Press "+key+" to show it again.";
+        hint="Blacked out. Press \""+key.Replace("Hide","Show")+"\" on the Stream Deck to show it again.";
         SetStyle(ControlStyles.ResizeRedraw|ControlStyles.OptimizedDoubleBuffer|ControlStyles.AllPaintingInWmPaint|ControlStyles.UserPaint,true);
     }
     // One dim line says what this is and which key lifts it. A cover with nothing on it looked exactly like
@@ -68,9 +70,11 @@ internal static class Targets {
         },IntPtr.Zero);
         return result;
     }
-    static readonly string DockExe=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"MessengerDock.exe");
+    // By file name, not by folder: the dock is started through another path to this same folder (a junction),
+    // and comparing whole paths then never matched, so the dock was never covered (2026-12-23).
+    static bool DockProgram(string path) {return String.Equals(Path.GetFileName(path),"MessengerDock.exe",StringComparison.OrdinalIgnoreCase);}
     internal static Rectangle Dock() {
-        return Find(t=>t.EndsWith(" - Messenger Dock",StringComparison.Ordinal),p=>String.Equals(p,DockExe,StringComparison.OrdinalIgnoreCase));
+        return Find(t=>t.EndsWith(" - Messenger Dock",StringComparison.Ordinal),DockProgram);
     }
     static bool Python(string path) {var name=Path.GetFileName(path).ToLowerInvariant();return name=="pythonw.exe"||name=="python.exe";}
     internal static Rectangle StreamWall() {return Find(t=>t=="Stream Wall",Python);}
@@ -86,17 +90,17 @@ internal sealed class PrivacyKeys : NativeWindow, IDisposable {
         public bool On, Registered; public readonly List<PrivacyCover> Covers=new List<PrivacyCover>();
     }
     readonly List<Zone> zones=new List<Zone> {
-        new Zone {Name="Messenger Dock",Key="Scroll Lock",VirtualKey=0x91,Targets=()=>new[]{Targets.Dock()}},
-        new Zone {Name="Stream Wall",Key="Home",VirtualKey=0x24,Targets=()=>new[]{Targets.StreamWall()}},
-        new Zone {Name="Market Wall",Key="End",VirtualKey=0x23,Targets=()=>new[]{Targets.MarketWall()}},
-        new Zone {Name="every monitor",Key="Page Down",VirtualKey=0x22,Targets=()=>Screen.AllScreens.Select(s=>s.Bounds).ToArray()},
+        new Zone {Name="Messenger Dock",Key="Hide dock",VirtualKey=0x7D,Targets=()=>new[]{Targets.Dock()}},
+        new Zone {Name="Stream Wall",Key="Hide streams",VirtualKey=0x7E,Targets=()=>new[]{Targets.StreamWall()}},
+        new Zone {Name="Market Wall",Key="Hide wall",VirtualKey=0x7F,Targets=()=>new[]{Targets.MarketWall()}},
+        new Zone {Name="every monitor",Key="Hide all",VirtualKey=0x80,Targets=()=>Screen.AllScreens.Select(s=>s.Bounds).ToArray()},
     };
     readonly System.Windows.Forms.Timer timer=new System.Windows.Forms.Timer();
     internal PrivacyKeys() {
         CreateHandle(new CreateParams {Caption="Monitor Privacy Hotkey",Parent=new IntPtr(-3)});
         for(int i=0;i<zones.Count;i++) zones[i].Registered=RegisterHotKey(Handle,i+1,0x4000,zones[i].VirtualKey);  // MOD_NOREPEAT
         if(!zones.Any(z=>z.Registered))throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(),"No black-out key could be registered");
-        timer.Interval=50;timer.Tick+=(s,e)=>{foreach(var z in zones)if(z.On)Raise(z);};timer.Start();
+        timer.Interval=50;timer.Tick+=(s,e)=>{bool any=false;foreach(var z in zones)if(z.On){Raise(z);any=true;}if(any||written==null)WriteStatus();};timer.Start();
         WriteStatus();
     }
     static void Raise(Zone zone) {
@@ -105,8 +109,12 @@ internal sealed class PrivacyKeys : NativeWindow, IDisposable {
         for(int i=0;i<zone.Covers.Count;i++) zone.Covers[i].Raise(i<targets.Length?targets[i]:Rectangle.Empty);
     }
     static void Lower(Zone zone) {foreach(var cover in zone.Covers)cover.Hide();}
+    string written;
     void WriteStatus() {
-        File.WriteAllText(StatusPath,String.Join(Environment.NewLine,zones.Select(z=>z.Key+" ("+z.Name+"): "+(!z.Registered?"NOT registered (another program holds the key)":z.On?"covered":"visible")))+Environment.NewLine);
+        // "covered" only while a cover is really up: with nothing found to cover it says so.
+        var text=String.Join(Environment.NewLine,zones.Select(z=>z.Key+" ("+z.Name+"): "+(!z.Registered?"NOT registered (another program holds the key)":z.On?z.Covers.Any(c=>c.Visible)?"covered":"on, but nothing to cover was found":"visible")))+Environment.NewLine;
+        if(text==written)return;
+        try{File.WriteAllText(StatusPath,text);written=text;}catch(IOException){written=null;}  // being read just now: again at the next tick
     }
     void Toggle(Zone zone){zone.On=!zone.On;if(zone.On)Raise(zone);else Lower(zone);WriteStatus();}
     protected override void WndProc(ref Message m){

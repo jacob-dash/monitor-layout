@@ -1,10 +1,9 @@
 """Mouse Button 5 (the front side button, XButton2) switches Nova's listening
 on and off, from any window.
 
-Nova listens for a key to do that, F24, which she claims for herself while
-she runs. No keyboard has that key, so nothing on the keyboard is taken (it
-used to be Insert). This helper turns a press of the mouse button into a
-press of that key.
+Nova runs in the background session, so this asks her page, through the Market
+Wall (deskkit/nova.py). When she is run on the desktop instead she claims a key
+for it, F24, and a press of the mouse button becomes a press of that key.
 
 While Nova is running the click is kept from every other program: the window
 under the pointer never sees it, so a browser does not go forward a page.
@@ -17,10 +16,12 @@ Run with pythonw. A second copy exits at once.
 import ctypes as c
 from ctypes import wintypes as w
 from pathlib import Path
+import queue
 import sys
+import threading
 import time
 
-from deskkit import app, registry
+from deskkit import app, nova, registry
 
 NOVA_KEY = 0x87          # F24: "listen_hotkey" in Nova (plugins/hotkeys.py)
 BUTTON = 2               # XButton2; 1 would be the other side button
@@ -80,11 +81,27 @@ def main():
     kept = False   # the press was kept from the window, so its release is too
 
     def nova_has_her_key():
-        """Nova is running exactly when her key is taken: claiming it fails."""
+        """Nova runs on the desktop exactly when her key is taken: claiming it fails."""
         if user.RegisterHotKey(None, 1, 0x4000, NOVA_KEY):
             user.UnregisterHotKey(None, 1)
             return False
         return True
+
+    there = threading.Event()   # her page can be asked; the hook cannot wait to find out
+    presses = queue.SimpleQueue()
+
+    def follow():
+        while True:
+            (there.clear if nova.listening(10) is None else there.set)()
+            time.sleep(3)
+
+    def switch():
+        while True:
+            presses.get()
+            on = nova.listening()
+            if on is None or not nova.listen(not on):
+                log('not switched: her page or the Market Wall is not up')
+            time.sleep(0.5)   # until she has switched, so the next press sees it
 
     def on_mouse(code, message, lparam):
         # Windows waits on this for every mouse event, so it only decides and
@@ -98,7 +115,7 @@ def main():
                         kept = False
                         return 1
                 elif (not any(user.GetAsyncKeyState(k) & 0x8000 for k in MODIFIER_KEYS)
-                      and nova_has_her_key()):
+                      and (there.is_set() or nova_has_her_key())):
                     kept = True
                     user.PostThreadMessageW(thread, WM_APP, 0, 0)
                     return 1
@@ -108,6 +125,8 @@ def main():
     hook = user.SetWindowsHookExW(WH_MOUSE_LL, proc, kernel.GetModuleHandleW(None), 0)
     if not hook:
         raise c.WinError(c.get_last_error())
+    for work in (follow, switch):
+        threading.Thread(target=work, daemon=True).start()
     try:
         log('started; Mouse Button 5 is Nova\'s mic button while she runs')
         message = w.MSG()
@@ -117,7 +136,9 @@ def main():
                 raise c.WinError(c.get_last_error())
             if result == 0:
                 break
-            if message.message == WM_APP:
+            if message.message == WM_APP and not nova_has_her_key():
+                presses.put(None)
+            elif message.message == WM_APP:
                 user.keybd_event(NOVA_KEY, 0, 0, 0)        # down
                 user.keybd_event(NOVA_KEY, 0, 0x0002, 0)   # and up
     finally:

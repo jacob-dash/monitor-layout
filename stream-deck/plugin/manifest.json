@@ -1,0 +1,629 @@
+{
+  "UUID": "space.spherein.pepsi",
+  "Name": "Pepsi",
+  "Author": "jacob-dash",
+  "Version": "1.0.0.0",
+  "SDKVersion": 2,
+  "Description": "This desktop's panels: Market Wall, Messenger Dock, NewsMap, Video Viewer, covers and volume.",
+  "Category": "Pepsi",
+  "CategoryIcon": "img/category",
+  "Icon": "img/plugin",
+  "CodePath": "stream_deck.exe",
+  "OS": [
+    {
+      "Platform": "windows",
+      "MinimumVersion": "10"
+    }
+  ],
+  "Software": {
+    "MinimumVersion": "6.9"
+  },
+  "Actions": [
+    {
+      "UUID": "space.spherein.pepsi.hide.all",
+      "Name": "Hide every monitor",
+      "Tooltip": "Black out every monitor",
+      "Icon": "img/list-hide.all",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "img/hide.all",
+          "ShowTitle": false
+        }
+      ],
+      "UserTitleEnabled": false,
+      "DisableAutomaticStates": true
+    },
+    {
+      "UUID": "space.spherein.pepsi.hide.panels",
+      "Name": "Hide the dock, then the wall",
+      "Tooltip": "Black out Messenger Dock, then the Market Wall too, then show both",
+      "Icon": "img/list-hide.panels",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "img/hide.panels",
+          "ShowTitle": false
+        }
+      ],
+      "UserTitleEnabled": false,
+      "DisableAutomaticStates": true
+    },
+    {
+      "UUID": "space.spherein.pepsi.sys.load",
+      "Name": "Processor and graphics card",
+      "Tooltip": "How busy the processor and the graphics card are. Press: Task Manager",
+      "Icon": "img/list-sys.load",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "img/sys.load",
+          "ShowTitle": false
+        }
+      ],
+      "UserTitleEnabled": false,
+      "DisableAutomaticStates": true
+    },
+    {
+      "UUID": "space.spherein.pepsi.sys.memory",
+      "Name": "Memory and video memory",
+      "Tooltip": "How much memory and video memory is in use. Press: Task Manager",
+      "Icon": "img/list-sys.memory",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "img/sys.memory",
+          "ShowTitle": false
+        }
+      ],
+      "UserTitleEnabled": false,
+      "DisableAutomaticStates": true
+    },
+    {
+      "UUID": "space.spherein.pepsi.hide.dock",
+      "Name": "Hide Messenger Dock",
+      "Tooltip": "Black out Messenger Dock",
+      "Icon": "img/list-hide.dock",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "img/hide.dock",
+          "ShowTitle": false
+        }
+      ],
+      "UserTitleEnabled": false,
+      "DisableAutomaticStates": true
+    },
+    {
+      "UUID": "space.spherein.pepsi.hide.market",
+      "Name": "Hide Market Wall",
+      "Tooltip": "Black out the Market Wall",
+      "Icon": "img/list-hide.market",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "img/hide.market",
+          "ShowTitle": false
+        }
+      ],
+      "UserTitleEnabled": false,
+      "DisableAutomaticStates": true
+    },
+    {
+      "UUID": "space.spherein.pepsi.hide.streams",
+      "Name": "Hide Stream Wall",
+      "Tooltip": "Black out the Stream Wall",
+      "Icon": "img/list-hide.streams",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "img/hide.streams",
+          "ShowTitle": false
+        }
+      ],
+      "UserTitleEnabled": false,
+      "DisableAutomaticStates": true
+    },
+    {
+      "UUID": "space.spherein.pepsi.wall.wall",
+      "Name": "Charts",
+      "Tooltip": "Market Wall: the charts",
+      "Icon": "img/list-wall.wall",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "img/wall.wall",
+          "ShowTitle": false
+        }
+      ],
+      "UserTitleEnabled": false,
+      "DisableAutomaticStates": true
+    },
+    {
+      "UUID": "space.spherein.pepsi.wall.nova",
+      "Name": "Nova",
+      "Tooltip": "Market Wall: Nova",
+      "Icon": "img/list-wall.nova",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "img/wall.nova",
+          "ShowTitle": false
+        }
+      ],
+      "UserTitleEnabled": false,
+      "DisableAutomaticStates": true
+    },
+    {
+      "UUID": "space.spherein.pepsi.wall.music",
+      "Name": "Music",
+      "Tooltip": "Market Wall: the music player",
+      "Icon": "img/list-wall.music",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "img/wall.music",
+          "ShowTitle": false
+        }
+      ],
+      "UserTitleEnabled": false,
+      "DisableAutomaticStates": true
+    },
+    {
+      "UUID": "space.spherein.pepsi.wall.site",
+      "Name": "CRM",
+      "Tooltip": "Market Wall: its site button",
+      "Icon": "img/list-wall.site",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "img/wall.site",
+          "ShowTitle": false
+        }
+      ],
+      "UserTitleEnabled": false,
+      "DisableAutomaticStates": true
+    },
+    {
+      "UUID": "space.spherein.pepsi.wall.obs",
+      "Name": "OBS",
+      "Tooltip": "Market Wall: OBS",
+      "Icon": "img/list-wall.obs",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "img/wall.obs",
+          "ShowTitle": false
+        }
+      ],
+      "UserTitleEnabled": false,
+      "DisableAutomaticStates": true
+    },
+    {
+      "UUID": "space.spherein.pepsi.wall.exodus",
+      "Name": "Exodus",
+      "Tooltip": "Market Wall: Exodus",
+      "Icon": "img/list-wall.exodus",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "img/wall.exodus",
+          "ShowTitle": false
+        }
+      ],
+      "UserTitleEnabled": false,
+      "DisableAutomaticStates": true
+    },
+    {
+      "UUID": "space.spherein.pepsi.wall.status",
+      "Name": "Status",
+      "Tooltip": "Market Wall: the status page",
+      "Icon": "img/list-wall.status",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "img/wall.status",
+          "ShowTitle": false
+        }
+      ],
+      "UserTitleEnabled": false,
+      "DisableAutomaticStates": true
+    },
+    {
+      "UUID": "space.spherein.pepsi.wall.full",
+      "Name": "Whole wall or charts only",
+      "Tooltip": "Market Wall: a view or a video takes the whole wall, or only the charts' place",
+      "Icon": "img/list-wall.full",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "img/wall.full",
+          "ShowTitle": false
+        }
+      ],
+      "UserTitleEnabled": false,
+      "DisableAutomaticStates": true
+    },
+    {
+      "UUID": "space.spherein.pepsi.wall.next",
+      "Name": "Swap the Market Wall",
+      "Tooltip": "Market Wall: go on to its next view",
+      "Icon": "img/list-wall.next",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "img/wall.next",
+          "ShowTitle": false
+        }
+      ],
+      "UserTitleEnabled": false,
+      "DisableAutomaticStates": true
+    },
+    {
+      "UUID": "space.spherein.pepsi.nova.mic",
+      "Name": "Nova's microphone",
+      "Tooltip": "Switch Nova's microphone on or off",
+      "Icon": "img/list-nova.mic",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "img/nova.mic",
+          "ShowTitle": false
+        }
+      ],
+      "UserTitleEnabled": false,
+      "DisableAutomaticStates": true
+    },
+    {
+      "UUID": "space.spherein.pepsi.news",
+      "Name": "NewsMap",
+      "Tooltip": "NewsMap: swap between the map and the anime calendar",
+      "Icon": "img/list-news",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "img/news",
+          "ShowTitle": false
+        }
+      ],
+      "UserTitleEnabled": false,
+      "DisableAutomaticStates": true
+    },
+    {
+      "UUID": "space.spherein.pepsi.dock.next",
+      "Name": "Next Messenger Dock tab",
+      "Tooltip": "Messenger Dock: go on to its next open tab",
+      "Icon": "img/list-dock.next",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "img/dock.next",
+          "ShowTitle": false
+        }
+      ],
+      "UserTitleEnabled": false,
+      "DisableAutomaticStates": true
+    },
+    {
+      "UUID": "space.spherein.pepsi.dock.flip",
+      "Name": "T3 Code and back",
+      "Tooltip": "Messenger Dock: T3 Code, or from there the tab before it",
+      "Icon": "img/list-dock.flip",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "img/dock.flip",
+          "ShowTitle": false
+        }
+      ],
+      "UserTitleEnabled": false,
+      "DisableAutomaticStates": true
+    },
+    {
+      "UUID": "space.spherein.pepsi.dock.discord",
+      "Name": "Discord",
+      "Tooltip": "Messenger Dock: Discord",
+      "Icon": "img/list-dock.discord",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "img/dock.discord",
+          "ShowTitle": false
+        }
+      ],
+      "UserTitleEnabled": false,
+      "DisableAutomaticStates": true
+    },
+    {
+      "UUID": "space.spherein.pepsi.dock.t3",
+      "Name": "T3 Code",
+      "Tooltip": "Messenger Dock: T3 Code",
+      "Icon": "img/list-dock.t3",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "img/dock.t3",
+          "ShowTitle": false
+        }
+      ],
+      "UserTitleEnabled": false,
+      "DisableAutomaticStates": true
+    },
+    {
+      "UUID": "space.spherein.pepsi.dock.telegram",
+      "Name": "Telegram",
+      "Tooltip": "Messenger Dock: Telegram",
+      "Icon": "img/list-dock.telegram",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "img/dock.telegram",
+          "ShowTitle": false
+        }
+      ],
+      "UserTitleEnabled": false,
+      "DisableAutomaticStates": true
+    },
+    {
+      "UUID": "space.spherein.pepsi.dock.mail",
+      "Name": "Mail",
+      "Tooltip": "Messenger Dock: Mail",
+      "Icon": "img/list-dock.mail",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "img/dock.mail",
+          "ShowTitle": false
+        }
+      ],
+      "UserTitleEnabled": false,
+      "DisableAutomaticStates": true
+    },
+    {
+      "UUID": "space.spherein.pepsi.dock.phone",
+      "Name": "Phone",
+      "Tooltip": "Messenger Dock: Phone",
+      "Icon": "img/list-dock.phone",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "img/dock.phone",
+          "ShowTitle": false
+        }
+      ],
+      "UserTitleEnabled": false,
+      "DisableAutomaticStates": true
+    },
+    {
+      "UUID": "space.spherein.pepsi.dock.donut",
+      "Name": "Donut",
+      "Tooltip": "Messenger Dock: Donut",
+      "Icon": "img/list-dock.donut",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "img/dock.donut",
+          "ShowTitle": false
+        }
+      ],
+      "UserTitleEnabled": false,
+      "DisableAutomaticStates": true
+    },
+    {
+      "UUID": "space.spherein.pepsi.dock.noo",
+      "Name": "Noosphere",
+      "Tooltip": "Messenger Dock: Noosphere",
+      "Icon": "img/list-dock.noo",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "img/dock.noo",
+          "ShowTitle": false
+        }
+      ],
+      "UserTitleEnabled": false,
+      "DisableAutomaticStates": true
+    },
+    {
+      "UUID": "space.spherein.pepsi.dock.orbi",
+      "Name": "Orbisphere",
+      "Tooltip": "Messenger Dock: Orbisphere",
+      "Icon": "img/list-dock.orbi",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "img/dock.orbi",
+          "ShowTitle": false
+        }
+      ],
+      "UserTitleEnabled": false,
+      "DisableAutomaticStates": true
+    },
+    {
+      "UUID": "space.spherein.pepsi.dock.vpn",
+      "Name": "VPN",
+      "Tooltip": "Messenger Dock: VPN",
+      "Icon": "img/list-dock.vpn",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "img/dock.vpn",
+          "ShowTitle": false
+        }
+      ],
+      "UserTitleEnabled": false,
+      "DisableAutomaticStates": true
+    },
+    {
+      "UUID": "space.spherein.pepsi.dock.relays",
+      "Name": "Relays",
+      "Tooltip": "Messenger Dock: Relays",
+      "Icon": "img/list-dock.relays",
+      "Controllers": [
+        "Keypad"
+      ],
+      "States": [
+        {
+          "Image": "img/dock.relays",
+          "ShowTitle": false
+        }
+      ],
+      "UserTitleEnabled": false,
+      "DisableAutomaticStates": true
+    },
+    {
+      "UUID": "space.spherein.pepsi.volume",
+      "Name": "Volume",
+      "Tooltip": "Volume",
+      "Icon": "img/list-volume",
+      "Controllers": [
+        "Encoder"
+      ],
+      "States": [
+        {
+          "Image": "img/dial-volume"
+        }
+      ],
+      "UserTitleEnabled": false,
+      "Encoder": {
+        "layout": "layouts/dial.json",
+        "Icon": "img/dial-volume",
+        "TriggerDescription": {
+          "Rotate": "Volume",
+          "Push": "Mute",
+          "Touch": "Mute"
+        }
+      }
+    },
+    {
+      "UUID": "space.spherein.pepsi.claude",
+      "Name": "Claude's weekly limits",
+      "Tooltip": "When they reset",
+      "Icon": "img/list-claude",
+      "Controllers": [
+        "Encoder"
+      ],
+      "States": [
+        {
+          "Image": "img/dial-claude"
+        }
+      ],
+      "UserTitleEnabled": false,
+      "Encoder": {
+        "layout": "layouts/claude.json",
+        "Icon": "img/dial-claude",
+        "TriggerDescription": {
+          "Rotate": "When they reset",
+          "Push": "When they reset",
+          "Touch": "When they reset"
+        }
+      }
+    },
+    {
+      "UUID": "space.spherein.pepsi.media",
+      "Name": "Video or music",
+      "Tooltip": "The video's volume, or the next or previous song",
+      "Icon": "img/list-media",
+      "Controllers": [
+        "Encoder"
+      ],
+      "States": [
+        {
+          "Image": "img/dial-music"
+        }
+      ],
+      "UserTitleEnabled": false,
+      "Encoder": {
+        "layout": "layouts/media.json",
+        "Icon": "img/dial-music",
+        "TriggerDescription": {
+          "Rotate": "The video's volume, or the next or previous song",
+          "Push": "Play or pause",
+          "Touch": "Play or pause"
+        }
+      }
+    },
+    {
+      "UUID": "space.spherein.pepsi.nova",
+      "Name": "Nova's microphone",
+      "Tooltip": "On or off",
+      "Icon": "img/list-nova",
+      "Controllers": [
+        "Encoder"
+      ],
+      "States": [
+        {
+          "Image": "img/dial-mic"
+        }
+      ],
+      "UserTitleEnabled": false,
+      "Encoder": {
+        "layout": "layouts/dial.json",
+        "Icon": "img/dial-mic",
+        "TriggerDescription": {
+          "Rotate": "On or off",
+          "Push": "On or off",
+          "Touch": "On or off"
+        }
+      }
+    }
+  ]
+}
