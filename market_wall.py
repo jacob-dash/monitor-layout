@@ -21,7 +21,7 @@ import urllib.parse
 import urllib.request
 from zoneinfo import ZoneInfo
 
-from deskkit import app, appwindow, net, registry, store, wallwindow, win
+from deskkit import app, appwindow, livequotes, net, registry, store, wallwindow, win
 from deskkit.localserver import LocalHandler
 
 BASE = Path(__file__).resolve().parent
@@ -37,16 +37,15 @@ SITE_DATA = wallwindow.DATA  # the browser profile the walls share, with the sit
 EXODUS = Path(os.environ.get('LOCALAPPDATA') or BASE) / 'exodus' / 'Exodus.exe'
 OBS = Path(os.environ.get('ProgramW6432') or os.environ.get('ProgramFiles') or BASE) / 'obs-studio' / 'bin' / '64bit' / 'obs64.exe'
 # Programs whose own window the wall shows under its strip, each by a button and a view of the same name.
-# wide: the window takes the movers' column too (Exodus will not go narrower than about 1230 of its own
-# pixels). taskbar: whether it keeps its taskbar button while the wall runs. keys: whether the keyboard is
+# taskbar: whether it keeps its taskbar button while the wall runs. keys: whether the keyboard is
 # handed to it when it comes up (OBS is shown without it, so typing stays with what you were doing).
 APPS = {
-    'exodus': dict(program=EXODUS, wide=True, taskbar=False, keys=True),
-    'obs': dict(program=OBS, wide=False, taskbar=False, keys=False),
+    'exodus': dict(program=EXODUS, taskbar=False, keys=True),
+    'obs': dict(program=OBS, taskbar=False, keys=False),
 }
 # The music button: the music site's player in a window of its own over the chart tiles, like the site window
 # (run_site), signed in once and kept. It goes on playing behind the charts; its window says what is playing
-# once a second (/api/playing), and the wall's button passes play/pause on to it (/api/music).
+# (/api/playing) as it changes and once a second, and the wall's button passes play/pause on to it (/api/music).
 MUSIC_URL = 'https://music.spherein.space/'
 MUSIC_LOG = BASE / 'market-wall-music-error.log'
 MUSIC_STALE = 5    # seconds without word from the music window before it counts as not there
@@ -55,13 +54,32 @@ MUSIC_WIDTH = 1101  # the player's full layout starts here; narrower, it drops a
 # when the Video Viewer has no sound to mute; pause from the Video Viewer when it starts a video, passed on
 # as toggle (play/pause). Both are taken only while a song plays, so pause never starts a stopped song.
 MUSIC_ORDERS = {'toggle': 'pp', 'next': 'next', 'prev': 'prev', 'mute': 'mute'}
-music = dict(at=0.0, playing=False, title='', artist='', asked=0, do='')  # the window's last word, and the last order
+music = dict(at=0.0, playing=False, title='', artist='', cover='', time=0.0, length=0.0, asked=0, do='', change=0)  # the window's last word (change counts what was new in it), and the last order
 # What the music window reads from its page: the player keeps the browser's media session up to date.
 NOW_PLAYING = """(() => {
   const session = navigator.mediaSession, song = session && session.metadata;
-  return {playing: !!session && session.playbackState === 'playing', title: song ? song.title : '', artist: song ? song.artist : ''};
+  const clock = id => ((document.getElementById(id) || {}).textContent || '').split(':').reduce((sum, part) => sum * 60 + (+part || 0), 0);
+  const art = song && document.querySelector('#np img');
+  let cover = '';
+  if (art && art.complete && art.naturalWidth) {  // small, for the Stream Deck's strip; drawn once a picture
+    const kept = window.pepsiCover;
+    if (kept && kept.src === art.src) cover = kept.cover;
+    else {
+      try {
+        const small = document.createElement('canvas'), side = Math.min(art.naturalWidth, art.naturalHeight);
+        small.width = small.height = 64;
+        small.getContext('2d').drawImage(art, (art.naturalWidth - side) / 2, (art.naturalHeight - side) / 2, side, side, 0, 0, 64, 64);
+        cover = small.toDataURL('image/jpeg', 0.85);
+      } catch { /* a picture from another site cannot be read */ }
+      window.pepsiCover = {src: art.src, cover};
+    }
+  }
+  return {playing: !!session && session.playbackState === 'playing', title: song ? song.title : '', artist: song ? song.artist : '',
+          cover, time: clock('t-now'), length: clock('t-total')};
 })()"""
-PRESS_PLAYER = "(() => { const button = document.getElementById(%s); if (button) button.click(); return !!button; })()"
+# The player names the next song before its button's click returns, so the press answers with what plays now.
+PRESS_PLAYER = "(() => { const button = document.getElementById(%s); if (button) button.click(); return " + NOW_PLAYING + "; })()"
+MUSIC_SETTLE = 0.6  # seconds after a press in which the player is read quickly: play and pause show a moment later
 area = {}  # where the chart tiles are inside the wall's window, as its page last reported it (CSS pixels and their scale)
 PORT, MAX_SYMBOLS = registry.PORTS['market_wall'], 24
 # Most candles a tile draws. Few enough that each is wide enough to read from across the desk: bars are
@@ -88,7 +106,8 @@ SP100 = ('AAPL ABBV ABT ACN ADBE AIG AMD AMGN AMT AMZN AVGO AXP BA BAC BK BKNG B
          'QCOM RTX SBUX SCHW SO SPG T TGT TMO TMUS TSLA TXN UNH UNP UPS USB V VZ WFC WMT XOM').split()
 # Each list scrolls on the wall; Yahoo hands out at most 250 a request (its screens hold roughly 100-300).
 SCANS = [('gainers', 'day_gainers', 250), ('losers', 'day_losers', 250), ('active', 'most_actives', 250)]
-side = dict(at=0, breadth=None, sectors=[], movers={}, got={})  # the slower-moving panels, refreshed once a minute
+side = dict(at=0, breadth=None, sectors=[], movers={}, got={}, base={})  # the slower-moving panels; base: symbol -> (yesterday's close, last fetched price, when)
+SIDE_EVERY = 30  # seconds between their refreshes; the breadth and the sectors also move with the streamed trades between them
 SIDE_STALE = 600  # a panel Yahoo has not refreshed for this long is shown dimmed; got: panel -> when it last was
 
 lock = threading.Lock()
@@ -105,6 +124,21 @@ FINNHUB_KEY = Path(os.environ.get('LOCALAPPDATA') or BASE) / 'market-wall' / 'fi
 FINNHUB_GAP, FINNHUB_MAX = 20, 50
 NEW_YORK = ZoneInfo('America/New_York')
 yahoo_at = {}  # symbol -> when Yahoo last streamed a regular-session trade for it
+# Yahoo has futures and the dollar index ten minutes late: their live prices come from deskkit.livequotes.
+GAPS = FINNHUB_KEY.with_name('futures-gaps.json')
+def kept_gaps():
+    try:
+        return json.loads(GAPS.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+def keep_gaps(gaps):
+    try:
+        store.save_json(GAPS, gaps)
+    except OSError:
+        pass
+fresher = livequotes.Live(kept_gaps, keep_gaps)
+extended = {}  # stock -> (price, time) of its last trade outside the regular session, shown beside the close
+CNBC_EVERY = 5  # seconds between looks at CNBC
 
 fetch = net.get_json  # every feed the wall reads answers in JSON
 
@@ -210,6 +244,8 @@ def series(symbol, span, wait=False):
             bars = bars[-(hours*12 if hours else SESSION_BARS):]
         candles = merge(bars, limit)
         price = float(meta['regularMarketPrice'])
+        if meta.get('regularMarketTime'):
+            fresher.learn(symbol, price, meta['regularMarketTime'])
         # A day is measured against yesterday's close; longer ranges against where they started.
         # Crypto's rolling day is measured against the price 24 hours ago.
         # (On a five-day fetch chartPreviousClose is the close before the five days; previousClose is yesterday's.)
@@ -255,8 +291,16 @@ def with_live(tile, span):
     tick = live.get(tile['symbol'])
     if tick and tick[1] >= tile.get('at', 0):
         tile['price'] = tick[0]
+    quote = fresher.quote(tile['symbol'])
+    if quote:
+        tile['price'], tile['source'] = quote['price'], quote['source']
+        tile['open'] = tile.get('open') or time.time()-quote['at'] < livequotes.LATE[0]
+    tile['late'] = fresher.late(tile['symbol'])
+    beyond = extended.get(tile['symbol'])
+    if beyond and not regular_session(time.time()):
+        tile['ext'] = dict(price=beyond[0], when=session_name(beyond[1]))
     day = tile if span == '1D' else series(tile['symbol'], '1D')
-    tile['day_start'] = day.get('start') or tile['start']
+    tile['day_start'] = (quote or {}).get('start') or day.get('start') or tile['start']
     tile['change'] = (tile['price']/tile['day_start']-1)*100 if tile['day_start'] else 0
     return tile
 
@@ -264,7 +308,7 @@ def board(peek=''):
     """Every tile on the wall's one range. `peek` ("SPY:1M,QQQ:1Y") lets the wall look at single symbols on
     another range for a moment (the mouse wheel over a tile); it is never saved."""
     with lock:
-        span, symbols, version = state['range'], [entry['symbol'] for entry in state['symbols']], state['version']
+        span, symbols, version = state['range'], [entry['symbol'] for entry in state['symbols']], state.get('board', 0)
         names = {entry['symbol']: entry.get('name') for entry in state['symbols']}
     spans = {symbol: span for symbol in symbols}
     for part in peek.split(','):
@@ -276,16 +320,54 @@ def board(peek=''):
                 tiles=[dict(tile, name=names.get(tile['symbol']) or tile.get('name', ''))
                        for tile in pool.map(lambda symbol: with_live(series(symbol, spans[symbol]), spans[symbol]), symbols)])
 
+def tell_pages(what):
+    """Hand something to every open wall page at once."""
+    for listener in list(listeners):
+        try:
+            listener.put_nowait(what)
+        except queue.Full:
+            pass  # A page that stopped reading catches up from the next board refresh.
+
 def tick(symbol, price, at):
-    """One streamed trade or quote: remember it and hand it to every open wall page at once."""
+    """One streamed trade or quote: remember it and hand it to the pages."""
     if not (isinstance(price, float) and math.isfinite(price) and price > 0):
         return
     live[symbol] = (price, at)
-    for listener in list(listeners):
+    if symbol in shown_symbols():  # the S&P 100 and the sector funds are streamed only to be counted
+        tell_pages(dict(symbol=symbol, price=price, at=at))
+
+def shown_symbols():
+    return {entry['symbol'] for entry in state['symbols']} | {symbol for symbol, _ in STRIP}
+
+def tick_extended(symbol, price, at):
+    """A stock's trade before the open, after the close or overnight: shown beside the closing price, never as it."""
+    if regular_session(time.time()) or not (math.isfinite(price) and price > 0) or at <= extended.get(symbol, (0, 0))[1]:
+        return
+    extended[symbol] = (price, at)
+    if symbol in shown_symbols():
+        tell_pages(dict(symbol=symbol, ext=dict(price=price, when=session_name(at))))
+
+def session_name(at):
+    hour = datetime.datetime.fromtimestamp(at, NEW_YORK).hour
+    return 'Pre-market' if 4 <= hour < 10 else 'After hours' if 16 <= hour < 20 else 'Overnight'
+
+def watch_cnbc():
+    """The VIX, the 10-year yield and the dollar index, live, and the tiles' trades outside the session."""
+    refused = 0
+    while not ending.is_set():
         try:
-            listener.put_nowait(dict(symbol=symbol, price=price, at=at))
-        except queue.Full:
-            pass  # A page that stopped reading catches up from the next board refresh.
+            with lock:
+                stocks = [entry['symbol'] for entry in state['symbols'] if is_stock(entry['symbol'])]
+            moves, beyond = fresher.poll(fetch, stocks)
+            for symbol, price in moves:
+                if live.get(symbol, (None,))[0] != price:
+                    tick(symbol, price, time.time())
+            for symbol, price, at in beyond:
+                tick_extended(symbol, price, at)
+            refused = 0
+        except (OSError, ValueError, KeyError, TypeError):
+            refused += 1
+        ending.wait(CNBC_EVERY if not refused else max(CNBC_EVERY, feed_wait(refused)))
 
 def fields(data):
     """Just enough protobuf reading for Yahoo's pricing messages: field number -> last value."""
@@ -363,7 +445,12 @@ def read_yahoo(message):
     # absent means before the open). Only regular trades count: the wall shows the closing price while the
     # market is closed, the same price its charts and the day's change are drawn from.
     if data.get(6) in (8, 20) and data.get(7, 0) != 1:
+        stamp = data.get(3, 0)
+        if stamp:
+            tick_extended(symbol, float(data[2]), (stamp >> 1 ^ -(stamp & 1))/1000)
         return
+    if fresher.quote(symbol):
+        return  # Yahoo streams the dollar index ten minutes late: the live price stands
     if not is_crypto(symbol) or symbol not in live:  # Coinbase is the faster source for the coins it lists.
         stamp = data.get(3, 0)
         yahoo_at[symbol] = time.time()
@@ -379,7 +466,7 @@ def regular_session(at):
     return now.weekday() < 5 and (9, 30) <= (now.hour, now.minute) < (16, 0)
 
 def finnhub_subscribe(symbols):
-    return [dict(type='subscribe', symbol=symbol.replace('-', '.')) for symbol in symbols]
+    return [dict(type='subscribe', symbol=symbol.replace('-', '.')) for symbol in symbols]  # OANDA's names have no dash
 
 def read_finnhub(message):
     if message.get('type') != 'trade':
@@ -387,6 +474,11 @@ def read_finnhub(message):
     now = time.time()
     for trade in message['data']:
         symbol, at = trade['s'].replace('.', '-'), trade['t']/1000
+        if trade['s'] in livequotes.FUTURES:
+            moved_to = fresher.lead(trade['s'], float(trade['p']), at)
+            if moved_to and live.get(moved_to[0], (None,))[0] != moved_to[1]:
+                tick(*moved_to, at)
+            continue
         # Same rule as Yahoo's: only regular-session trades move a stock. And only when Yahoo has gone quiet on it.
         if regular_session(at) and now - yahoo_at.get(symbol, 0) >= FINNHUB_GAP:
             tick(symbol, float(trade['p']), at)
@@ -422,36 +514,57 @@ def day_moves(symbols):
             price, before = meta.get('regularMarketPrice'), meta.get('chartPreviousClose') or meta.get('previousClose')
             if price and before:
                 moves[entry['symbol']] = (price/before-1)*100
+                side['base'][entry['symbol']] = (before, price, time.time())
     return moves
 
-def extras():
-    """The strip (futures and macro, live) and the side panels (breadth, sectors, movers; a minute old at most)."""
-    if time.time()-side['at'] > 60:
-        side['at'] = time.time()  # claimed first, so a burst of requests starts one refresh, not several
+def move_now(symbol):
+    """A counted symbol's change on the day, by its last streamed trade where that is newer than the last fetch."""
+    before, price, fetched = side['base'][symbol]
+    traded = live.get(symbol)
+    return ((traded[0] if traded and traded[1] >= fetched else price)/before-1)*100
+
+def refresh_side():
+    """Fetch the side panels again."""
+    try:
+        moves = day_moves(SP100)
+        if len(moves) > 50:
+            side['breadth'] = dict(up=sum(1 for move in moves.values() if move > 0), down=sum(1 for move in moves.values() if move < 0), of=len(moves))
+            side['got']['breadth'] = time.time()
+        sector = day_moves([symbol for symbol, _ in SECTORS])
+        if sector or not side['sectors']:  # an empty answer does not wipe the row
+            side['sectors'] = [dict(name=name, change=sector[symbol]) for symbol, name in SECTORS if symbol in sector]
+        if sector:
+            side['got']['sectors'] = time.time()
+    except (OSError, ValueError, KeyError, TypeError):
+        pass  # Keep the previous numbers.
+    for key, scan, count in SCANS:
         try:
-            moves = day_moves(SP100)
-            if len(moves) > 50:
-                side['breadth'] = dict(up=sum(1 for move in moves.values() if move > 0), down=sum(1 for move in moves.values() if move < 0), of=len(moves))
-                side['got']['breadth'] = time.time()
-            sector = day_moves([symbol for symbol, _ in SECTORS])
-            if sector or not side['sectors']:  # an empty answer does not wipe the row
-                side['sectors'] = [dict(name=name, change=sector[symbol]) for symbol, name in SECTORS if symbol in sector]
-            if sector:
-                side['got']['sectors'] = time.time()
-        except (OSError, ValueError, KeyError, TypeError):
-            pass  # Keep the previous numbers.
-        for key, scan, count in SCANS:
-            try:
-                quotes = fetch(f'https://query1.finance.yahoo.com/v1/finance/screener/predefined/saved?scrIds={scan}&count={count}')['finance']['result'][0]['quotes']
-                side['movers'][key] = [dict(symbol=quote['symbol'], name=quote.get('shortName') or '', price=quote.get('regularMarketPrice'),
-                                            change=quote.get('regularMarketChangePercent') or 0) for quote in quotes[:count]]
-                side['got'][key] = time.time()
-            except (OSError, ValueError, KeyError, TypeError, IndexError):
-                pass
+            quotes = fetch(f'https://query1.finance.yahoo.com/v1/finance/screener/predefined/saved?scrIds={scan}&count={count}')['finance']['result'][0]['quotes']
+            side['movers'][key] = [dict(symbol=quote['symbol'], name=quote.get('shortName') or '', price=quote.get('regularMarketPrice'),
+                                        change=quote.get('regularMarketChangePercent') or 0) for quote in quotes[:count]]
+            side['got'][key] = time.time()
+        except (OSError, ValueError, KeyError, TypeError, IndexError):
+            pass
+
+def extras():
+    """The strip (futures and macro, live) and the side panels: breadth and sectors by the last trades, the movers
+    lists half a minute old at most."""
+    if time.time()-side['at'] > SIDE_EVERY:
+        first = not side['at']
+        side['at'] = time.time()  # claimed first, so a burst of requests starts one refresh, not several
+        if first:
+            refresh_side()
+        else:
+            refresher.submit(refresh_side)  # the page is answered at once from what is there
+    counted = [move_now(symbol) for symbol in SP100 if symbol in side['base']]
+    if side['breadth'] and len(counted) > 50:
+        side['breadth'] = dict(up=sum(move > 0 for move in counted), down=sum(move < 0 for move in counted), of=len(counted))
+    if side['sectors']:
+        side['sectors'] = [dict(name=name, change=move_now(symbol)) for symbol, name in SECTORS if symbol in side['base']] or side['sectors']
     strip = []
     for (symbol, label), tile in zip(STRIP, pool.map(lambda entry: with_live(series(entry[0], '1D'), '1D'), STRIP)):
         if 'price' in tile:
-            strip.append(dict(symbol=symbol, label=label, price=tile['price'], change=tile['change'], day_start=tile['day_start'], open=tile['open']))
+            strip.append(dict(symbol=symbol, label=label, price=tile['price'], change=tile['change'], day_start=tile['day_start'], open=tile['open'], late=tile['late'], estimate=tile.get('source') == 'oanda'))
     return dict(strip=strip, breadth=side['breadth'], sectors=side['sectors'], movers=side['movers'], stale=side_stale())
 
 def side_stale(now=None):
@@ -478,10 +591,42 @@ ending = threading.Event()  # set when the wall is ending, however it ends: foll
 IDLE_CLOSE = 3600
 BEGAN = time.time()
 
+# The Stream Deck's dial opens each view it passes. One up for less than this was only passed: that does not
+# put off its closing, and it is not given the keyboard.
+PASSING = 0.5
+entered = dict(at=0.0)  # when the view that is up came up (time.monotonic)
+
 def left_view(before):
     """Note when a view stopped being shown. Call with the lock held, after the view has changed."""
-    if before and state.get('view') != before:
-        state.setdefault('shown', {})[before] = time.time()
+    if state.get('view') != before:
+        shown, now = state.setdefault('shown', {}), time.monotonic()
+        if before and (before not in shown or now-entered['at'] >= PASSING):
+            shown[before] = time.time()
+        entered['at'] = now
+
+# Told whenever something changed that a window over the tiles acts on (the view, a call or music order), so
+# the windows follow at once instead of at their next look, a quarter of a second apart.
+moved = threading.Condition()
+
+def nudge():
+    with moved:
+        moved.notify_all()
+
+def rest(version, seconds=0.25, ask=None):
+    """Wait for the next change, at most so long; not at all when the state is already past this version, or
+    the music has been asked something since ask."""
+    with moved:
+        if state['version'] == version and ask in (None, music['asked']) and not ending.is_set():
+            moved.wait(seconds)
+    return ending.is_set()
+
+up = {}  # view -> whether that app has a window, as follow_app last saw
+
+def ready():
+    """The views that show at once, with nothing to start first: the Stream Deck's dial opens these as it
+    passes them, and waits for the turning to stop before it opens any other."""
+    return ['wall', 'nova', 'status', *(view for view in APPS if up.get(view)),
+            *(kind for kind in WINDOWS if app.running(WINDOWS[kind]['mutex']))]
 
 def idle(view):
     """Whether this view (an app's, the site or the music) has been off the wall for IDLE_CLOSE or longer.
@@ -498,13 +643,50 @@ def music_now():
     there = time.time() - music['at'] < MUSIC_STALE
     return dict(open=there, playing=there and music['playing'], title=music['title'] if there else '', artist=music['artist'] if there else '')
 
-def note_music(told):
-    """The music window's word, once a second. While a song plays the hour before it is closed does not run."""
+def song_time():
+    """How far the song is, in seconds, and how long. Call with the lock held."""
+    since = time.time()-music['at'] if music['playing'] else 0
+    return dict(time=round(min(music['time']+since, music['length']), 1), length=music['length'])
+
+def song_after(change, seconds=20):
+    """What the music window says, once that is something else than at this count; as it is after so long.
+    The Stream Deck waits here, so the next song is on its dial as soon as the player names it."""
+    with moved:
+        moved.wait_for(lambda: music['change'] != change or ending.is_set(), seconds)
     with lock:
-        music.update(at=time.time(), playing=told.get('playing') is True,
+        return dict(music_now(), **song_time(), cover=music['cover'], change=music['change'])
+
+nova_mic = dict(on=False, change=0)  # the last word on Nova's microphone, and how many there have been
+
+def note_mic(on):
+    with lock:
+        nova_mic.update(on=on, change=nova_mic['change']+1)
+    nudge()
+
+def mic_after(change, seconds=20):
+    """The last word on Nova's microphone, once there has been one since this count, or as it is after so
+    long. The Stream Deck and the left strip wait here. An unchanged count is no news: only she knows then."""
+    with moved:
+        moved.wait_for(lambda: nova_mic['change'] != change or ending.is_set(), seconds)
+    with lock:
+        return dict(nova_mic)
+
+def note_music(told):
+    """The music window's word, at a change and once a second. While a song plays the hour before it is
+    closed does not run."""
+    with lock:
+        before = music_now(), music['cover'], music['length']
+        cover = str(told.get('cover') or '')
+        seconds = lambda key: float(told[key]) if isinstance(told.get(key), (int, float)) else 0.0
+        music.update(cover=cover if cover.startswith('data:image/jpeg;base64,') else '', time=seconds('time'), length=seconds('length'), at=time.time(), playing=told.get('playing') is True,
                      title=str(told.get('title') or '')[:200], artist=str(told.get('artist') or '')[:200])
         if music['playing']:
             state.setdefault('shown', {})['music'] = time.time()
+        new = (music_now(), music['cover'], music['length']) != before
+        if new:
+            music['change'] += 1
+    if new:
+        nudge()
 
 def order_music(do):
     """Play/pause, next or previous, asked of the player from the wall. The music window reads the count of
@@ -518,6 +700,7 @@ def order_music(do):
             raise ValueError('No song is playing.')
         music['asked'] += 1
         music['do'] = 'toggle' if do == 'pause' else do
+    nudge()
 
 def put_away(view, held, was):
     """Close an app that has sat unseen behind the wall for IDLE_CLOSE. Not while OBS is streaming or
@@ -544,12 +727,13 @@ def tiles_box(where, tiles):
     left, top = min(round(tiles['left']*scale), where[2]-100), min(round(tiles['top']*scale), where[3]-100)
     return where[0]+left, where[1]+top, min(round(tiles['width']*scale), where[2]-left), min(round(tiles['height']*scale), where[3]-top)
 
-def under_strip(where, tiles):
-    """Everything in the wall's window under its strip: the chart tiles and the movers beside them. Exodus
-    will not be made narrower than about 1230 of its own pixels (1844 on this monitor), which is wider than
-    the tiles alone, so its window takes the movers' column as well."""
-    left, top, _, height = tiles_box(where, tiles)
-    return left, top, where[0]+where[2]-left, height
+def view_area():
+    """The part of the wall a view is given, as tiles_box takes it: the chart tiles' place, or the whole of the
+    wall's page while "full" is set. Call with the lock held."""
+    if not (area and state.get('full')):
+        return dict(area)
+    wide, high = area.get('page') or (100000, 100000)  # tiles_box keeps it inside the window
+    return dict(left=0, top=0, width=wide, height=high, scale=area['scale'])
 
 OBS_LOGS = Path(os.environ.get('APPDATA') or BASE) / 'obs-studio' / 'logs'
 obs_read = dict(at=0.0, log=None, doing=[])  # the last look at OBS's log, and its lock
@@ -602,12 +786,12 @@ def _follow_app(view):
     closed), the view goes back to the charts.
     An app marked taskbar=False has no button on the taskbar while the wall runs, shown or minimised: its
     button on the wall is how it is reached. The taskbar button is put back when the wall ends."""
-    program, place, hidden = APPS[view]['program'], under_strip if APPS[view]['wide'] else tiles_box, not APPS[view]['taskbar']
-    held = was = known = least = None   # least: the smallest height the held window will take, once seen
-    missing, front, turn = 0, False, 0
-    while not ending.wait(0.25):
+    program, hidden = APPS[view]['program'], not APPS[view]['taskbar']
+    held = was = known = None
+    missing, front, turn, version, since = 0, False, 0, None, 0.0
+    while not rest(version):
         with lock:
-            showing = state.get('view') == view
+            showing, version, since, tiles = state.get('view') == view, state['version'], entered['at'], view_area()
         turn += 1
         if not showing and turn % 8 == 0 and idle(view) and put_away(view, held, was):
             held = was = known = None
@@ -619,6 +803,7 @@ def _follow_app(view):
             continue  # nothing to place: a look every two seconds is enough to keep the taskbar button away
         found = appwindow.windows_of(program)
         window = held if held in found else found[0] if found else None
+        up[view] = bool(window)
         if hidden and window and (window != known or turn % 8 == 0):
             appwindow.taskbar_button(window, False)  # again now and then: Windows puts it back when the window is shown
         known = window
@@ -642,34 +827,18 @@ def _follow_app(view):
             continue
         missing = 0
         if held != window:
-            held, was, front, least = window, appwindow.placement(window), False, None
+            held, was, front = window, appwindow.placement(window), False
         where = appwindow.outline(appwindow.titled(registry.TITLES['market_wall']))
-        if not (where and area):
+        if not (where and tiles):
             continue  # the wall's window is not up yet, or its page has not said where the tiles are
-        box = place(where, dict(area))
-        # A window that will not be made as short as the box (Exodus has a smallest size of its own) is not cut
-        # at the wall's foot: some apps paint past a cut, over whatever is below the wall (Messenger Dock). It
-        # is moved up instead, over the wall's own strip, so it ends where the wall ends.
-        bottom = where[1]+where[3]
-        if least and least > box[3]:
-            box = (box[0], max(where[1], bottom-least), box[2], least)
+        # Exodus has a smallest size (about 1230 x 700 of its own pixels) only while it has its sizing border,
+        # which lay_over takes off: without it, it takes the tiles' size like any other.
+        box = tiles_box(where, tiles)
         if win.cover_on('Market Wall'):
             appwindow.step_aside(window)
-        elif appwindow.lay_over(window, box) and not front:
-            # The keyboard goes to it once, when it comes up, unless the app is one that should not take it.
+        elif appwindow.lay_over(window, box) and not front and time.monotonic()-since >= PASSING:
+            # The keyboard goes to it once, when it has come up to stay, unless the app is one that should not take it.
             front = not APPS[view]['keys'] or appwindow.bring_forward(window) or True
-        now = appwindow.outline(window)
-        if now and now[1] > -30000 and now[1]+now[3] > bottom and now[3] > box[3]:
-            least = now[3]  # it would not shrink: placed by its own height from the next look on
-        if least and area.get('scale'):
-            # The room it leaves above itself, in the page's pixels: the thin strip (compact, wall.js) is made
-            # exactly that tall, so the app is not moved up over it and the strip's words are not cut through.
-            # Kept in the state, so a restart of the wall starts at the right height.
-            fits = max(0, min(where[3]-least, where[3]) / area['scale'])
-            with lock:
-                if abs((state.get('room') or {}).get(view, -1) - fits) > 0.5:
-                    state.setdefault('room', {})[view] = round(fits, 1)
-                    save()
     if held:
         appwindow.let_go(held, was)
     if hidden and known:
@@ -741,6 +910,7 @@ def ask_call(wait=CALL_WAIT, dry=False):
     with call_heard:
         calls['asked'] += 1
         mine, calls['at'], calls['dry'] = calls['asked'], time.monotonic(), bool(dry)
+        nudge()
         call_heard.wait_for(lambda: calls['answered'] >= mine, wait)
         if calls['answered'] != mine:
             return False, None
@@ -791,17 +961,18 @@ def run_site(kind='site'):
     the strip above them, with the button that swaps the two, and the movers beside them stay in view. It is a
     separate program with a browser profile of its own (SITE_DATA): nothing to do with Edge, so Edge never
     opens a tab in it, and its sign-in is kept between starts. Which site, whether it is showing and where the
-    tiles are is read from the wall's own server four times a second. A restart of the wall does not touch it:
+    tiles are is read from the wall's own server, which answers at once when something changed and otherwise
+    four times a second. A restart of the wall does not touch it:
     a call in it goes on, and it only steps off the screen until the wall answers again. It leaves when the
     site is removed, or when the wall has been gone for half a minute."""
     player = kind == 'music'
     mutex = app.single_instance(WINDOWS[kind]['mutex'])
     if not mutex:
         return
-    def wanted():
+    def wanted(after='', ask=''):
         # By number, not "localhost": that name is tried as IPv6 first, which the wall does not listen on, and
         # every ask then takes two seconds instead of a hundredth of one.
-        with urllib.request.urlopen(f'http://127.0.0.1:{PORT}/api/state', timeout=3) as reply:
+        with urllib.request.urlopen(f'http://127.0.0.1:{PORT}/api/state?after={after}&ask={ask}', timeout=3) as reply:
             saved = json.load(reply)
         # Asleep (unseen for an hour), the site counts as unset: the window closes, and the wall starts it
         # again when its button is pressed.
@@ -830,6 +1001,8 @@ def run_site(kind='site'):
     # Not titled "Market Wall": the layout lock and the black-out keys find the wall by that title.
     site = webview.create_window(WINDOWS[kind]['title'], address, frameless=True, easy_drag=False, on_top=True,
                                  x=-20000, y=-20000, width=1280, height=720, background_color='#1b1a18')
+    closed = threading.Event()  # closed by hand: follow ends too, or it would go on answering the wall with no page
+    site.events.closed += lambda: closed.set()
     user, rect = c.windll.user32, c.wintypes.RECT
     user.FindWindowW.restype = c.c_void_p
     user.FindWindowW.argtypes = [c.c_wchar_p, c.c_wchar_p]
@@ -872,12 +1045,29 @@ def run_site(kind='site'):
     def follow():
         nonlocal address, heard
         placed, dressed, quiet, again, noted, thrifty, zoomed, parked = None, False, 0, 0, '', None, None, time.time()
-        turn, playing = 0, False
-        while quiet < 120:
-            time.sleep(0.25)
+        told, playing, version, pause = 0.0, False, '', 0.25
+        said, pressed = None, -MUSIC_SETTLE  # what the wall was last told is playing, and when the player's button was last pressed
+        def report(seen):
+            """Tell the wall what is playing: at once when it is something else, otherwise once a second."""
+            nonlocal told, playing, said
+            now = time.monotonic()
+            if closed.is_set():
+                return
+            if now-told < 1 and (not isinstance(seen, dict) or dict(seen, time=0) == said):
+                return
+            seen = seen if isinstance(seen, dict) else {}  # None while the page is between loads
+            told, said, playing = now, dict(seen, time=0), seen.get('playing') is True
+            tell('/api/playing', seen)
+        while quiet < 120 and not closed.is_set():
+            time.sleep(pause)
+            pause, asking = 0.25, time.monotonic()
             try:
-                now, showing, tiles, saved = wanted()
+                settling = player and asking-pressed < MUSIC_SETTLE
+                now, showing, tiles, saved = wanted('' if settling else version, heard if player else '')
                 quiet = 0
+                # The wall holds its answer back until something changes; the pause is only for one that did not.
+                pause = 0.05 if settling else 0 if saved.get('version') != version else max(0, 0.25-(time.monotonic()-asking))
+                version = saved.get('version')
             except (OSError, ValueError):
                 quiet += 1
                 if quiet == 4 and wallwindow.handle(site):
@@ -885,12 +1075,8 @@ def run_site(kind='site'):
                     user.SetWindowPos(wallwindow.handle(site), None, -32000, -32000, 0, 0, 0x0001 | 0x0004 | 0x0010)
                     placed = None
                 continue
-            turn += 1
-            if player and turn % 4 == 0:
-                seen = wallwindow.run_script(site, NOW_PLAYING, 1000)  # None while the page is between loads
-                seen = seen if isinstance(seen, dict) else {}
-                playing = seen.get('playing') is True
-                tell('/api/playing', seen)
+            if player and saved.get('music_ask', 0) <= heard:  # a press reads the player too, and comes first
+                report(wallwindow.run_script(site, NOW_PLAYING, 1000))
             if not now:
                 if playing:
                     continue  # a wall that has just restarted has not heard yet that a song is playing
@@ -898,7 +1084,8 @@ def run_site(kind='site'):
             asked = saved.get('music_ask' if player else 'call', 0)
             if player and asked != heard:
                 if asked > heard and saved.get('music_do') in MUSIC_ORDERS:
-                    wallwindow.run_script(site, PRESS_PLAYER % json.dumps(MUSIC_ORDERS[saved['music_do']]), 1000)
+                    report(wallwindow.run_script(site, PRESS_PLAYER % json.dumps(MUSIC_ORDERS[saved['music_do']]), 1000))
+                    pressed, pause = time.monotonic(), 0
                 heard = asked
             if asked != heard:
                 age, dry = saved.get('call_age', CALL_WAIT), saved.get('call_dry', False)
@@ -939,7 +1126,7 @@ def run_site(kind='site'):
             if not (wall and user.GetWindowRect(wall, c.byref(where))):
                 continue
             box = tiles_box((where.left, where.top, where.right-where.left, where.bottom-where.top), tiles)  # only the chart tiles
-            # The black-out keys (End for the wall, Page Down for every monitor) must cover this window too: it
+            # The black-out keys (F16 for the wall, F17 for every monitor) must cover this window too: it
             # steps off the screen while they are on.
             place = (showing and not win.cover_on('Market Wall'), box)
             if place != placed:
@@ -972,6 +1159,31 @@ def run_site(kind='site'):
     webview.start(follow, **browser)
     app.release(mutex)
 
+# The wall's page asks for /api/state?wall every two seconds. When it goes quiet it is dead or hung, whether or not
+# the browser said so (wallwindow.revive_pages): it is loaded again, and if that does not bring it back the
+# whole program starts afresh. Longer than a minute, to which the browser may slow the timers of a covered page.
+PAGE_SILENT = 150
+page = dict(heard=0.0)  # when the wall's page last asked (time.monotonic)
+
+class PageWatch:
+    def __init__(self, now):
+        self.since = self.looked = now  # silence is counted from here at the earliest
+        self.reloaded = False
+    def check(self, now, heard):
+        """Called about once a second. Returns 'reload', 'restart' or None."""
+        if now-self.looked > 30:
+            self.since = now  # the PC slept: the page was asleep too
+        self.looked = now
+        if heard > self.since:
+            self.since, self.reloaded = heard, False
+        if now-self.since < PAGE_SILENT:
+            return None
+        self.since = now
+        if self.reloaded:
+            return 'restart'
+        self.reloaded = True
+        return 'reload'
+
 def show_wall():
     """The wall as a borderless window of its own (WebView2 through pywebview): no title bar to hide,
     so its tiles can sit flush against the panels around it. Runs until the window closes."""
@@ -983,8 +1195,16 @@ def show_wall():
     window = webview.create_window(registry.TITLES['market_wall'], f'http://localhost:{PORT}/wall', frameless=True, easy_drag=False,
                                    x=-2160, y=0, width=1280, height=720, background_color='#1b1a18')
     def until_stopped():
-        while not STOP.exists():
+        watch = PageWatch(time.monotonic())
+        while not (STOP.exists() or window.events.closed.is_set()):  # closed: main starts afresh
             time.sleep(1)
+            todo = watch.check(time.monotonic(), page['heard'])
+            if todo:
+                wallwindow.note_failure(f'{window.title}: its page has been silent for {PAGE_SILENT} s: {todo}')
+            if todo == 'reload':
+                wallwindow.reload(window)
+            elif todo == 'restart':
+                break  # without STOP, main starts the program afresh
             wallwindow.fill(window)
             ensure_site()
         window.destroy()
@@ -996,6 +1216,14 @@ def act(request):
     do = request.get('do')
     if do == 'open':
         return  # The wall window lives and dies with this program; nothing to open.
+    if do == 'mic':
+        # Nova's microphone, from the Stream Deck: her page is inside the wall's, which passes this on to it.
+        if not listeners:
+            raise ValueError("The wall's page is not up.")
+        tell_pages(dict(mic=bool(request.get('on'))))
+        return note_mic(bool(request.get('on')))
+    if do == 'mic-is':
+        return note_mic(request.get('on') is True)  # switched on her own page, or on another one of hers
     if do in APPS and not appwindow.windows_of(APPS[do]['program']):
         appwindow.show_or_start(APPS[do]['program'])  # its button on the wall: the app is started; follow_app places its window when it is up
     with lock:
@@ -1020,10 +1248,13 @@ def act(request):
             state['range'] = request['range']  # one range for the whole wall
         elif do in APPS:
             state['view'] = do  # that app's window over the chart tiles
-        elif do == 'view' and request.get('view') in ('wall', 'nova', 'site', 'music', *APPS):
+        elif do == 'view' and request.get('view') in ('wall', 'nova', 'status', 'site', 'music', *APPS):
             if request['view'] == 'site' and not (state.get('site') or {}).get('url'):
                 raise ValueError('No site is set. Add its address on the control page.')
-            state['view'] = request['view']  # what the window shows: the wall, Nova's page over it, or the site window over it
+            state['view'] = request['view']  # what the window shows: the charts, Nova's page over them, the status page in their place, or a window over them
+        elif do == 'full':
+            # Whether a view over the charts takes the whole wall, or only the tiles' place beside the strip and the movers.
+            state['full'] = bool(request.get('on', not state.get('full')))
         elif do == 'site':
             # The web site behind the small button beside Nova. An empty address takes the button away.
             url, name = str(request.get('url', '')).strip(), str(request.get('name', '')).strip()[:20] or 'Site'
@@ -1044,7 +1275,13 @@ def act(request):
             raise ValueError('Unknown action.')
         left_view(before)
         state['version'] += 1
+        if do in ('add', 'remove', 'move', 'range'):
+            state['board'] = state['version']  # the tiles are drawn anew for these, not for a change of view
         save()
+        view, version, full = state.get('view'), state['version'], bool(state.get('full'))
+    nudge()
+    if view != before or do == 'full':
+        tell_pages(dict(look=view, version=version, full=full))  # so the page changes over now, not at its next look
     if do in ('add', 'remove'):
         resubscribe()
 
@@ -1064,11 +1301,25 @@ class Handler(LocalHandler):
                 return self.reply(200, extras())
             if url.path == '/api/stream':
                 return self.stream()
+            if url.path == '/api/feeds':  # where each live price comes from, its age, and the futures' error
+                return self.reply(200, fresher.report())
             if url.path == '/api/state':
+                if url.query == 'wall':
+                    page['heard'] = time.monotonic()
+                asked = urllib.parse.parse_qs(url.query)
+                after, ask = asked.get('after', [''])[0], asked.get('ask', [''])[0]
+                if after.isdigit():
+                    rest(int(after), ask=int(ask) if ask.isdigit() else None)  # a window over the tiles waiting for the next change
                 with lock:
-                    reply = dict(state, ranges=list(RANGES), limit=MAX_SYMBOLS, area=dict(area), obs=obs_doing(), call=calls['asked'], call_age=time.monotonic()-calls['at'], call_dry=calls['dry'],
-                                 music=music_now(), music_url=MUSIC_URL, music_ask=music['asked'], music_do=music['do'])
-                return self.reply(200, dict(reply, site_awake=not idle('site'), music_awake=not idle('music')))
+                    reply = dict(state, ranges=list(RANGES), limit=MAX_SYMBOLS, area=view_area(), obs=obs_doing(), call=calls['asked'], call_age=time.monotonic()-calls['at'], call_dry=calls['dry'],
+                                 music=dict(music_now(), **song_time()), music_url=MUSIC_URL, music_ask=music['asked'], music_do=music['do'])
+                return self.reply(200, dict(reply, board=reply.get('board', 0), ready=ready(), site_awake=not idle('site'), music_awake=not idle('music')))
+            if url.path == '/api/music':
+                after = urllib.parse.parse_qs(url.query).get('after', [''])[0]
+                return self.reply(200, song_after(int(after) if after.isdigit() else -1))
+            if url.path == '/api/mic':
+                after = urllib.parse.parse_qs(url.query).get('after', [''])[0]
+                return self.reply(200, mic_after(int(after) if after.isdigit() else -1))
             if url.path == '/api/search':
                 query = urllib.parse.parse_qs(url.query).get('q', [''])[0].strip()
                 return self.reply(200, dict(results=search(query) if query else []))
@@ -1102,7 +1353,7 @@ class Handler(LocalHandler):
             return self.reply(403, dict(error='Forbidden'))
         try:
             if self.path == '/api/playing':
-                note_music(self.body(4096))
+                note_music(self.body(32768))
                 return self.reply(200, dict(ok=True))
             if self.path == '/api/music':
                 order_music(self.body(4096).get('do'))
@@ -1126,8 +1377,12 @@ class Handler(LocalHandler):
                 box = {key: float(told[key]) for key in ('left', 'top', 'width', 'height', 'scale')}
                 if not (box['width'] > 50 and box['height'] > 50 and 0.5 <= box['scale'] <= 5 and box['left'] >= 0 and box['top'] >= 0):
                     raise ValueError('Not a usable area.')
-                area.clear()
-                area.update(box)
+                whole = told.get('page')  # the size of the whole page, for a view that takes all of it
+                if isinstance(whole, list) and len(whole) == 2:
+                    box['page'] = [float(side) for side in whole]
+                with lock:
+                    area.clear()
+                    area.update(box)
                 return self.reply(200, dict(ok=True))
             act(self.body())
             with lock:
@@ -1163,6 +1418,7 @@ def main():
             saved = json.loads(STATE.read_text(encoding='utf-8'))
             if isinstance(saved.get('symbols'), list) and saved.get('range') in RANGES:
                 state.update(saved)
+                state.pop('room', None)  # the strip used to shrink to the room Exodus left
                 for entry in state['symbols']:
                     entry.pop('range', None)  # ranges used to be kept per symbol; the wall has one now
                 if not saved.get('strip'):
@@ -1185,13 +1441,14 @@ def main():
             follower.start()
         threading.Thread(target=feed, daemon=True, args=(
             'yahoo', 'wss://streamer.finance.yahoo.com/?version=2',
-            lambda symbols: [dict(subscribe=symbols)], read_yahoo, lambda symbol: True, [symbol for symbol, _ in STRIP],
+            lambda symbols: [dict(subscribe=symbols)], read_yahoo, lambda symbol: True, [*(symbol for symbol, _ in STRIP+SECTORS), *SP100],
             ['User-Agent: '+net.AGENT, 'Origin: https://finance.yahoo.com'])).start()
         key = finnhub_key()
         if key:
             threading.Thread(target=feed, daemon=True, args=(
                 'finnhub', 'wss://ws.finnhub.io?token='+urllib.parse.quote(key),
-                finnhub_subscribe, read_finnhub, is_stock), kwargs=dict(limit=FINNHUB_MAX)).start()
+                finnhub_subscribe, read_finnhub, is_stock, list(livequotes.FUTURES)), kwargs=dict(limit=FINNHUB_MAX)).start()
+        threading.Thread(target=watch_cnbc, daemon=True).start()
         threading.Thread(target=feed, daemon=True, args=(
             'coinbase', 'wss://ws-feed.exchange.coinbase.com',
             lambda symbols: [dict(type='subscribe', product_ids=[symbol], channels=['ticker']) for symbol in symbols],
@@ -1208,6 +1465,7 @@ def main():
         raise
     finally:
         ending.set()
+        nudge()
         for follower in followers:
             if follower.is_alive():
                 follower.join(5)  # the app windows are given back before the wall ends

@@ -43,6 +43,7 @@
       row.append(el('span', 'tick', entry.symbol), el('span', 'what', entry.name), drop);
       return row;
     }));
+    $('full').checked = !!state.full;
     // The site fields follow the saved values, except while one of them is being typed in.
     if (!$('site').contains(document.activeElement)) { $('site-name').value = state.site?.name || ''; $('site-url').value = state.site?.url || ''; $('site-width').value = state.site?.width || ''; }
     for (const row of $('results').children) if (row.dataset.symbol) row.classList.toggle('have', state.symbols.some((entry) => entry.symbol === row.dataset.symbol));
@@ -72,6 +73,7 @@
     const url = $('site-url').value.trim();
     run({ do: 'site', name: $('site-name').value.trim(), url, width: $('site-width').value.trim() || null }, url ? 'Site saved' : 'Site button removed');
   };
+  $('full').onchange = () => run({ do: 'full', on: $('full').checked });
   $('open').onclick = () => run({ do: 'open' }, 'Wall window opened');
 
   async function refresh() {

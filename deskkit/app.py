@@ -18,6 +18,13 @@ _kernel.OpenMutexW.argtypes = [c.c_uint32, c.c_int, c.c_wchar_p]
 _kernel.CloseHandle.argtypes = [c.c_void_p]
 
 
+def off_screen():
+    """Whether this runs in the background session (0), which has no screen, keys or mouse. NewsMap runs there after a
+    restart of the PC and starts the helpers it keeps alive there too."""
+    session = c.c_uint32(0xFFFFFFFF)
+    return bool(_kernel.ProcessIdToSessionId(_kernel.GetCurrentProcessId(), c.byref(session))) and session.value == 0
+
+
 def single_instance(name):
     """Claim the name for this program. Returns a handle to keep for as long as the program runs (hand it to
     release() at the end, or just let the program end), or None when another copy already has the name."""

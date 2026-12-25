@@ -35,6 +35,9 @@ body { display: grid; grid-template-columns: minmax(0, 1fr) clamp(170px, 15.5vw,
 .fut .v { align-items: baseline; gap: 6px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .fut .p { font-size: 14.5px; }
 .fut .c { font-size: 12px; }
+/* A future's live price is worked out (deskkit/livequotes.py), so its label says about (wall.js); one that is only to be had late is dimmed. */
+
+.fut.late .v { opacity: .45; }
 
 .breadth { grid-column: 1; display: grid; align-items: center; grid-template-columns: 20% minmax(0, 1fr);
            font-size: 11px; white-space: nowrap; overflow: hidden; }
@@ -55,7 +58,8 @@ body { display: grid; grid-template-columns: minmax(0, 1fr) clamp(170px, 15.5vw,
 
 /* The app dock: a row of rounded tiles over the movers, as wide as their column. #wallet: Exodus, #obs: OBS,
    #site: a web site of your choice (set on the control page; hidden while there is none), #music: the music
-   player, each shown over the chart tiles in a window of its own, and orange while it is up. #swap: Nova. Her
+   player, each shown over the chart tiles in a window of its own, and orange while it is up. #health: the status
+   page, in the tiles' place. #swap: Nova, in the tiles' place too, with an orange frame while she is up. Her
    heart's colour is what she is doing (green and filled while she listens, amber while she is busy, red and
    hollow when she cannot hear, grey while she is not there); the note under the pointer says it in words. */
 #apps { position: relative; display: flex; gap: 5px; padding: 6px 8px; background: var(--surface); }
@@ -74,19 +78,16 @@ body { display: grid; grid-template-columns: minmax(0, 1fr) clamp(170px, 15.5vw,
 #apps #swap { color: var(--muted); }
 #apps #swap.on { color: var(--up); } #apps #swap.busy { color: var(--accent); } #apps #swap.off { color: var(--down); }
 #swap.on svg, #swap.busy svg { fill: currentColor; }
+#apps #swap[aria-pressed="true"] { background: rgba(217, 119, 87, .16); border-color: rgba(217, 119, 87, .45); }
 /* Why a click on the heart did nothing (she is not running), for a few seconds. */
-/* The thin strip while Exodus is up (wall.js): no futures band, and one band of breadth and sectors exactly as
-   tall as the room Exodus leaves (--compact, 10-18px). Words are sized to the band and centred without the
-   usual bottom padding, so a short band still shows them whole. */
-body.compact .futures { display: none; }
-body.compact .bcell, body.compact .sec { height: var(--compact, 18px); padding-bottom: 0; }
-body.compact .bcell .l, body.compact .bcell .v, body.compact .sec { font-size: clamp(8.5px, calc(var(--compact, 18px) - 7px), 10px); line-height: 1; }
-body.compact .bcell .l { letter-spacing: .03em; }
 /* Under the dock, at its right end (the heart). */
-#swap-note { position: absolute; top: calc(100% + 4px); right: 8px; z-index: 2; white-space: nowrap; padding: 6px 10px; border-radius: 6px; background: var(--raised);
+#swap-note { position: absolute; top: calc(100% + 4px); right: 8px; z-index: 3; white-space: nowrap; padding: 6px 10px; border-radius: 6px; background: var(--raised);
              border: 1px solid var(--edge); font-size: 12px; }
-/* Nova's page, over the whole wall while the view is "nova". */
-#nova { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; z-index: 3; background: var(--canvas); }
+/* The status page and Nova's page, each in the place of the chart tiles while the view is its own. */
+#status, #nova { grid-column: 1; grid-row: 2 / 4; width: 100%; height: 100%; border: 0; z-index: 2; background: var(--canvas); }
+/* Over the whole wall, the strip and the movers too. Those stay laid out underneath, so nothing is drawn anew. */
+.full #status, .full #nova { grid-column: 1 / -1; grid-row: 1 / -1; z-index: 4; }
+#status[hidden], #nova[hidden] { display: none; }
 
 /* ---- The movers: three lists that share the column's height, each row tinted by the size of its move -------- */
 #side { background: var(--surface); min-height: 0; overflow: hidden; display: flex; flex-direction: column; padding: 2px 0 6px; }
@@ -129,6 +130,8 @@ body.compact .bcell .l { letter-spacing: .03em; }
 .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: clamp(10px, 3.5cqw, 15px); color: var(--muted); }
 .change { font-size: clamp(10px, 3.8cqw, 16px); font-weight: 600; font-variant-numeric: tabular-nums; }
 .change .abs { font-weight: 500; opacity: .75; margin-left: .45em; }
+.ext { font-size: clamp(10px, 3.3cqw, 14px); color: var(--soft); font-variant-numeric: tabular-nums; }
+.ext b { font-weight: 600; } .ext:empty { display: none; }
 .note { flex: 1; display: grid; place-items: center; color: var(--muted); font-size: clamp(10px, 4.2cqw, 15px); text-align: center; }
 
 /* The chart: candles above, volume beneath them, a price axis on the right and times along the bottom. */

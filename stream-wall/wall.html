@@ -199,7 +199,7 @@ function render(state) {
     const youtube = Boolean(slot) && slot.kind === 'youtube';
     // A tile is rebuilt only when its own stream or reload count changes;
     // YouTube switches sound in place, other players need a reload for it.
-    // Under the black-out cover (the Home key, or Delete for every monitor) nobody can see the wall, so every
+    // Under the black-out cover (F15, or F17 for every monitor) nobody can see the wall, so every
     // player is taken out: nothing is decoded or downloaded. When the cover lifts the keys differ again and each
     // tile is rebuilt as usual, with sound on the tile that had it.
     const key = state.covered ? 'covered'

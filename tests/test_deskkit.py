@@ -50,6 +50,19 @@ class AppWindow(unittest.TestCase):
                 appwindow.lay_over(1, (100, 100, 800, 600))
             self.assertEqual(events[-2:], [(13, 0), (3, 0)])
 
+    def test_a_placed_window_that_is_no_longer_above_the_others_is_put_back(self):
+        from deskkit import appwindow
+        box = (100, 100, 800, 600)
+        for extended, orders in ((0, [-2, -1]), (8, [])):
+            with patch.object(appwindow, 'outline', return_value=box), \
+                    patch.object(appwindow, '_region', return_value=None), \
+                    patch.object(appwindow._user, 'IsIconic', return_value=False), \
+                    patch.object(appwindow._user, 'IsZoomed', return_value=False), \
+                    patch.object(appwindow._user, 'GetWindowLongPtrW', side_effect=lambda window, index: extended if index == -20 else 0), \
+                    patch.object(appwindow._user, 'SetWindowPos') as move:
+                self.assertTrue(appwindow._lay_over(1, box))
+            self.assertEqual([c.args[1].value for c in move.call_args_list], [appwindow.c.c_void_p(n).value for n in orders])
+
     def test_a_parked_app_is_not_moved_again(self):
         from deskkit import appwindow
         with patch.object(appwindow, 'outline', return_value=(-32000, -32000, 800, 600)), \
@@ -150,14 +163,14 @@ class Covers(unittest.TestCase):
         self.assertIs(win.cover_on('Market Wall', Path('no-such-folder') / 'none.status'), False)
 
     def test_a_half_written_file_is_not_an_answer(self):
-        self.assertIsNone(win.cover_on('Market Wall', self.write('End (Market Wall): cov')))
+        self.assertIsNone(win.cover_on('Market Wall', self.write('Hide wall (Market Wall): cov')))
 
     def test_visible_is_not_covered(self):
-        status = self.write('End (Market Wall): visible\nPage Down (every monitor): visible\n')
+        status = self.write('Hide wall (Market Wall): visible\nHide all (every monitor): visible\n')
         self.assertIs(win.cover_on('Market Wall', status), False)
 
     def test_a_cover_only_counts_while_the_privacy_helper_runs(self):
-        status = self.write('End (Market Wall): covered\nPage Down (every monitor): visible\n')
+        status = self.write('Hide wall (Market Wall): covered\nHide all (every monitor): visible\n')
         self.assertEqual(win.cover_on('Market Wall', status), app.running(registry.MUTEX['privacy']))
 
 
