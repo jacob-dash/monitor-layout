@@ -88,6 +88,17 @@ class Actions(unittest.TestCase):
         with self.assertRaises(ValueError):
             wall.act(dict(do='add', symbol='ONEMORE'))
 
+    def test_replace_keeps_the_place(self):
+        wall.state['symbols'] = [dict(symbol=f'S{n}', name='') for n in range(wall.MAX_SYMBOLS)]  # a full wall too
+        wall.act(dict(do='replace', old='S1', symbol='amd', name='AMD'))
+        self.assertEqual([entry['symbol'] for entry in wall.state['symbols']][:3], ['S0', 'AMD', 'S2'])
+        self.assertEqual(len(wall.state['symbols']), wall.MAX_SYMBOLS)
+        self.assertEqual(wall.state['board'], wall.state['version'])  # the page draws its tiles anew
+        for wrong in (dict(old='S1', symbol='NVDA'), dict(old='S0', symbol='S2'), dict(old='S0', symbol='no good!'), dict(symbol='NVDA')):
+            with self.assertRaises(ValueError):
+                wall.act(dict(wrong, do='replace'))
+        self.assertEqual(wall.state['version'], 2)
+
     def test_range(self):
         wall.act(dict(do='range', range='12H'))
         self.assertEqual(wall.state['range'], '12H')

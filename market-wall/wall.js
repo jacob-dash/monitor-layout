@@ -147,6 +147,7 @@ function render(data) {
       <div class="chart">${graphics(tile)}<i class="cross"></i><div class="tip"></div><span class="tag">${esc(SPAN[tile.range] || tile.range)}</span></div>
     </div></div>`;
   }).join('');
+  markPicked();
   if (pointer) readout(document.elementFromPoint(...pointer), pointer[0]);  // keep the read-out under a resting mouse
 }
 const element = (symbol) => [...grid.children].find((el) => el.dataset.symbol === symbol);
@@ -233,6 +234,7 @@ if (!PREVIEW) { setInterval(tendNova, 3000); tendNova(); }
 // told: the server said so, and is not told back (an echo could undo a newer change, with the dial turning fast).
 function put(next, told) {
   view = next;
+  if (next !== 'wall') closePicker();
   siteButton.classList.toggle('on', next === 'site');
   musicButton.classList.toggle('on', next === 'music');
   musicTitle();
@@ -422,7 +424,7 @@ function listen() {
 // tile goes back to the wall's range. Nothing is saved.
 const peeks = new Map();   // symbol -> {range, leave: timer}
 document.addEventListener('wheel', (event) => {
-  if (event.target.closest?.('#side')) return;   // the movers lists scroll normally
+  if (event.target.closest?.('#side, #picker')) return;   // the movers lists and the search results scroll normally
   event.preventDefault();
   const el = event.target.closest?.('.tile[data-symbol]'), symbol = el?.dataset.symbol, tile = tiles.get(symbol);
   if (!tile) return;
@@ -467,6 +469,116 @@ function readout(target, clientX) {
 }
 grid.addEventListener('mousemove', (event) => { pointer = [event.clientX, event.clientY]; readout(event.target, event.clientX); });
 grid.addEventListener('mouseleave', () => { pointer = null; for (const box of grid.querySelectorAll('.chart.hover')) box.classList.remove('hover'); });
+// A right-click on a tile opens a box beside the pointer that searches companies, funds and coins by name or
+// ticker; the one chosen takes that tile's place. Arrows and Enter work as well as a click, Escape or a click
+// elsewhere closes it. The box is outside the grid, so a redraw of the tiles leaves it and its text alone.
+const picker = document.getElementById('picker'), pickerQuery = document.getElementById('picker-query'), pickerResults = document.getElementById('picker-results'), pickerNote = document.getElementById('picker-note');
+let picking = null;   // {old: the symbol being replaced, found: results, text: what they answer, at: the highlighted one, saving}
+let pickerWait = null;
+function markPicked() { for (const el of grid.children) el.classList.toggle('picked', !!picking && el.dataset.symbol === picking.old); }
+function pickerSay(text, bad) { pickerNote.textContent = text; pickerNote.className = bad ? 'bad' : ''; }
+function openPicker(symbol, x, y) {
+  clearTimeout(pickerWait);
+  picking = {old: symbol, found: [], text: '', at: -1, saving: false};
+  document.getElementById('picker-old').textContent = short(symbol);
+  document.getElementById('picker-name').textContent = tiles.get(symbol)?.name || '';
+  pickerQuery.value = '';
+  drawFound();
+  pickerSay('');
+  picker.hidden = false;
+  picker.style.left = `${Math.max(6, Math.min(x, innerWidth - picker.offsetWidth - 6))}px`;
+  picker.style.top = `${Math.max(6, Math.min(y, innerHeight - picker.offsetHeight - 6))}px`;
+  markPicked();
+  pickerQuery.focus();
+}
+function closePicker() {
+  if (!picking) return;
+  clearTimeout(pickerWait);
+  picking = null;
+  picker.hidden = true;
+  markPicked();
+}
+const onWall = (symbol) => [...grid.children].some((el) => el.dataset.symbol === symbol);
+function drawFound() {
+  pickerResults.classList.remove('old');
+  pickerResults.innerHTML = picking.found.map((item, i) => {
+    const have = onWall(item.symbol);
+    return `<div class="found${have ? ' have' : ''}" id="found-${i}" role="option" aria-disabled="${have}" data-n="${i}" title="${esc(item.name)}"><b>${esc(item.symbol)}</b><span>${esc(item.name || item.symbol)}</span>` +
+      `<small>${esc([item.kind === 'Equity' ? 'Stock' : item.kind === 'Etf' ? 'ETF' : item.kind, item.exchange, have ? 'on the wall' : ''].filter(Boolean).join(' · '))}</small></div>`;
+  }).join('');
+  // The best match only: when that one is on the wall already, Enter must not take the next one unasked.
+  highlight(picking.found.length && !onWall(picking.found[0].symbol) ? 0 : -1);
+}
+function highlight(n) {
+  picking.at = n;
+  for (const row of pickerResults.children) { const on = +row.dataset.n === n; row.classList.toggle('at', on); row.setAttribute('aria-selected', on); if (on) row.scrollIntoView({block: 'nearest'}); }
+  if (n >= 0) pickerQuery.setAttribute('aria-activedescendant', `found-${n}`); else pickerQuery.removeAttribute('aria-activedescendant');
+}
+async function findSymbols() {
+  clearTimeout(pickerWait);
+  const mine = picking, text = pickerQuery.value.trim();
+  const current = () => picking === mine && pickerQuery.value.trim() === text;   // an answer to older text is dropped
+  if (!text) { mine.found = []; mine.text = ''; drawFound(); return pickerSay(''); }
+  try {
+    const reply = await fetch('/api/search?q=' + encodeURIComponent(text)), data = await reply.json();
+    if (!current()) return;
+    if (!reply.ok) throw new Error();
+    // Yahoo mixes futures and currency pairs in between the companies: those go last.
+    const last = (item) => ['Future', 'Currency', 'Option'].includes(item.kind) ? 1 : 0;
+    mine.found = data.results.sort((a, b) => last(a) - last(b));
+    mine.text = text;
+    drawFound();
+    pickerSay(!mine.found.length ? 'Nothing found.' : onWall(mine.found[0].symbol) ? `${mine.found[0].symbol} is already on the wall.` : '');
+  } catch (error) { if (current()) { mine.found = []; mine.text = ''; drawFound(); pickerSay('The search did not answer. Try again.', true); } }
+}
+async function choose(n) {
+  const mine = picking, item = mine?.found[n];
+  if (!item || mine.saving || onWall(item.symbol)) return;
+  if (PREVIEW) return pickerSay('This is a preview: nothing is changed.');
+  mine.saving = true;
+  pickerSay(`Loading ${item.symbol}...`);
+  let problem = '';
+  try {
+    const reply = await fetch('/api/action', {method: 'POST', body: JSON.stringify({do: 'replace', old: mine.old, symbol: item.symbol, name: item.name})});
+    if (!reply.ok) problem = (await reply.json().catch(() => ({}))).error || 'The card could not be replaced.';
+  } catch (error) { problem = 'The wall is restarting. Try again in a moment.'; }
+  mine.saving = false;
+  if (problem) { if (picking === mine) pickerSay(problem, true); return; }
+  clearTimeout(peeks.get(mine.old)?.leave);
+  peeks.delete(mine.old);
+  await poll(true);
+  if (picking === mine) closePicker();
+}
+grid.addEventListener('contextmenu', (event) => {
+  const symbol = event.target.closest?.('.tile[data-symbol]')?.dataset.symbol;
+  if (!symbol) return;
+  event.preventDefault();
+  openPicker(symbol, event.clientX, event.clientY);
+});
+pickerQuery.addEventListener('input', () => {
+  clearTimeout(pickerWait);
+  pickerResults.classList.add('old');
+  pickerWait = setTimeout(findSymbols, 250);
+});
+picker.addEventListener('keydown', (event) => {
+  if (event.isComposing) return;
+  if (event.key === 'Escape') { event.preventDefault(); return closePicker(); }
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    event.preventDefault();
+    const step = event.key === 'ArrowDown' ? 1 : -1, found = picking.found;
+    let n = picking.at + step;
+    while (found[n] && onWall(found[n].symbol)) n += step;
+    if (found[n]) highlight(n);
+  } else if (event.key === 'Enter') {
+    event.preventDefault();
+    // Only what is listed for the text as it stands: with a search still on its way, Enter hurries it instead.
+    if (picking.text && picking.text === pickerQuery.value.trim()) choose(picking.at); else findSymbols();
+  }
+});
+pickerResults.addEventListener('mousemove', (event) => { const row = event.target.closest('.found:not(.have)'); if (row && +row.dataset.n !== picking.at) highlight(+row.dataset.n); });
+pickerResults.addEventListener('mousedown', (event) => { if (event.target !== pickerResults) event.preventDefault(); });   // the text keeps the focus
+pickerResults.addEventListener('click', (event) => { const row = event.target.closest('.found'); if (row && picking.text === pickerQuery.value.trim()) choose(+row.dataset.n); });
+document.addEventListener('pointerdown', (event) => { if (picking && !picker.contains(event.target)) closePicker(); });
 // Safety net for the whole page, as on the Stream Wall: whatever the renderer holds on to (it reached ~710 MB
 // and ~5,400 handles), a page that has been up 20 hours loads itself again, but only unseen or at night: while
 // another window (the site, the music, Exodus, OBS) covers the charts, or else at 5 a.m. Never while Nova is showing, nor

@@ -23,6 +23,14 @@
 <div id="side"></div>
 <iframe id="status" title="Status" hidden></iframe>
 <iframe id="nova" title="Nova" allow="microphone; autoplay" hidden></iframe>
+<!-- Right-click on a chart tile: search for the symbol to put in its place (wall.js). -->
+<div id="picker" role="dialog" aria-label="Replace a card" hidden>
+  <div class="head">Replace <b id="picker-old"></b> <span id="picker-name"></span></div>
+  <input id="picker-query" type="text" placeholder="Company name or ticker" aria-label="Company name or ticker" autocomplete="off" spellcheck="false"
+         maxlength="60" role="combobox" aria-expanded="true" aria-controls="picker-results">
+  <div id="picker-results" role="listbox" aria-label="Search results"></div>
+  <div id="picker-note" role="status"></div>
+</div>
 <script src="/wall.js"></script>
 </body>
 </html>
