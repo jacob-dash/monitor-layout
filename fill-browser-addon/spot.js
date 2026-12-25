@@ -12,18 +12,14 @@
   };
   // A player in a frame of the page can be scrolled half out of sight without the frame knowing: the browser says
   // which part of the frame's window can be seen, so the black does not reach over the toolbar.
-  let part = null;
-  const sight = v => {
-    if (window === window.top || !window.IntersectionObserver) return;
-    const observer = new IntersectionObserver(entries => {
-      observer.disconnect();
-      if (shown !== v) return;
-      const e = entries[entries.length - 1].intersectionRect;
-      part = [e.left, e.top, e.right, e.bottom];
-      look();
-    });
-    observer.observe(v);
-  };
+  // Asked for from the moment a video plays, so it is known at a press.
+  const parts = new WeakMap(), framed = window !== window.top;
+  const observer = framed && window.IntersectionObserver ? new IntersectionObserver(entries => {
+    for (const {target, intersectionRect: e} of entries) parts.set(target, [e.left, e.top, e.right, e.bottom]);
+    if (shown && entries.some(entry => entry.target === shown)) look();
+  }, {threshold: Array.from({length: 101}, (_, i) => i / 100)}) : null;
+  const sight = v => { if (observer) { observer.unobserve(v); observer.observe(v); } };
+  if (observer) document.addEventListener('playing', event => { if (event.target instanceof HTMLVideoElement) sight(event.target); }, true);
   // {picture, seen, cover}: the whole picture, the part inside the page's window, and all the page gives the video
   // there (black bars included), which the viewer blacks out on the screen; each [left, top, width, height] in
   // screen pixels. Null when there is none to show.
@@ -41,6 +37,9 @@
     const w = Math.min(innerWidth, left + width) - x, h = Math.min(innerHeight, top + height) - y;
     if (w * h < 0.3 * width * height) return null; // mostly scrolled away
     const scale = devicePixelRatio, at = (a, b, c, d) => [(mozInnerScreenX + a) * scale, (mozInnerScreenY + b) * scale, c * scale, d * scale];
+    const part = parts.get(v);
+    // Not known yet: nothing is covered until it is.
+    if (framed && !part) return {picture: at(left, top, width, height), seen: at(x, y, w, h)};
     const [cl, ct, cr, cb] = part || [0, 0, innerWidth, innerHeight];
     const cx = Math.max(cl, r.left), cy = Math.max(ct, r.top);
     const cover = at(cx, cy, Math.max(0, Math.min(cr, r.left + r.width) - cx), Math.max(0, Math.min(cb, r.top + r.height) - cy));
@@ -78,7 +77,7 @@
     clearInterval(timer); timer = 0;
     for (const [where, what] of watched) where.removeEventListener(what, moved, true);
     if (shown && popOut === null) shown.removeAttribute('disablepictureinpicture');
-    shown = null; part = null;
+    shown = null;
     for (const [el, was] of hidden) {
       el.style.setProperty('opacity', was[0], was[1]);
       el.style.setProperty('transition', was[2], was[3]);

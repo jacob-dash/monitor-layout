@@ -298,7 +298,7 @@ console.log('PASS: player types incl. 1anime/ArtPlayer; control containers and c
  const sandbox={console,URL,setTimeout:(f,ms)=>setTimeout(f,Math.min(ms||0,20)),clearTimeout,
   fetch:(url,init)=>{const route=url.replace(/^http:\/\/127\.0\.0\.1:\d+/,''),body=JSON.parse(init.body);calls.push({route,body});
    const answer=route==='/prepare'?{prepared:'ready'}:route==='/play'?{session:1,version:1,status:'loading',ready:false}:
-    route==='/mirror'?{mirrored:true,asked:0}:route==='/asked'?new Promise(()=>{}):
+    route==='/mirror'?{mirrored:true,asked:0,press:4}:route==='/asked'?new Promise(()=>{}):
     route==='/wait'?(++waits<3?{session:1,version:2,status:'playing',ready:true}:new Promise(()=>{})):route==='/next'?new Promise(()=>{}):{};
    return Promise.resolve(answer).then(value=>({json:async()=>value}));},
   browser:{action:{onClicked:{addListener(){}},setBadgeText:async()=>{},setTitle:async()=>{}},
@@ -329,5 +329,6 @@ console.log('PASS: player types incl. 1anime/ArtPlayer; control containers and c
  assert.deepStrictEqual(calls[up].body.cover,[0,0,640,380],'The viewer is told what to black out in the page, with the picture');
  assert(up<order.indexOf('/play'),'before the stream is asked for');
  assert(order.indexOf('(page covered)')>up&&order.indexOf('/uncover')>order.indexOf('(page covered)'),'The viewer\'s black goes only after the page has its own cover');
+ assert.strictEqual(calls.find(c=>c.route==='/uncover').body.press,4,'and only the one of this press');
  console.log('PASS: YouTube worked out ahead; the press waits only for the stream.');
 })().catch(error=>{console.error(error);process.exit(1);});

@@ -18,7 +18,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
@@ -605,6 +605,8 @@ struct Shared {
     mirror_window: AtomicIsize,
     /// The black window over the page's own copy meanwhile (see `cover_up`).
     cover_window: AtomicIsize,
+    /// How many presses have put a picture up: which of them a cover belongs to.
+    presses: AtomicU64,
     /// Where on the screen that picture is, as the add-on last said.
     spot: Mutex<Option<Spot>>,
     /// The page's video while its picture is up, and what has been asked of it here (see `asked`).
@@ -1297,7 +1299,8 @@ fn connection(stream: TcpStream, shared: &Arc<Shared>) -> std::io::Result<()> {
                 json!({})
             }
             "/uncover" => {
-                shared.post(UNCOVER);
+                // Only the cover of that press: a newer one is still wanted.
+                shared.post_with(UNCOVER, body.get("press").and_then(Value::as_u64).unwrap_or(0) as usize);
                 json!({})
             }
             "/state" => shared.snapshot().json(),
@@ -1464,6 +1467,7 @@ fn mirror(shared: &Shared, body: &Value) -> Value {
         shared.page.lock().unwrap().told(page);
     }
     if !follow {
+        shared.presses.fetch_add(1, Ordering::Relaxed);
         // The deck's key may have been pressed since the last video.
         SEARCH_AGAIN.store(true, Ordering::Relaxed);
         if let Some((slot, _)) = wall_place(shared, None, Duration::from_millis(60)) {
@@ -1471,11 +1475,11 @@ fn mirror(shared: &Shared, body: &Value) -> Value {
         }
     }
     let hwnd = HWND(shared.mirror_window.load(Ordering::Relaxed) as *mut c_void);
-    let up = unsafe { SendMessageW(hwnd, MIRROR, None, None) }.0 != 0;
+    let up = unsafe { SendMessageW(hwnd, MIRROR, Some(WPARAM(follow as usize)), None) }.0 != 0;
     if !follow {
         log(&if up { format!("the page's picture up in {:.1} ms", asked.elapsed().as_secs_f64() * 1000.0) } else { format!("no browser window at {spot:?}") });
     }
-    json!({"mirrored": up, "asked": shared.asks.lock().unwrap().last})
+    json!({"mirrored": up, "asked": shared.asks.lock().unwrap().last, "press": shared.presses.load(Ordering::Relaxed)})
 }
 
 /// The page's video as last told, kept going by the clock.
@@ -1635,7 +1639,7 @@ unsafe fn take_place(shared: &Shared, hwnd: HWND) {
         }
     }
     if IsWindowVisible(mirror).as_bool() {
-        mirror_up(shared, mirror);
+        mirror_up(shared, mirror, true);
         draw_bar(shared);
     }
 }
@@ -1893,13 +1897,20 @@ fn browser_at(seen: [f64; 4], title: &str) -> Option<HWND> {
 }
 
 /// On the window's thread: draw the spot in the mirror window and show it.
-fn mirror_up(shared: &Shared, hwnd: HWND) -> bool {
+/// One that only follows never brings back a picture that has gone, however late it comes.
+fn mirror_up(shared: &Shared, hwnd: HWND, follow: bool) -> bool {
     let Some(spot) = *shared.spot.lock().unwrap() else { return false };
     let mut mirrored = MIRRORED.lock().unwrap();
+    if follow && mirrored.is_none() {
+        return false;
+    }
     // The window it is of does not change while it is up, whichever comes in front meanwhile.
     let same = mirrored.filter(|_| !SEARCH_AGAIN.swap(false, Ordering::Relaxed)).map(|(_, of, _)| HWND(of as *mut c_void)).filter(|of| unsafe { IsWindow(Some(*of)) }.as_bool());
     let title = shared.page.lock().unwrap().title.clone();
-    let Some(browser) = same.or_else(|| browser_at(spot.seen, &title)) else { return false };
+    let Some(browser) = same.or_else(|| browser_at(spot.seen, &title)) else {
+        cover_down(shared);
+        return false;
+    };
     unsafe {
         if mirrored.is_some_and(|(_, of, _)| of != browser.0 as isize) {
             if let Some((old, ..)) = mirrored.take() {
@@ -1912,6 +1923,7 @@ fn mirror_up(shared: &Shared, hwnd: HWND) -> bool {
                 Ok(thumbnail) => (thumbnail, Instant::now()),
                 Err(error) => {
                     log(&format!("the page's picture could not be shown: {error}"));
+                    cover_down(shared);
                     return false;
                 }
             },
@@ -1970,6 +1982,7 @@ struct Over {
     /// Left, top, right, bottom, counted from the corner of the browser's page area: it moves with the window.
     place: [i32; 4],
     until: Option<Instant>,
+    press: u64,
     hooks: [HWINEVENTHOOK; 2],
 }
 thread_local! {
@@ -2004,7 +2017,7 @@ unsafe fn cover_up(shared: &Shared, browser: HWND, cover: [f64; 4]) {
             [hook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND), hook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_LOCATIONCHANGE)]
         }
     };
-    OVER.set(Some(Over { browser, place, until: None, hooks }));
+    OVER.set(Some(Over { browser, place, until: None, press: shared.presses.load(Ordering::Relaxed), hooks }));
     SetTimer(Some(hwnd), COVER_TIMER, 100, None);
     cover_place(shared);
 }
@@ -2049,7 +2062,7 @@ unsafe fn cover_place(shared: &Shared) {
     let bottom = origin.y + over.place[3].clamp(0, page.bottom);
     let mut now = RECT::default();
     let _ = GetWindowRect(hwnd, &mut now);
-    let shown = IsWindowVisible(hwnd).as_bool();
+    let mut shown = IsWindowVisible(hwnd).as_bool();
     if !shown || (now.left, now.top, now.right, now.bottom) != (left, top, right, bottom) {
         let _ = SetWindowPos(hwnd, None, left, top, right - left, bottom - top, SWP_NOACTIVATE | SWP_NOZORDER);
     }
@@ -2063,6 +2076,10 @@ unsafe fn cover_place(shared: &Shared) {
             // The browser's is the first of the ordinary windows. HWND_TOP does not reach over the window in front
             // for a program that is not in front itself; in and out of the topmost ones does.
             None => {
+                // Out of sight meanwhile, so it is not over a topmost window for a moment.
+                if std::mem::take(&mut shown) {
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                }
                 let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
                 if !is_topmost(over.browser) {
                     let _ = SetWindowPos(hwnd, Some(HWND_NOTOPMOST), 0, 0, 0, 0, flags);
@@ -2094,7 +2111,7 @@ unsafe extern "system" fn cover_proc(hwnd: HWND, message: u32, wparam: WPARAM, l
         }
         UNCOVER => {
             // A new press since has its own picture up, and this is its cover.
-            if MIRRORED.lock().unwrap().is_none() {
+            if MIRRORED.lock().unwrap().is_none() && OVER.get().is_some_and(|over| over.press == wparam.0 as u64) {
                 if let Some(shared) = SHARED.get() {
                     cover_down(shared);
                 }
@@ -2164,7 +2181,7 @@ fn mirror_down(hwnd: HWND, goes_on: bool) {
 
 unsafe extern "system" fn mirror_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match message {
-        MIRROR => LRESULT(SHARED.get().is_some_and(|shared| mirror_up(shared, hwnd)) as isize),
+        MIRROR => LRESULT(SHARED.get().is_some_and(|shared| mirror_up(shared, hwnd, wparam.0 != 0)) as isize),
         UNMIRROR => {
             mirror_down(hwnd, wparam.0 == GOES_ON);
             LRESULT(0)
@@ -2509,6 +2526,7 @@ fn main() {
         window: AtomicIsize::new(0),
         mirror_window: AtomicIsize::new(0),
         cover_window: AtomicIsize::new(0),
+        presses: AtomicU64::new(0),
         spot: Mutex::new(None),
         page: Mutex::new(Page::default()),
         asks: Mutex::new(Asks::default()),

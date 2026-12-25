@@ -101,6 +101,8 @@ function left(tabId){
   // The page the viewer's video came from is gone. The video plays on; there is
   // no page to hand it back to, and a new video in the tab takes its place.
   seen.delete(tabId);
+  if(mirrored===tabId)viewer('/unmirror').catch(()=>{});
+  uncover(tabId);
   if(session&&session.tabId===tabId)session.detached=true;
   save();
 }
@@ -278,12 +280,26 @@ async function signIn(url,page,tab){
 // The page's copy goes black at the same moment, under a window of the viewer's (covered in the page, its picture in
 // the viewer would be black too). That stays until the page has its own cover: "/uncover".
 let mirrored=null;         // the tab whose picture is up
+let covered=null;          // {tabId, press}: whose copy that window lies over, press being the viewer's number for it
+function uncover(tabId){
+  if(!covered||covered.tabId!==tabId)return;
+  const {press}=covered;covered=null;
+  press.then(number=>number&&viewer('/uncover',{press:number})).catch(()=>{});
+}
+// Another tab in front: the page tells of it too, but that comes later or, from a page being left, not at all.
+browser.tabs?.onActivated?.addListener(({previousTabId})=>{
+  if(previousTabId===undefined)return;
+  if(mirrored===previousTabId)viewer('/unmirror').catch(()=>{});
+  uncover(previousTabId);
+});
 let wish=null;             // whether the bar over it was last asked for a pause (true) or for playing (false)
 function mirror(tab,spot,frameId){
   if(!spot)return;
   mirrored=tab.id;wish=null;
   const page={...spot.page,title:(tab.title||'').replace(/^\[Window Video\] /,'')};
-  viewer('/mirror',{...spot,page}).then(answer=>{if(answer&&answer.mirrored)heed(tab.id,frameId,answer.asked);}).catch(()=>{});
+  const up=viewer('/mirror',{...spot,page});
+  covered={tabId:tab.id,press:up.then(answer=>answer.press||0,()=>0)};
+  up.then(answer=>{if(answer&&answer.mirrored)heed(tab.id,frameId,answer.asked);}).catch(()=>{});
 }
 // The viewer's bar over the page's picture works the page's video: do what is clicked there, until the viewer
 // has the video itself.
@@ -368,9 +384,10 @@ async function popOut(tab,automatic){
     if(!smooth&&!live&&wish===true&&mirrored===tab.id)viewer('/pause',{paused:true}).catch(()=>{});
     // Not waited for: a new video in the tab meanwhile takes over from it.
     // Its clock starts after YouTube's wait, so that is not learnt as the time a picture takes.
+    const over=covered;
     handOver(tab.id,frame.frameId,answer,smooth?target:null,from,kind,started+wait*1000,live).catch(()=>{}).finally(()=>{
       if(mirrored===tab.id)mirrored=null;
-      viewer('/uncover').catch(()=>{});
+      if(covered===over)uncover(tab.id);
     });
     if(!automatic)await flag(tab,'');
     return {active:true};
@@ -481,7 +498,7 @@ async function viewerToggle(tab){
     else inFrames(current.tabId,null,'settle');
     return;
   }
-  const result=await popOut(tab,false);
+  const result=await popOut(tab,false).catch(error=>({error:error.message}));
   if(result.off)return;
   if(result.error){
     unmirror(tab.id);
