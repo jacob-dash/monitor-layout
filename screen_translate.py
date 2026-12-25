@@ -1,8 +1,7 @@
-"""Page Up region translator. Pillow + Tk; local Ollama or signed-in Claude Code.
+"""Screen region translator. Pillow + Tk; local Ollama or signed-in Claude Code.
 
-Keys: Page Up picks a screen region, Alt+Page Up translates the last image again (after a language or
-provider change), Alt+Shift+Page Up translates the image on the clipboard (or opens the popup to drop one).
-Shift+ and Ctrl+Page Up are left alone: editors select with them and browsers switch tabs.
+Keys: Scroll Lock picks a screen region, Alt+Scroll Lock translates the last image again (after a language or
+provider change), Alt+Shift+Scroll Lock translates the image on the clipboard (or opens the popup to drop one).
 In the popup: Ctrl+V pastes an image, Ctrl+O opens a file, and image files can be dropped on it.
 One model call returns the source language and the text in blocks with boxes, so the popup can show the
 original beside the translation and draw the translation over the image.
@@ -125,8 +124,13 @@ def _box(value, scale):
     return (x0, y0, x1, y1) if x1 - x0 > 0.005 and y1 - y0 > 0.005 else None
 
 
+# Starts like JSON (also inside a code fence), or names one of the keys the prompt asks for.
+JSON_LIKE = re.compile(r'^(?:```[a-zA-Z]*\s*)?(?:\[\s*)?\{\s*(?:["}]|$)|"(?:source_language|blocks)"\s*:')
+
+
 def parse_reply(raw, scale=(1000, 1000)):
-    """The model's JSON reply as a Result; a reply that is not the JSON shape is taken as plain translation.
+    """The model's JSON reply as a Result. A reply in plain words is taken as the translation; broken or cut-off
+    JSON raises RuntimeError and is never shown.
 
     scale: what the box numbers count up to (1000 for a 0-1000 scale, else the image's width and height)."""
     raw = (raw or '').strip()
@@ -139,6 +143,8 @@ def parse_reply(raw, scale=(1000, 1000)):
         except ValueError:
             data = None
     if not isinstance(data, dict) or not isinstance(data.get('blocks'), list):
+        if JSON_LIKE.search(raw):
+            raise RuntimeError('The answer could not be read (it may have been cut off). Try again, or a smaller region.')
         return Result(text=raw)
     blocks = []
     for block in data['blocks']:
@@ -214,6 +220,8 @@ def translate(image, config):
         try:
             raw = ask_ollama(image, build_prompt(config['target'], image.size, False), config)
             scale, used = (1000, 1000), 'Local'
+            if raw.strip():
+                parse_reply(raw, scale)     # an unreadable answer is a failed one: the fallback may help
         except RuntimeError:
             # Images leave this PC only when the owner turned the fallback on in Settings.
             if config.get('fallback') != 'On':
@@ -387,7 +395,7 @@ class Translator:
         self.hotkey_thread.start()
         ready.wait(3)
         if not self.registered.get('select'):
-            raise RuntimeError('Page Up is already registered by another app. Close it and restart Screen Translate.')
+            raise RuntimeError('Scroll Lock is already registered by another app. Close it and restart Screen Translate.')
         self.root.after(40, self.poll)
 
     HOTKEYS = {101: ('select', 0x0000), 102: ('retry', 0x0001), 103: ('clipboard', 0x0005)}  # -, Alt, Alt+Shift
@@ -396,8 +404,8 @@ class Translator:
         # Own the message loop: Tk may consume thread messages before an after() poll sees them.
         self.hotkey_thread_id = c.windll.kernel32.GetCurrentThreadId()
         for key, (name, modifiers) in self.HOTKEYS.items():
-            # 0x4000 = no auto-repeat, 0x21 = Page Up. The Alt combinations are optional extras.
-            self.registered[name] = bool(self.user.RegisterHotKey(None, key, 0x4000 | modifiers, 0x21))
+            # 0x4000 = no auto-repeat, 0x91 = Scroll Lock. The Alt combinations are optional extras.
+            self.registered[name] = bool(self.user.RegisterHotKey(None, key, 0x4000 | modifiers, 0x91))
         ready.set()
         if not self.registered['select']:
             for key, (name, _) in self.HOTKEYS.items():
@@ -1243,6 +1251,8 @@ def selection_box(start, end, size):
 
 
 def main():
+    if app.off_screen():
+        return  # it could neither claim its keys nor show anything
     c.windll.user32.SetProcessDpiAwarenessContext(c.c_void_p(-4))
     mutex = app.single_instance(registry.MUTEX['screen_translate'])
     if not mutex:
