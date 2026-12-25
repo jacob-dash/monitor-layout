@@ -27,7 +27,7 @@ the page just plays on.
 The video takes the whole wall, or only the charts' place, as the Stream Deck's
 FULL / WINDOWED key says, also while it plays ("follow_wall": false in
 video-viewer.json: always the whole of "bounds").
-If the helper is not running or cannot play the video, the browser window is
+If the helper is not running, cannot play the video or has no picture after 28 seconds, the browser window is
 filled instead and the toolbar button shows "!" with the reason.
 YouTube and Twitch: while such a video plays in a tab, the viewer works its
 stream out with yt-dlp, so its own player takes over sooner.

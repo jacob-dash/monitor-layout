@@ -400,14 +400,35 @@ function aim(time,ahead,info){
   if(!info.duration||info.duration-target>(info.loop?2:5))return target;
   return info.loop&&info.duration>4?Math.max(0.5,target-info.duration):0;
 }
+// The longest the viewer may take to a picture. It holds a video for 30 seconds itself.
+const PATIENCE=28000;
+// The viewer cannot play it: the page does, filling the browser window.
+async function failed(current,reason){
+  if(!current.detached)await inFrames(current.tabId,current.frameId,'release',{play:true});
+  const tab=await browser.tabs.get(current.tabId).catch(()=>null);
+  if(tab){await fill(tab,true);await flag(tab,'The viewer could not play this video ('+reason+').');}
+}
 // The viewer is loading a video the page is still playing: wait for its picture,
 // then stop the page at the moment the viewer is waiting at and let the viewer go.
 async function handOver(tabId,frameId,answer,target,from,kind,started,live){
   const mine=()=>session&&session.id===answer.session;
   const page=(name,argument)=>inFrames(tabId,frameId,name,argument).then(results=>results[0]?.result);
   let state=answer;
-  while(mine()&&Date.now()-started<25000&&(state.status==='loading'||(state.status==='playing'&&!state.ready))){
-    try{state=await viewer('/wait',{version:state.version});}catch(error){return;}
+  const waiting=()=>state.status==='loading'||(state.status==='playing'&&!state.ready);
+  const late=new Promise(resolve=>setTimeout(()=>resolve(null),Math.max(0,started+PATIENCE-Date.now())));
+  while(mine()&&waiting()){
+    let next;
+    try{next=await Promise.race([viewer('/wait',{version:state.version}),late]);}catch(error){return;}
+    if(!next)break;
+    state=next;
+  }
+  if(mine()&&waiting()){
+    // Nothing to show after all this time: the page, black meanwhile, has its video back.
+    const current=session;
+    session=null;save();
+    viewer('/stop',{session:answer.session}).catch(()=>{});
+    await failed(current,'no picture after '+PATIENCE/1000+' seconds');
+    return;
   }
   // Closed or failed meanwhile: the page was never stopped, and watch() does the rest.
   if(!mine()||state.session!==answer.session||!['loading','playing'].includes(state.status)){page('settle');return;}
@@ -469,9 +490,7 @@ async function watch(){
       }else if(state.status==='closed'){
         session=null;page('release',{time:state.time});
       }else if(state.status==='error'){
-        session=null;await page('release',{play:true});
-        const tab=await browser.tabs.get(current.tabId).catch(()=>null);
-        if(tab){await fill(tab,true);await flag(tab,'The viewer could not play this video ('+state.error+').');}
+        session=null;await failed(current,state.error);
       }else if(state.status==='ended'&&!current.ended){
         current.ended=true;
         await page('finish');
