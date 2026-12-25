@@ -161,6 +161,13 @@ body { display: grid; grid-template-columns: minmax(0, 1fr) clamp(170px, 15.5vw,
 .tip b { font-weight: 600; } .tip span { color: var(--soft); }
 .chart.hover .cross, .chart.hover .tip { display: block; }
 
+/* ---- A tile dragged onto another one swaps places with it: the one in hand floats over the wall, a little
+   see-through, and the one it would swap with has the orange edge. */
+.tile { user-select: none; }
+#grid.dragging { cursor: grabbing; }
+.tile.held { position: relative; z-index: 3; opacity: .8; pointer-events: none; border-color: var(--edge); box-shadow: 0 6px 18px rgba(0, 0, 0, .45); }
+.tile.landing { border-color: var(--accent); background: linear-gradient(var(--accent-press), var(--accent-press)) var(--canvas); }
+
 /* ---- Right-click on a tile: the box that finds another symbol for it. The tile it is for keeps an orange edge. */
 .tile.picked { border-color: var(--accent); }
 #picker { position: fixed; z-index: 5; box-sizing: border-box; width: 340px; height: 336px; max-width: calc(100vw - 12px); max-height: calc(100vh - 12px); display: flex; flex-direction: column;
