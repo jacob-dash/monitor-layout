@@ -10,8 +10,23 @@
     const videos = [...document.querySelectorAll('video')].filter(big).sort((a, b) => area(b) - area(a));
     return videos.find(v => !v.paused && !v.ended) || videos[0] || null;
   };
-  // {picture, seen}: the whole picture and the part inside the page's window, each [left, top, width, height]
-  // in screen pixels. Null when there is none to show.
+  // A player in a frame of the page can be scrolled half out of sight without the frame knowing: the browser says
+  // which part of the frame's window can be seen, so the black does not reach over the toolbar.
+  let part = null;
+  const sight = v => {
+    if (window === window.top || !window.IntersectionObserver) return;
+    const observer = new IntersectionObserver(entries => {
+      observer.disconnect();
+      if (shown !== v) return;
+      const e = entries[entries.length - 1].intersectionRect;
+      part = [e.left, e.top, e.right, e.bottom];
+      look();
+    });
+    observer.observe(v);
+  };
+  // {picture, seen, cover}: the whole picture, the part inside the page's window, and all the page gives the video
+  // there (black bars included), which the viewer blacks out on the screen; each [left, top, width, height] in
+  // screen pixels. Null when there is none to show.
   const measure = v => {
     if (!v || !v.videoWidth || document.visibilityState !== 'visible') return null;
     const r = box(v), fit = getComputedStyle(v).objectFit;
@@ -26,7 +41,10 @@
     const w = Math.min(innerWidth, left + width) - x, h = Math.min(innerHeight, top + height) - y;
     if (w * h < 0.3 * width * height) return null; // mostly scrolled away
     const scale = devicePixelRatio, at = (a, b, c, d) => [(mozInnerScreenX + a) * scale, (mozInnerScreenY + b) * scale, c * scale, d * scale];
-    return {picture: at(left, top, width, height), seen: at(x, y, w, h)};
+    const [cl, ct, cr, cb] = part || [0, 0, innerWidth, innerHeight];
+    const cx = Math.max(cl, r.left), cy = Math.max(ct, r.top);
+    const cover = at(cx, cy, Math.max(0, Math.min(cr, r.left + r.width) - cx), Math.max(0, Math.min(cb, r.top + r.height) - cy));
+    return {picture: at(left, top, width, height), seen: at(x, y, w, h), cover};
   };
   // The player's controls and titles over the picture are not wanted in the viewer: unseen for as long as it
   // shows the page. Subtitles stay.
@@ -46,10 +64,21 @@
       }
     }
   };
+  const look = () => {
+    if (!shown) return;
+    if (Date.now() > ends || !shown.isConnected) { tell(null); end(); return; }
+    const now = measure(shown), text = JSON.stringify(now), stands = page(shown);
+    if (text !== last || (now && strayed(stands))) { last = text; told = {...stands, at: Date.now()}; tell(now && {...now, page: stands}); }
+    return now;
+  };
+  // The black over the page goes with what it covers, and at once when another tab comes in front.
+  const watched = [[window, 'scroll'], [window, 'resize'], [document, 'visibilitychange'], [window, 'pagehide']];
+  const moved = event => { if (event.type === 'pagehide') tell(null); else look(); };
   const end = () => {
     clearInterval(timer); timer = 0;
+    for (const [where, what] of watched) where.removeEventListener(what, moved, true);
     if (shown && popOut === null) shown.removeAttribute('disablepictureinpicture');
-    shown = null;
+    shown = null; part = null;
     for (const [el, was] of hidden) {
       el.style.setProperty('opacity', was[0], was[1]);
       el.style.setProperty('transition', was[2], was[3]);
@@ -85,13 +114,9 @@
       nudge(v);
       told = {...page(v), at: Date.now()};
       shown = v; last = JSON.stringify(spot); ends = Date.now() + 90000;
-      timer = setInterval(() => {
-        if (Date.now() > ends || !shown.isConnected) { end(); return; }
-        const now = measure(shown), text = JSON.stringify(now);
-        if (now) clean(shown);
-        const stands = page(shown);
-        if (text !== last || (now && strayed(stands))) { last = text; told = {...stands, at: Date.now()}; tell(now && {...now, page: stands}); }
-      }, 100);
+      timer = setInterval(() => { if (look()) { clean(shown); sight(shown); } }, 100);
+      sight(v);
+      for (const [where, what] of watched) where.addEventListener(what, moved, {capture: true, passive: true});
       // After the press has been told: laying the page out again can wait.
       setTimeout(() => { if (shown === v) clean(v); }, 0);
       return {...spot, page: page(v)};

@@ -193,7 +193,13 @@
     cover() {
       if (held && !held.changed) coverUp(held.video);
       spotEnd();
-      return true;
+      // Answered once that is on the screen: the viewer's own black over the page, there since the press, goes then.
+      // A page out of sight draws nothing, and is not waited for.
+      return new Promise(resolve => {
+        const drawn = () => setTimeout(() => resolve(true), 30);
+        if (document.visibilityState === 'visible') requestAnimationFrame(() => requestAnimationFrame(drawn));
+        setTimeout(() => resolve(true), 400);
+      });
     },
     // Where the video is on the screen (see spot.js), for a press that did not come from this frame.
     spot() { try { return window.__fillBrowserSpot.begin(main()); } catch (e) { return null; } },

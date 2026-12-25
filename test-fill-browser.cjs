@@ -261,6 +261,29 @@ console.log('PASS: player types incl. 1anime/ArtPlayer; control containers and c
  assert(!r.exited&&!r.sent.length,'In window-fill mode fullscreen is left alone');
  console.log('PASS: fullscreen on any site goes to the viewer.');
 })().catch(error=>{console.error(error);process.exit(1);});
+// Where the video is (spot.js): the picture for the viewer, and the whole box it blacks out in the page.
+(async()=>{
+ const dom=new JSDOM('<html><body><video></video></body></html>',{url:'https://unknown.example/watch',runScripts:'outside-only',pretendToBeVisual:true});
+ const w=dom.window,v=w.document.querySelector('video'),sent=[];let top=100,seen='visible';
+ v.style.objectFit='contain';w.mozInnerScreenX=10;w.mozInnerScreenY=80;w.innerWidth=1200;w.innerHeight=700;
+ Object.defineProperty(w,'devicePixelRatio',{value:1.5});
+ Object.defineProperty(v,'videoWidth',{get:()=>1600});Object.defineProperty(v,'videoHeight',{get:()=>900});
+ Object.defineProperty(w.document,'visibilityState',{get:()=>seen});
+ v.getBoundingClientRect=()=>({width:1000,height:450,left:0,top});w.document.elementsFromPoint=()=>[v];
+ w.browser={runtime:{sendMessage:m=>{sent.push(m.spot);return Promise.resolve();}}};
+ w.eval(fs.readFileSync(path.join(p,'spot.js'),'utf8'));
+ const first=w.__fillBrowserSpot.begin(v);
+ assert.deepStrictEqual([...first.picture],[165,270,1200,675],'The picture without the bars beside it');
+ assert.deepStrictEqual([...first.cover],[15,270,1500,675],'The black covers the bars too');
+ top=-50;w.dispatchEvent(new w.Event('scroll'));
+ assert.deepStrictEqual([...sent.at(-1).cover],[15,120,1500,600],'It goes along with a scroll at once, and stays inside the page');
+ seen='hidden';w.document.dispatchEvent(new w.Event('visibilitychange'));
+ assert.strictEqual(sent.at(-1),null,'Another tab in front: told at once');
+ w.__fillBrowserSpot.end();const told=sent.length;seen='visible';top=0;w.dispatchEvent(new w.Event('scroll'));
+ assert.strictEqual(sent.length,told,'Nothing is told once it is over');
+ dom.window.close();
+ console.log('PASS: what the viewer shows and what it blacks out in the page.');
+})().catch(error=>{console.error(error);process.exit(1);});
 // YouTube and Twitch: the viewer is asked to work the stream out while the video plays
 // in the page, so a fullscreen press only waits for the stream itself (a short lead).
 (async()=>{
@@ -269,11 +292,13 @@ console.log('PASS: player types incl. 1anime/ArtPlayer; control containers and c
  const page={time:100,playing:true};
  const frameApi={
   info:()=>({area:1,playing:page.playing,time:page.time,duration:600,live:false,src:'blob:https://www.youtube.com/x',volume:80,muted:false,rate:1,subs:[],url:'https://www.youtube.com/watch?v=abc123&list=PL9&t=4s',agent:'UA'}),
-  sync:o=>({time:o.target,paused:false}),hold:()=>true,settle:()=>true,release:()=>true};
+  sync:o=>({time:o.target,paused:false}),hold:()=>true,settle:()=>true,release:()=>true,
+  cover:()=>{calls.push({route:'(page covered)'});return true;}};
  const tab={id:7,url:'https://www.youtube.com/watch?v=abc123&list=PL9&t=4s',title:'A video - YouTube'};
  const sandbox={console,URL,setTimeout:(f,ms)=>setTimeout(f,Math.min(ms||0,20)),clearTimeout,
   fetch:(url,init)=>{const route=url.replace(/^http:\/\/127\.0\.0\.1:\d+/,''),body=JSON.parse(init.body);calls.push({route,body});
    const answer=route==='/prepare'?{prepared:'ready'}:route==='/play'?{session:1,version:1,status:'loading',ready:false}:
+    route==='/mirror'?{mirrored:true,asked:0}:route==='/asked'?new Promise(()=>{}):
     route==='/wait'?(++waits<3?{session:1,version:2,status:'playing',ready:true}:new Promise(()=>{})):route==='/next'?new Promise(()=>{}):{};
    return Promise.resolve(answer).then(value=>({json:async()=>value}));},
   browser:{action:{onClicked:{addListener(){}},setBadgeText:async()=>{},setTitle:async()=>{}},
@@ -291,7 +316,8 @@ console.log('PASS: player types incl. 1anime/ArtPlayer; control containers and c
  await onMessage({type:'fill-browser-viewer',event:'playing'},{tab:{...tab,id:8,url:'https://www.youtube.com/'},url:'https://www.youtube.com/',frameId:0});
  await settle();
  assert.strictEqual(calls.filter(c=>c.route==='/prepare').length,1,'A home-page preview is not worked out');
- await onMessage({type:'fill-browser-command',command:'toggle'},{tab});
+ const spot={picture:[0,0,640,360],seen:[0,0,640,360],cover:[0,0,640,380],page:{time:100}};
+ await onMessage({type:'fill-browser-command',command:'toggle',spot},{tab,frameId:0});
  await settle(150);
  const play=calls.find(c=>c.route==='/play');
  assert(play,'The press hands the video over');
@@ -299,5 +325,9 @@ console.log('PASS: player types incl. 1anime/ArtPlayer; control containers and c
  assert(!('prepared' in play.body),'The viewer is not sent the add-on\'s own note');
  assert(play.body.hold&&play.body.time>100&&play.body.time<102.5,'A worked-out video only needs a short lead (got '+play.body.time+')');
  assert(calls.some(c=>c.route==='/pause'&&c.body.paused===false),'The viewer is let go once the page reaches that moment');
+ const order=calls.map(c=>c.route),up=order.indexOf('/mirror');
+ assert.deepStrictEqual(calls[up].body.cover,[0,0,640,380],'The viewer is told what to black out in the page, with the picture');
+ assert(up<order.indexOf('/play'),'before the stream is asked for');
+ assert(order.indexOf('(page covered)')>up&&order.indexOf('/uncover')>order.indexOf('(page covered)'),'The viewer\'s black goes only after the page has its own cover');
  console.log('PASS: YouTube worked out ahead; the press waits only for the stream.');
 })().catch(error=>{console.error(error);process.exit(1);});

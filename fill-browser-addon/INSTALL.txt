@@ -1,4 +1,4 @@
-FILL BROWSER VIDEO 1.8.0
+FILL BROWSER VIDEO 1.9.0
 
 VIDEO VIEWER (Firefox)
 In Firefox the player's fullscreen button, the F key, a double-click on the
@@ -18,7 +18,8 @@ double-click, a key) sends it to the viewer instead, and Firefox stays as it
 was. Fullscreen of something with no video in it (a game, slides) is left alone.
 The picture is there at once: until the viewer has opened the stream itself, its
 place shows a live copy of the video in the Firefox window, and the page keeps
-playing with its sound. The page stops when the viewer's own picture takes over.
+playing with its sound. In Firefox the video goes black at that same moment (a black
+window of the viewer's lies over it). The page stops when the viewer's own picture takes over.
 Keep that Firefox window open and not minimized until then. Clicks, the
 control bar, space, the arrow keys and the wheel already work during the wait: they
 play, pause and move the page's own video. Pressing again or Esc calls it off, and

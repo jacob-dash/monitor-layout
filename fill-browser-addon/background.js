@@ -136,6 +136,7 @@ browser.webRequest?.onHeadersReceived.addListener(details=>{
 browser.tabs?.onRemoved.addListener(tabId=>{
   ready.then(()=>{
     seen.delete(tabId);lastToggle.delete(tabId);
+    if(mirrored===tabId)unmirror(); // nor may the black over it stay for the tab that comes in front
     if(session&&session.tabId===tabId){session=null;viewer('/stop').catch(()=>{});}
     save();
   });
@@ -274,6 +275,8 @@ async function signIn(url,page,tab){
 }
 // The page's own picture in the viewer's place, from the press until the viewer has the stream (spot.js says
 // where on the screen it is; the viewer draws that part of the browser window, live).
+// The page's copy goes black at the same moment, under a window of the viewer's (covered in the page, its picture in
+// the viewer would be black too). That stays until the page has its own cover: "/uncover".
 let mirrored=null;         // the tab whose picture is up
 let wish=null;             // whether the bar over it was last asked for a pause (true) or for playing (false)
 function mirror(tab,spot,frameId){
@@ -365,7 +368,10 @@ async function popOut(tab,automatic){
     if(!smooth&&!live&&wish===true&&mirrored===tab.id)viewer('/pause',{paused:true}).catch(()=>{});
     // Not waited for: a new video in the tab meanwhile takes over from it.
     // Its clock starts after YouTube's wait, so that is not learnt as the time a picture takes.
-    handOver(tab.id,frame.frameId,answer,smooth?target:null,from,kind,started+wait*1000,live).catch(()=>{}).finally(()=>{if(mirrored===tab.id)mirrored=null;});
+    handOver(tab.id,frame.frameId,answer,smooth?target:null,from,kind,started+wait*1000,live).catch(()=>{}).finally(()=>{
+      if(mirrored===tab.id)mirrored=null;
+      viewer('/uncover').catch(()=>{});
+    });
     if(!automatic)await flag(tab,'');
     return {active:true};
   }finally{busy=false;if(taking===take)taking=null;}
