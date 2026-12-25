@@ -28,15 +28,19 @@ use pepsi::viewer_bar::{self, Bar, Hit, Look};
 use pepsi::{attach_parent_console, base_dir, log_line, log_panics, mutex, single_instance, wide};
 use serde_json::{json, Value};
 use windows::core::{w, PCSTR, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DwmRegisterThumbnail, DwmUnregisterThumbnail, DwmUpdateThumbnailProperties, DWM_THUMBNAIL_PROPERTIES, DWM_TNP_OPACITY,
     DWM_TNP_RECTDESTINATION, DWM_TNP_RECTSOURCE, DWM_TNP_SOURCECLIENTAREAONLY, DWM_TNP_VISIBLE, DWMWA_CLOAKED,
 };
-use windows::Win32::Graphics::Gdi::{ClientToScreen, GetStockObject, BLACK_BRUSH, HBRUSH};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, ClientToScreen, CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint, FillRect, GetStockObject, SelectObject, SetBkMode,
+    SetTextColor, UpdateWindow, ANTIALIASED_QUALITY, BLACK_BRUSH, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DT_CENTER, DT_SINGLELINE, DT_VCENTER, HBRUSH,
+    OUT_DEFAULT_PRECIS, PAINTSTRUCT, TRANSPARENT,
+};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryExW, LOAD_WITH_ALTERED_SEARCH_PATH};
-use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
-use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+use windows::Win32::UI::HiDpi::{GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
@@ -57,6 +61,10 @@ const MIRROR: u32 = WM_APP + 4;
 const UNMIRROR: u32 = WM_APP + 5;
 /// Take the place the wall now gives a video (see `follow_wall`), and come back in front of the wall.
 const PLACE: u32 = WM_APP + 6;
+/// The page has covered its own copy: the black over it (see `cover_up`) can go.
+const UNCOVER: u32 = WM_APP + 7;
+/// What UNMIRROR says with it: the player goes on from the page's picture, or it was called off.
+const GOES_ON: usize = 1;
 const MOUSE_LEFT_WINDOW: u32 = 0x02A3; // WM_MOUSELEAVE
 
 static LOG: OnceLock<Option<PathBuf>> = OnceLock::new();
@@ -595,6 +603,8 @@ struct Shared {
     window: AtomicIsize,
     /// The window over the player's that shows the browser's picture until the player has its own.
     mirror_window: AtomicIsize,
+    /// The black window over the page's own copy meanwhile (see `cover_up`).
+    cover_window: AtomicIsize,
     /// Where on the screen that picture is, as the add-on last said.
     spot: Mutex<Option<Spot>>,
     /// The page's video while its picture is up, and what has been asked of it here (see `asked`).
@@ -619,13 +629,26 @@ impl Shared {
     }
 
     fn post(&self, message: u32) {
+        self.post_with(message, 0);
+    }
+
+    /// The player has its picture and goes on from the page's.
+    fn goes_on(&self) {
+        self.post_with(UNMIRROR, GOES_ON);
+    }
+
+    fn post_with(&self, message: u32, how: usize) {
         if message == UNMIRROR {
             // The player goes on from here: a click from now on is for it.
             self.asks_changed.notify_all();
         }
-        let window = if message == UNMIRROR { &self.mirror_window } else { &self.window };
+        let window = match message {
+            UNMIRROR => &self.mirror_window,
+            UNCOVER => &self.cover_window,
+            _ => &self.window,
+        };
         let hwnd = HWND(window.load(Ordering::Relaxed) as *mut c_void);
-        unsafe { let _ = PostMessageW(Some(hwnd), message, WPARAM(0), LPARAM(0)); }
+        unsafe { let _ = PostMessageW(Some(hwnd), message, WPARAM(how), LPARAM(0)); }
     }
 
     fn library(&self) -> Result<&Mpv, String> {
@@ -801,7 +824,7 @@ fn events(shared: Arc<Shared>, mpv: &'static Mpv, player: Player) {
                     true
                 });
                 if !shared.snapshot().held {
-                    shared.post(UNMIRROR);
+                    shared.goes_on();
                 }
                 if let Some(asked) = shared.asked.lock().unwrap().take() {
                     let held = if shared.snapshot().held { " (held for the page)" } else { "" };
@@ -1130,7 +1153,7 @@ fn let_go(shared: &Shared, mpv: &Mpv, handle: Handle) {
         true
     });
     // The page has stopped at this very picture, and the player goes on from it.
-    shared.post(UNMIRROR);
+    shared.goes_on();
 }
 
 /// Move a held video to another moment, and answer once its picture is waiting there.
@@ -1273,6 +1296,10 @@ fn connection(stream: TcpStream, shared: &Arc<Shared>) -> std::io::Result<()> {
                 shared.post(UNMIRROR);
                 json!({})
             }
+            "/uncover" => {
+                shared.post(UNCOVER);
+                json!({})
+            }
             "/state" => shared.snapshot().json(),
             _ => {
                 reply(&mut out, "404 Not Found", &json!({}), origin, close)?;
@@ -1384,6 +1411,9 @@ fn key_name(key: u32) -> Option<String> {
 struct Spot {
     picture: [f64; 4], // left, top, width, height
     seen: [f64; 4],
+    /// All the page gives the video, black bars included: what is covered there. None from an add-on that will
+    /// not say when to uncover it (before 1.9.0).
+    cover: Option<[f64; 4]>,
 }
 
 impl Spot {
@@ -1392,7 +1422,7 @@ impl Spot {
             let values: Vec<f64> = body.get(key)?.as_array()?.iter().filter_map(Value::as_f64).filter(|n| n.is_finite() && n.abs() < 1e6).collect();
             <[f64; 4]>::try_from(values).ok().filter(|r| r[2] >= 16.0 && r[3] >= 16.0)
         };
-        Some(Spot { picture: four("picture")?, seen: four("seen")? })
+        Some(Spot { picture: four("picture")?, seen: four("seen")?, cover: four("cover") })
     }
 
     /// Where the seen part goes in a window of this size: the whole picture fitted into it, as the player will.
@@ -1914,11 +1944,198 @@ fn mirror_up(shared: &Shared, hwnd: HWND) -> bool {
             let _ = SetWindowPos(hwnd, Some(after), left, top, right - left, bottom - top, SWP_NOACTIVATE | SWP_SHOWWINDOW);
             SetTimer(Some(hwnd), ON_TOP_TIMER, 1000, None);
         }
+        // Straight after the picture is up, so both change on the screen together.
+        match spot.cover.filter(|_| shown) {
+            Some(cover) => cover_up(shared, browser, cover),
+            None => cover_down(shared),
+        }
         shown
     }
 }
 
-fn mirror_down(hwnd: HWND) {
+// ---- the page's copy, black from the moment its picture is here ----
+//
+// The page cannot black its video out itself while the thumbnail is up: it is of the browser's window, so it would
+// go black as well. A window of ours over the browser's is not in it. This one lies right above the browser's window
+// (under whatever lies over that), lets the mouse through, and goes once the page has put its own cover there.
+
+const COVER_CLASS: &str = "PepsiVideoCover";
+/// How long it stays after the player has taken over, should the page never say that it has covered its copy.
+const COVER_LIMIT: Duration = Duration::from_secs(3);
+const COVER_TIMER: usize = 3;
+
+#[derive(Clone, Copy)]
+struct Over {
+    browser: HWND,
+    /// Left, top, right, bottom, counted from the corner of the browser's page area: it moves with the window.
+    place: [i32; 4],
+    until: Option<Instant>,
+    hooks: [HWINEVENTHOOK; 2],
+}
+thread_local! {
+    /// What is covered now. Only the window's thread knows of it.
+    static OVER: std::cell::Cell<Option<Over>> = const { std::cell::Cell::new(None) };
+}
+
+unsafe fn cover_up(shared: &Shared, browser: HWND, cover: [f64; 4]) {
+    let hwnd = HWND(shared.cover_window.load(Ordering::Relaxed) as *mut c_void);
+    if hwnd.is_invalid() {
+        return;
+    }
+    let mut origin = POINT::default();
+    let _ = ClientToScreen(browser, &mut origin);
+    let [left, top, width, height] = cover;
+    let place = [
+        left.floor() as i32 - origin.x,
+        top.floor() as i32 - origin.y,
+        (left + width).ceil() as i32 - origin.x,
+        (top + height).ceil() as i32 - origin.y,
+    ];
+    let hooks = match OVER.get() {
+        Some(over) if over.browser == browser => over.hooks,
+        before => {
+            if let Some(over) = before {
+                unhook(over);
+            }
+            // The browser's window moved, brought forward, minimized or gone is told at once; the timer sees to the rest.
+            let mut process = 0u32;
+            let thread = GetWindowThreadProcessId(browser, Some(&mut process));
+            let hook = |first: u32, last: u32| SetWinEventHook(first, last, None, Some(browser_changed), process, thread, WINEVENT_OUTOFCONTEXT);
+            [hook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND), hook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_LOCATIONCHANGE)]
+        }
+    };
+    OVER.set(Some(Over { browser, place, until: None, hooks }));
+    SetTimer(Some(hwnd), COVER_TIMER, 100, None);
+    cover_place(shared);
+}
+
+fn unhook(over: Over) {
+    for hook in over.hooks.into_iter().filter(|hook| !hook.is_invalid()) {
+        unsafe { let _ = UnhookWinEvent(hook); }
+    }
+}
+
+fn cover_down(shared: &Shared) {
+    let Some(over) = OVER.take() else { return };
+    unhook(over);
+    let hwnd = HWND(shared.cover_window.load(Ordering::Relaxed) as *mut c_void);
+    unsafe {
+        let _ = KillTimer(Some(hwnd), COVER_TIMER);
+        let _ = ShowWindow(hwnd, SW_HIDE);
+    }
+}
+
+/// The black where the browser's window is now; none while that is not to be seen.
+unsafe fn cover_place(shared: &Shared) {
+    let Some(over) = OVER.get() else { return };
+    if !IsWindow(Some(over.browser)).as_bool() || over.until.is_some_and(|until| Instant::now() > until) {
+        cover_down(shared);
+        return;
+    }
+    let hwnd = HWND(shared.cover_window.load(Ordering::Relaxed) as *mut c_void);
+    let mut cloaked = 0u32; // on another virtual desktop
+    let _ = DwmGetWindowAttribute(over.browser, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut c_void, 4);
+    if cloaked != 0 || IsIconic(over.browser).as_bool() || !IsWindowVisible(over.browser).as_bool() {
+        let _ = ShowWindow(hwnd, SW_HIDE);
+        return;
+    }
+    let mut origin = POINT::default();
+    let _ = ClientToScreen(over.browser, &mut origin);
+    let mut page = RECT::default();
+    let _ = GetClientRect(over.browser, &mut page);
+    let left = origin.x + over.place[0].clamp(0, page.right);
+    let top = origin.y + over.place[1].clamp(0, page.bottom);
+    let right = origin.x + over.place[2].clamp(0, page.right);
+    let bottom = origin.y + over.place[3].clamp(0, page.bottom);
+    let mut now = RECT::default();
+    let _ = GetWindowRect(hwnd, &mut now);
+    let shown = IsWindowVisible(hwnd).as_bool();
+    if !shown || (now.left, now.top, now.right, now.bottom) != (left, top, right, bottom) {
+        let _ = SetWindowPos(hwnd, None, left, top, right - left, bottom - top, SWP_NOACTIVATE | SWP_NOZORDER);
+    }
+    let above = GetWindow(over.browser, GW_HWNDPREV).ok();
+    if above != Some(hwnd) {
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        match above.filter(|above| is_topmost(*above) == is_topmost(over.browser)) {
+            Some(above) => {
+                let _ = SetWindowPos(hwnd, Some(above), 0, 0, 0, 0, flags);
+            }
+            // The browser's is the first of the ordinary windows. HWND_TOP does not reach over the window in front
+            // for a program that is not in front itself; in and out of the topmost ones does.
+            None => {
+                let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+                if !is_topmost(over.browser) {
+                    let _ = SetWindowPos(hwnd, Some(HWND_NOTOPMOST), 0, 0, 0, 0, flags);
+                }
+            }
+        }
+    }
+    if !shown {
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        let _ = UpdateWindow(hwnd);
+    }
+}
+
+unsafe extern "system" fn browser_changed(_: HWINEVENTHOOK, _: u32, window: HWND, object: i32, _: i32, _: u32, _: u32) {
+    if object == OBJID_WINDOW.0 && OVER.get().is_some_and(|over| over.browser == window) {
+        if let Some(shared) = SHARED.get() {
+            cover_place(shared);
+        }
+    }
+}
+
+unsafe extern "system" fn cover_proc(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match message {
+        WM_TIMER if wparam.0 == COVER_TIMER => {
+            if let Some(shared) = SHARED.get() {
+                cover_place(shared);
+            }
+            LRESULT(0)
+        }
+        UNCOVER => {
+            // A new press since has its own picture up, and this is its cover.
+            if MIRRORED.lock().unwrap().is_none() {
+                if let Some(shared) = SHARED.get() {
+                    cover_down(shared);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_PAINT => {
+            // As the page's own cover looks (viewer.js), which takes its place.
+            let mut paint = PAINTSTRUCT::default();
+            let dc = BeginPaint(hwnd, &mut paint);
+            let mut size = RECT::default();
+            let _ = GetClientRect(hwnd, &mut size);
+            let ground = CreateSolidBrush(COLORREF(0x0d0d0d));
+            FillRect(dc, &size, ground);
+            let _ = DeleteObject(ground.into());
+            let height = -(13 * GetDpiForWindow(hwnd) as i32 / 96);
+            let font = CreateFontW(height, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, 0, w!("Segoe UI"));
+            let before = SelectObject(dc, font.into());
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, COLORREF(0x6b6b6b));
+            let mut text: Vec<u16> = "Playing in Video Viewer".encode_utf16().collect();
+            DrawTextW(dc, &mut text, &mut size, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            SelectObject(dc, before);
+            let _ = DeleteObject(font.into());
+            let _ = EndPaint(hwnd, &paint);
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        _ => DefWindowProcW(hwnd, message, wparam, lparam),
+    }
+}
+
+fn mirror_down(hwnd: HWND, goes_on: bool) {
+    if let Some(shared) = SHARED.get() {
+        // The page's copy is still to be covered by the page itself when the player goes on from it.
+        match OVER.get() {
+            Some(over) if goes_on => OVER.set(Some(Over { until: over.until.or(Some(Instant::now() + COVER_LIMIT)), ..over })),
+            _ => cover_down(shared),
+        }
+    }
     let Some((thumbnail, ..)) = MIRRORED.lock().unwrap().take() else { return };
     let bar = drop_bar();
     unsafe {
@@ -1949,14 +2166,14 @@ unsafe extern "system" fn mirror_proc(hwnd: HWND, message: u32, wparam: WPARAM, 
     match message {
         MIRROR => LRESULT(SHARED.get().is_some_and(|shared| mirror_up(shared, hwnd)) as isize),
         UNMIRROR => {
-            mirror_down(hwnd);
+            mirror_down(hwnd, wparam.0 == GOES_ON);
             LRESULT(0)
         }
         WM_TIMER if wparam.0 == ON_TOP_TIMER => {
             let since = MIRRORED.lock().unwrap().map(|(.., since)| since);
             if since.is_some_and(|since| since.elapsed() > MIRROR_LIMIT) {
                 log("the player never took over from the page's picture; taken away");
-                mirror_down(hwnd);
+                mirror_down(hwnd, false);
             }
             LRESULT(0)
         }
@@ -2291,6 +2508,7 @@ fn main() {
         fallback: Mutex::new(None),
         window: AtomicIsize::new(0),
         mirror_window: AtomicIsize::new(0),
+        cover_window: AtomicIsize::new(0),
         spot: Mutex::new(None),
         page: Mutex::new(Page::default()),
         asks: Mutex::new(Asks::default()),
@@ -2351,6 +2569,26 @@ fn main() {
         ) {
             Ok(mirror) => shared.mirror_window.store(mirror.0 as isize, Ordering::Relaxed),
             Err(error) => log(&format!("no window for the page's picture: {error}")),
+        }
+        // Not owned by those: it lies with the browser's window, not with the player's.
+        let cover_class = wide(COVER_CLASS);
+        RegisterClassW(&WNDCLASSW { style: CS_HREDRAW | CS_VREDRAW, lpfnWndProc: Some(cover_proc), lpszClassName: PCWSTR(cover_class.as_ptr()), ..window_class });
+        match CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT,
+            PCWSTR(cover_class.as_ptr()),
+            PCWSTR::null(),
+            WS_POPUP,
+            0, 0, 1, 1,
+            None,
+            None,
+            Some(instance.into()),
+            None,
+        ) {
+            Ok(cover) => {
+                let _ = SetLayeredWindowAttributes(cover, COLORREF(0), 255, LWA_ALPHA);
+                shared.cover_window.store(cover.0 as isize, Ordering::Relaxed);
+            }
+            Err(error) => log(&format!("no window over the page's copy: {error}")),
         }
         // Over that one, and never in the mouse's way: clicks on it land on the player's window as well.
         match CreateWindowExW(
@@ -2422,6 +2660,14 @@ mod tests {
         state["full"] = json!(true);
         assert_eq!(place_in(slot, &state), Some(slot));
         assert_eq!(place_in(slot, &json!({"area": {}})), None); // the wall's page has not said yet
+    }
+
+    #[test]
+    fn a_spot_says_what_to_cover_only_from_an_add_on_that_uncovers() {
+        let mut body = json!({"picture": [10, 20, 640, 360], "seen": [10, 20, 640, 300], "cover": [0, 20, 660, 300]});
+        assert_eq!(Spot::from(&body).unwrap().cover, Some([0.0, 20.0, 660.0, 300.0]));
+        body.as_object_mut().unwrap().remove("cover");
+        assert_eq!(Spot::from(&body).unwrap().cover, None);
     }
 
     #[test]
