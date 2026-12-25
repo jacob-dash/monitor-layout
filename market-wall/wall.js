@@ -569,7 +569,7 @@ function markDrag() {
     const held = !!drag?.on && el.dataset.symbol === drag.symbol;
     el.classList.toggle('held', held);
     el.classList.toggle('landing', !!drag?.on && !held && el.dataset.symbol === drag.over);
-    el.style.transform = held ? `translate(${drag.dx}px, ${drag.dy}px)` : '';
+    el.style.transform = held ? `translate(${drag.dx}px, ${drag.dy}px) scale(.94)` : '';
   }
 }
 function holdDrag() {
