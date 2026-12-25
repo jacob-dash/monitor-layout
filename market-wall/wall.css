@@ -162,7 +162,7 @@ body { display: grid; grid-template-columns: minmax(0, 1fr) clamp(170px, 15.5vw,
 .chart.hover .cross, .chart.hover .tip { display: block; }
 
 /* ---- A tile dragged onto another one swaps places with it: the one in hand floats over the wall, a little
-   see-through, and the one it would swap with has the orange edge. */
+   smaller and see-through, so that the orange edge of the one it would swap with shows around it. */
 .tile { user-select: none; }
 #grid.dragging { cursor: grabbing; }
 .tile.held { position: relative; z-index: 3; opacity: .8; pointer-events: none; border-color: var(--edge); box-shadow: 0 6px 18px rgba(0, 0, 0, .45); }
