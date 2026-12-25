@@ -575,7 +575,7 @@ def side_stale(now=None):
 
 def search(query):
     found = fetch('https://query2.finance.yahoo.com/v1/finance/search?newsCount=0&quotesCount=10&q='+urllib.parse.quote_plus(query))
-    return [dict(symbol=item['symbol'], name=item.get('shortname') or item.get('longname') or '',
+    return [dict(symbol=item['symbol'], name=' '.join((item.get('shortname') or item.get('longname') or '').split()),
                  kind=(item.get('quoteType') or '').title(), exchange=item.get('exchDisp') or '')
             for item in found.get('quotes', []) if item.get('symbol')]
 
@@ -1228,15 +1228,23 @@ def act(request):
         appwindow.show_or_start(APPS[do]['program'])  # its button on the wall: the app is started; follow_app places its window when it is up
     with lock:
         symbols, before = state['symbols'], state.get('view')
-        if do == 'add':
+        if do in ('add', 'replace'):
             symbol = str(request.get('symbol', '')).strip().upper()
             if not re.fullmatch(r'[A-Z0-9.^=\-]{1,20}', symbol):
                 raise ValueError('That does not look like a ticker symbol.')
             if any(entry['symbol'] == symbol for entry in symbols):
                 raise ValueError(f'{symbol} is already on the wall.')
-            if len(symbols) >= MAX_SYMBOLS:
+            entry = dict(symbol=symbol, name=str(request.get('name', ''))[:80])
+            if do == 'replace':  # a right-click on a tile: the new symbol takes the old one's place
+                old = request.get('old')
+                place = next((n for n, shown in enumerate(symbols) if shown['symbol'] == old), None)
+                if place is None:
+                    raise ValueError(f'{old} is no longer on the wall.')
+                symbols[place] = entry
+            elif len(symbols) >= MAX_SYMBOLS:
                 raise ValueError(f'The wall holds {MAX_SYMBOLS} symbols. Remove one first.')
-            symbols.append(dict(symbol=symbol, name=str(request.get('name', ''))[:80]))
+            else:
+                symbols.append(entry)
         elif do == 'remove':
             state['symbols'] = [entry for entry in symbols if entry['symbol'] != request.get('symbol')]
         elif do == 'move':
@@ -1275,14 +1283,14 @@ def act(request):
             raise ValueError('Unknown action.')
         left_view(before)
         state['version'] += 1
-        if do in ('add', 'remove', 'move', 'range'):
+        if do in ('add', 'replace', 'remove', 'move', 'range'):
             state['board'] = state['version']  # the tiles are drawn anew for these, not for a change of view
         save()
         view, version, full = state.get('view'), state['version'], bool(state.get('full'))
     nudge()
     if view != before or do == 'full':
         tell_pages(dict(look=view, version=version, full=full))  # so the page changes over now, not at its next look
-    if do in ('add', 'remove'):
+    if do in ('add', 'replace', 'remove'):
         resubscribe()
 
 class Handler(LocalHandler):

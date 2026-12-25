@@ -74,7 +74,7 @@ CPU, GPU load and temperature, VRAM, RAM, free disk space, network speed and upt
 A local server on `http://localhost:8792` and a borderless WebView2 window in the right monitor's top-left quarter.
 
 - **Strip.** Index futures, VIX, 10-year yield, dollar, gold, oil and Bitcoin, then S&P 100 breadth and the eleven sector funds as a heat row.
-- **Tiles.** Up to 24 candle charts with volume, a price axis, and a hover crosshair. One shared range from 6H to MAX; scroll on a tile to peek at another range.
+- **Tiles.** Up to 24 candle charts with volume, a price axis, and a hover crosshair. One shared range from 6H to MAX; scroll on a tile to peek at another range. Right-click a tile to search for a company, fund or coin by name or ticker and put it in that tile's place.
 - **Movers.** Yahoo's top gainers, losers and most active, each scrolling on its own.
 - **Live.** Crypto ticks from Coinbase, stocks from Yahoo's streaming feed, the VIX, 10-year and dollar from CNBC, pushed to the page over server-sent events. Free futures quotes are ten minutes late by the exchanges' rules, so a future's price (its label marked ≈) is OANDA's live price plus the gap measured against the late one (`deskkit/livequotes.py`); with no live price it is dimmed. `/api/feeds` lists each one's source, age and error. While the stock market is shut, a tile names the last overnight, pre-market or after-hours trade beside the close.
 - **Nova.** The heart in the strip shows my voice assistant's state; click it to put her page where the charts are, and again for the charts.
