@@ -581,19 +581,20 @@ def search(query):
                  kind=(item.get('quoteType') or '').title(), exchange=item.get('exchDisp') or '')
             for item in found.get('quotes', []) if item.get('symbol')]
 
-kept = dict(cards=None)  # which cards the spare copy of the settings holds
+kept = dict(chosen=None)  # what the spare copy of the settings holds of what was chosen
 
 def spare():
-    """A second copy of the settings, for a start that finds the first one damaged."""
+    """A second copy of the settings, for a start that finds the first one damaged or gone. (To start over with
+    the default cards, delete both.)"""
     return STATE.with_name(STATE.stem+'.backup.json')
 
 def save():
     store.save_json(STATE, state)
-    cards = (STATE, state.get('board'))
-    if kept['cards'] != cards:  # after the first save of a run and a change of the cards, not at every change of view
+    chosen = (STATE, json.dumps([state.get(key) for key in ('symbols', 'range', 'site', 'full')]))
+    if kept['chosen'] != chosen:  # after the first save of a run and a change of these, not at every change of view
         try:
             store.save_json(spare(), state)
-            kept['cards'] = cards
+            kept['chosen'] = chosen
         except OSError:
             pass  # the settings themselves are saved
 
