@@ -7,7 +7,7 @@ profile, the add-on with its ports changed, a page and video served from here. T
 key and Market Wall are not touched. It does put two small windows on the screen for some seconds per case, so it
 waits until nobody has used the mouse or keyboard for a while (--idle). Everything it started is ended.
 
-The clip must be bright all over; the page around the player is white. Needs numpy and dxcam. Not part of
+The clip must be orange (0xD08030) nearly all over; the page around the player is white. Needs numpy and dxcam. Not part of
 check.py: it needs a screen, Firefox and mpv.
 """
 import argparse
@@ -37,7 +37,7 @@ user32 = ctypes.windll.user32
 PLAYER = '''<!doctype html><meta charset=utf-8><title>Takeover test</title>
 <style>html,body{margin:0;background:#fff}body{height:3000px}#box{position:absolute;left:40px;top:40px;width:640px;height:360px;background:#000}
 video{width:100%;height:100%;display:block;object-fit:contain}#full{position:absolute;right:8px;bottom:8px;width:60px;height:30px}
-body.big #box{left:0;top:0;width:100vw;height:100vh}</style>
+body.big #box{left:0;top:0;width:100vw;height:100vh}body.big video{object-fit:fill}</style>
 <div id=box><video src=/clip.mp4 muted autoplay loop></video><button id=full>full</button></div>
 <script>document.querySelector('video').loop=false;
 full.onclick=()=>{window.pressed=performance.timeOrigin+performance.now();box.requestFullscreen()}</script>'''
@@ -47,6 +47,9 @@ class Site(http.server.ThreadingHTTPServer):
     daemon_threads = True
     clip = b''
     mode, delay = 'ok', 0.0  # what mpv's requests get: ok, missing (404) or never (no answer at all)
+
+    def handle_error(self, *_):
+        pass  # a browser or mpv that hung up
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -95,14 +98,17 @@ class Browser:
 
     def __init__(self, profile, bounds):
         prefs = {'marionette.port': MARIONETTE, 'browser.shell.checkDefaultBrowser': False, 'browser.aboutwelcome.enabled': False,
-                 'datareporting.policy.dataSubmissionEnabled': False, 'app.update.auto': False, 'app.normandy.enabled': False,
+                 'datareporting.policy.dataSubmissionEnabled': False, 'datareporting.healthreport.uploadEnabled': False,
+                 'termsofuse.bypassNotification': True, 'browser.preonboarding.enabled': False, 'app.update.auto': False, 'app.normandy.enabled': False,
                  'browser.startup.homepage_override.mstone': 'ignore', 'media.autoplay.default': 0,
                  'xpinstall.signatures.required': False, 'browser.startup.page': 0, 'toolkit.cosmeticAnimations.enabled': False,
                  # As in ordinary use: Marionette would switch the check for covered windows off.
                  'remote.prefs.recommended': False}
         (profile / 'user.js').write_text(''.join(f'user_pref({json.dumps(k)}, {json.dumps(v)});\n' for k, v in prefs.items()))
         self.profile = profile
-        self.process = subprocess.Popen([FIREFOX, '-no-remote', '-profile', str(profile), '-marionette', 'about:blank'])
+        self.process = subprocess.Popen([FIREFOX, '-no-remote', '-profile', str(profile), '-marionette', 'about:blank'],
+                                        env={**os.environ, 'MOZ_REMOTE_ALLOW_SYSTEM_ACCESS': '1'},  # to press its toolbar button
+                                        startupinfo=subprocess.STARTUPINFO(dwFlags=1, wShowWindow=4))  # SW_SHOWNOACTIVATE
         end = time.time() + 60
         while True:
             try:
@@ -115,7 +121,7 @@ class Browser:
         self.link.settimeout(60)
         self.buffer, self.number = b'', 0
         self.read()
-        self.call('WebDriver:NewSession', {'capabilities': {'alwaysMatch': {'acceptInsecureCerts': True}}})
+        self.pid = self.call('WebDriver:NewSession', {'capabilities': {'alwaysMatch': {'acceptInsecureCerts': True}}})['capabilities']['moz:processID']
         left, top, width, height = bounds
         self.call('WebDriver:SetWindowRect', {'x': left, 'y': top, 'width': width, 'height': height})
 
@@ -172,9 +178,11 @@ class Browser:
             self.process.wait(10)
         except subprocess.TimeoutExpired:
             pass
-        # Only what runs on this profile.
+        # Only what runs on this profile: by the name of this run's own folder, which no other program has.
+        folder = self.profile.parent.name
+        assert folder.startswith('takeover-') and len(folder) > 12
         subprocess.run(['powershell', '-NoProfile', '-Command',
-                        f"Get-CimInstance Win32_Process -Filter \"Name='firefox.exe'\" | ? {{ $_.CommandLine -like '*{self.profile.name}*' }} | % {{ Stop-Process -Id $_.ProcessId -Force }}"],
+                        f"Get-CimInstance Win32_Process -Filter \"Name='firefox.exe'\" | ? {{ $_.CommandLine -like '*{folder}*' }} | % {{ Stop-Process -Id $_.ProcessId -Force }}"],
                        capture_output=True)
 
 
@@ -185,7 +193,7 @@ class Watch:
         self.camera, self.origin = camera, origin
         self.page, self.viewer = page, viewer
         self.frames, self.on = [], True
-        self.thread = threading.Thread(target=self.look)
+        self.thread = threading.Thread(target=self.look, daemon=True)
         self.thread.start()
 
     def spots(self, rect):
@@ -204,8 +212,9 @@ class Watch:
                 continue
             row = [at]
             for rect in (self.page, self.viewer):
-                values = [int(picture[y, x].max()) for y, x in self.spots(rect) if 0 <= y < picture.shape[0] and 0 <= x < picture.shape[1]]
-                row += [max(values), sum(value > 40 for value in values) / len(values)]
+                values = [picture[y, x].astype(int) for y, x in self.spots(rect) if 0 <= y < picture.shape[0] and 0 <= x < picture.shape[1]]
+                # The brightest spot, and how much of it is the clip: orange, as nothing else here is.
+                row += [max(int(value.max()) for value in values), sum(value[2] > 120 and value[2] - value[0] > 80 for value in values) / len(values)]
             self.frames.append(row)
 
     def stop(self):
@@ -231,11 +240,11 @@ def black(row):      # nothing of the video to be seen in the page
 
 
 def lit(row):        # the page shows its video
-    return row[2] > 0.8
+    return row[2] > 0.5  # it may have bars beside it
 
 
 def picture(row):    # the viewer shows one
-    return row[4] > 0.8
+    return row[4] > 0.5  # it may have bars beside it
 
 
 def dark(row):       # the viewer shows none
@@ -302,7 +311,7 @@ class Bench:
             pid, name = wintypes.DWORD(), ctypes.create_unicode_buffer(64)
             user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
             user32.GetClassNameW(hwnd, name, 64)
-            if pid.value == self.browser.process.pid and name.value == 'MozillaWindowClass' and user32.IsWindowVisible(hwnd):
+            if pid.value == self.browser.pid and name.value == 'MozillaWindowClass' and user32.IsWindowVisible(hwnd):
                 found.append(hwnd)
             return True
         user32.EnumWindows(each, 0)
@@ -310,7 +319,9 @@ class Bench:
 
     def place(self, dx=0, dy=0):
         left, top = self.args.at
-        user32.SetWindowPos(wintypes.HWND(self.handle()), None, left + dx, top + dy, 1080, 900, 0x0004 | 0x0010)
+        # Before the others, but never with the keyboard: somebody may be typing.
+        for after in (-1,) if self.args.on_top else (-1, -2):  # HWND_TOPMOST, HWND_NOTOPMOST
+            user32.SetWindowPos(wintypes.HWND(self.handle()), wintypes.HWND(after), left + dx, top + dy, 1080, 900, 0x0010)
 
     def viewer_state(self):
         import urllib.request
@@ -330,7 +341,15 @@ class Bench:
         self.browser.run('document.activeElement.blur()')
         self.rect = self.browser.window()
         self.watch = Watch(self.camera, self.origin, self.rect, self.slot)
-        assert self.watch.until(lit, 5), 'the video cannot be seen: something lies over the test window'
+        if not self.watch.until(lit, 5):
+            seen = Path(tempfile.gettempdir()) / 'takeover-unseen.png'
+            self.photo(seen)
+            raise SystemExit(f'the video cannot be seen at {self.rect}: {self.watch.frames[-3:]}, see {seen}')
+
+    def photo(self, path):
+        from PIL import ImageGrab
+        left, top = self.args.at
+        ImageGrab.grab((left, top, left + 2100, top + 920), all_screens=True).save(path)
 
     def end(self):
         """The viewer closed and the page as at the start."""
@@ -429,16 +448,27 @@ def fails(bench):
     bench.begin(mode='missing', delay=2)
     pressed = bench.browser.press()
     dark_page = bench.watch.until(black, 1.5, pressed)
-    time.sleep(6)
+    failed = given_back(bench)
     # The browser window is filled instead, so the video is somewhere else now.
     now = bench.browser.window()
     bench.watch.stop()
     bench.watch = Watch(bench.camera, bench.origin, now, bench.slot)
     if bench.watch.until(lit, 3) is None:
-        wrong.append('the page stayed black')
+        wrong.append(f'the page stayed black at {now}: {bench.watch.frames[-1:]}')
+        bench.photo(Path(tempfile.gettempdir()) / 'takeover-unseen.png')
     if bench.browser.run('return document.querySelector("video").paused'):
         wrong.append('the page does not play')
-    return {'press to black page': ms(dark_page, pressed)}, wrong
+    return {'press to black page': ms(dark_page, pressed), 'given back after': ms(failed, pressed)}, wrong
+
+
+def given_back(bench, seconds=60):
+    """Waits until nothing covers the page any more, by the viewer or by itself."""
+    end = time.time() + seconds
+    while time.time() < end and (covers_shown() or bench.covered() or bench.viewer_state()['status'] in ('loading', 'playing')):
+        time.sleep(0.05)
+    at = time.time()
+    time.sleep(1.5)
+    return at
 
 
 def never(bench):
@@ -447,10 +477,17 @@ def never(bench):
     bench.begin(mode='never')
     pressed = bench.browser.press()
     dark_page = bench.watch.until(black, 1.5, pressed)
-    back = bench.watch.until(lit, 100, (dark_page or pressed) + 0.1)
-    if dark_page and back is None:
+    back = given_back(bench, 120)
+    now = bench.browser.window()
+    bench.watch.stop()
+    bench.watch = Watch(bench.camera, bench.origin, now, bench.slot)
+    if bench.watch.until(lit, 3) is None:
         wrong.append('the page stayed black')
-    return {'press to black page': ms(dark_page, pressed), 'picture back after': ms(back, pressed)}, wrong
+    if ms(back, pressed) > 35000:
+        wrong.append('that took too long')
+    if bench.browser.run('return document.querySelector("video").paused'):
+        wrong.append('the page does not play')
+    return {'press to black page': ms(dark_page, pressed), 'given back after': ms(back, pressed)}, wrong
 
 
 def minimized(bench):
@@ -542,7 +579,7 @@ def other_tab(bench):
     first = browser.call('WebDriver:GetWindowHandle')
     other = browser.call('WebDriver:NewWindow', {'type': 'tab', 'focus': True})['handle']
     at = time.time()
-    clear = bench.watch.until(lambda row: row[2] > 0.95, 4, at - 0.5) if dark_page else at
+    clear = bench.watch.until(lambda row: row[1] > 240, 4, at - 0.5) if dark_page else at  # that page is white
     if clear is None:
         wrong.append('the other tab stayed black')
     time.sleep(0.5)
@@ -615,6 +652,7 @@ def main():
     parser.add_argument('--at', type=lambda text: [int(n) for n in text.split(',')], default=[1500, 1000], help='where the two windows go')
     parser.add_argument('--slot', type=lambda text: [int(n) for n in text.split(',')], default=[960, 540], help="the viewer's size")
     parser.add_argument('--keep-log')
+    parser.add_argument('--on-top', action='store_true', help='keep the page over other windows, on a PC in use')
     parser.add_argument('cases', nargs='*', default=[])
     args = parser.parse_args()
     bad = 0
