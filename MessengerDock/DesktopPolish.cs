@@ -137,21 +137,34 @@ namespace MessengerDock {
         }
         async Task StopAccountProcess(int index) {
             var p=profiles[index];int pid=p.InstanceProcessId;long start=p.InstanceProcessStartUtcTicks;
+            if(p.Phoenix) {
+                // The account's own app folder identifies its processes, so a second copy is stopped too. No polite
+                // close first: Phoenix only hides on WM_CLOSE, and a hung one would hold the dock.
+                foreach(int id in PhoenixProcessIds(p)) {
+                    try{using(var process=Process.GetProcessById(id)){process.Kill();await Task.Run(()=>process.WaitForExit(3000));}}
+                    catch(ArgumentException){}catch(InvalidOperationException){} // already gone
+                }
+                ForgetPhoenixLaunch(p);return;
+            }
             if(!IsIsolatedProcess(p,pid))return;
             using(var process=Process.GetProcessById(pid)) {
                 process.CloseMainWindow();await Task.Delay(600);
                 if(IsIsolatedProcess(p,pid)&&p.InstanceProcessStartUtcTicks==start){process.Kill();await Task.Run(()=>process.WaitForExit(3000));}
             }
         }
+        // Closing a tab makes window calls that wait for the app. A hung Discord never answers, which froze the
+        // dock and queued every click made meanwhile, so stop a hung one before its tab is closed.
+        async Task StopIfHung(int index) {
+            if(profiles[index].Phoenix && clients[index]!=null && !IsResponsive(new IntPtr(clients[index].Handle))) await StopAccountProcess(index);
+        }
         async void RestartAccount(int index) {
             if(!CanManageAccount(index))return;
             if(!PolishDialog.Confirm(this,"Restart account","Restart "+ClientLabel(index)+"? Your saved login and account data will be kept.","Restart"))return;
-            CloseClient(index,false);
-            try{await StopAccountProcess(index);if(IsDisposed||closing)return;connectionErrors.Remove(index);OpenClientTab(index);}catch(Exception error){Storage.Log(error);connectionErrors[index]="The account could not be restarted. Try again.";UpdateChrome();}
+            try{await StopIfHung(index);if(IsDisposed||closing)return;CloseClient(index,false);await StopAccountProcess(index);if(IsDisposed||closing)return;connectionErrors.Remove(index);OpenClientTab(index);}catch(Exception error){Storage.Log(error);connectionErrors[index]="The account could not be restarted. Try again.";UpdateChrome();}
         }
         async void QuitAccount(int index) {
             if(!CanManageAccount(index)||!PolishDialog.Confirm(this,"Quit Discord","Quit "+ClientLabel(index)+" completely? You can reopen the saved account later.","Quit client"))return;
-            CloseClient(index);try{await StopAccountProcess(index);}catch(Exception error){Storage.Log(error);MessageBox.Show(this,"Discord could not be stopped. Try again from the account manager.","Quit client");}
+            try{await StopIfHung(index);if(IsDisposed||closing)return;CloseClient(index);await StopAccountProcess(index);}catch(Exception error){Storage.Log(error);MessageBox.Show(this,"Discord could not be stopped. Try again from the account manager.","Quit client");}
         }
         void NormalizePinnedOrder(){var order=tabOrder.OrderByDescending(i=>i!=1&&profiles[i]!=null&&profiles[i].Pinned).ToList();tabOrder.Clear();tabOrder.AddRange(order);}
         void ShowAccountManager() {

@@ -239,6 +239,14 @@ static class Checks {
             var oldMain=DockForm.MigrateSerein(new DiscordProfile {Name="REAL LIFE",Serein=true,Folder="C:\\old\\Serein",Executable="C:\\old\\Serein\\serein.exe",Closed=true});
             Assert(oldAccount.Phoenix && !oldAccount.Serein && oldAccount.Name=="MH" && oldAccount.Accent=="#123456" && oldAccount.Pinned && oldAccount.Folder==phoenix.Folder,"A Serein account tab loses its identity when moved to Phoenix");
             Assert(oldMain.Phoenix && !oldMain.Serein && oldMain.Name=="REAL LIFE" && oldMain.Closed && String.IsNullOrEmpty(oldMain.InstanceId) && oldMain.Folder==DockForm.PhoenixApp,"The shared Serein tab does not become the main Phoenix install");
+            // A tab saved under a renamed Windows profile follows its app to the current one.
+            var movedMail=DockForm.InstalledMail();string mailFolder=movedMail.Folder,mailUpdater=movedMail.Updater,oldLocal="C:\\Users\\no-such-profile\\AppData\\Local\\";
+            movedMail.Folder=oldLocal+"Mailspring";movedMail.Updater=oldLocal+"Mailspring\\Update.exe";
+            Assert(!DockForm.MatchesProfile(movedMail,Path.Combine(mailFolder,"app-2.0.2","mailspring.exe")),"The stale mail profile already matches, so this check proves nothing");
+            DockForm.RehomeProfile(movedMail);
+            Assert(movedMail.Mail && movedMail.Folder==mailFolder && movedMail.Updater==mailUpdater && movedMail.Executable=="mailspring.exe" && DockForm.MatchesProfile(movedMail,Path.Combine(mailFolder,"app-2.0.2","mailspring.exe")),"A mail tab saved under an old Windows profile does not find Mailspring");
+            var elsewhere=DockForm.RehomeProfile(new DiscordProfile {Folder="C:\\no-such-folder\\Discord",Executable="Discord.exe"});
+            Assert(elsewhere.Folder=="C:\\no-such-folder\\Discord" && DockForm.RehomeProfile(null)==null,"A tab outside a user profile was moved");
             // Fake install: an account gets a hard-linked copy, refreshed when the main install changes.
             string phoenixRoot=Path.Combine(versionRoot,"phoenix-check"),mainApp=Path.Combine(phoenixRoot,"main"),launcher=Path.Combine(phoenixRoot,"sunbird.exe"),accountLauncher=Path.Combine(phoenixRoot,"dock","phoenix-inject.exe"),loader=Path.Combine(phoenixRoot,"phoenix.dll");
             Directory.CreateDirectory(Path.Combine(mainApp,"modules"));File.WriteAllText(Path.Combine(mainApp,"Discord.exe"),"v1");File.WriteAllText(Path.Combine(mainApp,"modules","m.dll"),"m");File.WriteAllText(Path.Combine(mainApp,"gone.txt"),"x");
@@ -279,6 +287,19 @@ static class Checks {
             using(var mklink=System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe","/c mklink /J \""+junction+"\" \""+Path.Combine(phoenixRoot,"a")+"\"") {UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true})) mklink.WaitForExit();
             Assert(DockForm.MatchesProfile(phoenix,Path.Combine(junction,"app","Discord.exe")) && !DockForm.MatchesProfile(phoenix,Path.Combine(junction,"data","Discord.exe")),"A Phoenix started through a junction is not recognised as its account");
             Directory.Delete(junction);
+            // Clicks that arrive while the launcher is still starting Discord must not start a second copy.
+            int starts=0;System.Diagnostics.Process fakeLauncher=null;
+            Func<System.Diagnostics.Process> startFake=()=>{starts++;return fakeLauncher=System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ping.exe","-n 60 127.0.0.1") {UseShellExecute=false,CreateNoWindow=true});};
+            try {
+                Assert(DockForm.LaunchPhoenixOnce(phoenix,startFake) && !DockForm.LaunchPhoenixOnce(phoenix,startFake) && starts==1,"A second click starts a second copy of a Discord account");
+                DockForm.ForgetPhoenixLaunch(phoenix);
+                Assert(!DockForm.LaunchPhoenixOnce(phoenix,startFake) && starts==1,"A restart during a launch starts a second copy");
+                int running=fakeLauncher.Id;fakeLauncher.Kill();fakeLauncher.WaitForExit();
+                Assert(!DockForm.LaunchPhoenixOnce(phoenix,startFake) && starts==1,"A launcher that hands over to an update is started twice");
+                DockForm.ForgetPhoenixLaunch(phoenix);
+                Assert(DockForm.LaunchPhoenixOnce(phoenix,startFake) && starts==2 && fakeLauncher.Id!=running,"An account that was stopped cannot be started again");
+            } finally { if(fakeLauncher!=null && !fakeLauncher.HasExited) fakeLauncher.Kill(); }
+            Assert(DockForm.LaunchPending(true,TimeSpan.FromSeconds(59)) && !DockForm.LaunchPending(true,TimeSpan.FromSeconds(61)) && !DockForm.LaunchPending(false,TimeSpan.FromSeconds(11)),"A stuck or failed launch blocks Retry for good");
             var launch=DockForm.IsolatedStartInfo(isolatedA);
             Assert(launch.FileName==Path.Combine(versionRoot,"app-1.0.10","Discord.exe"),"Isolated account launches a stale version");
             Assert(!launch.UseShellExecute && launch.Arguments=="--multi-instance --disable-gpu-compositing --user-data-dir=\""+Path.Combine(DockForm.IsolatedDataRoot(isolatedA),"discord")+"\"","Isolated launcher lost its environment or instance flag");

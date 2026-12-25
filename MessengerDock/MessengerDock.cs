@@ -601,7 +601,7 @@ namespace MessengerDock {
             Bounds=new Rectangle(preferences.X,preferences.Y,Math.Max(MinimumSize.Width,preferences.Width),Math.Max(MinimumSize.Height,preferences.Height));
             if(!Screen.AllScreens.Any(s=>Rectangle.Intersect(s.WorkingArea,Bounds).Width>150 && Rectangle.Intersect(s.WorkingArea,Bounds).Height>100)) CenterToScreen();
             Bounds=ConstrainToWorkArea(Bounds,Screen.FromRectangle(Bounds).WorkingArea);
-            var savedProfiles=(preferences.DiscordProfiles ?? new List<DiscordProfile>()).Select(MigrateSerein).ToList();
+            var savedProfiles=(preferences.DiscordProfiles ?? new List<DiscordProfile>()).Select(MigrateSerein).Select(RehomeProfile).ToList();
             var primary=savedProfiles.FirstOrDefault() ?? InstalledPhoenix("");
             profiles.Add(primary); profiles.Add(null);
             foreach(var profile in savedProfiles.Skip(1)) {
@@ -1071,6 +1071,20 @@ namespace MessengerDock {
             }
             return UsePhoenix(profile);
         }
+        // Saved tabs hold full per-user paths. When the Windows profile folder is renamed those stop existing, and
+        // the tab reports an installed app as "not found" and cannot dock its running window. Point such a tab at
+        // the same folder under the current profile.
+        public static DiscordProfile RehomeProfile(DiscordProfile profile) {
+            const string marker="\\AppData\\Local\\";
+            if(profile==null || String.IsNullOrEmpty(profile.Folder) || Directory.Exists(profile.Folder)) return profile;
+            int at=profile.Folder.IndexOf(marker,StringComparison.OrdinalIgnoreCase); if(at<0) return profile;
+            string old=profile.Folder.Substring(0,at+marker.Length);
+            string current=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData).TrimEnd('\\')+"\\";
+            if(String.Equals(old,current,StringComparison.OrdinalIgnoreCase)) return profile;
+            Func<string,string> move=path=>!String.IsNullOrEmpty(path) && path.StartsWith(old,StringComparison.OrdinalIgnoreCase)?current+path.Substring(old.Length):path;
+            profile.Folder=move(profile.Folder);profile.Executable=move(profile.Executable);profile.Updater=move(profile.Updater);profile.DataFolder=move(profile.DataFolder);
+            return profile;
+        }
         [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern bool CreateHardLink(string link,string target,IntPtr security);
         // Brings an account's app folder in line with the main install: hard links where possible (same
         // volume), copies otherwise. Files the main install dropped are removed. Runs only while that
@@ -1099,12 +1113,40 @@ namespace MessengerDock {
             } catch(IOException){} catch(UnauthorizedAccessException){}
             return false;
         }
-        public static int PhoenixProcessId(DiscordProfile profile) {
+        public static int PhoenixProcessId(DiscordProfile profile) { return PhoenixProcessIds(profile).FirstOrDefault(); }
+        public static List<int> PhoenixProcessIds(DiscordProfile profile) {
+            var ids=new List<int>();
             foreach(var process in Process.GetProcesses()) using(process) {
                 if(!PhoenixNames.Any(n=>String.Equals(process.ProcessName+".exe",n,StringComparison.OrdinalIgnoreCase)))continue;
-                if(MatchesProfile(profile,Native.ProcessExe(process.Id)))return process.Id;
+                if(MatchesProfile(profile,Native.ProcessExe(process.Id)))ids.Add(process.Id);
             }
-            return 0;
+            return ids;
+        }
+        // Sunbird's launcher runs for a moment before the account's Discord.exe exists, so a second click in that
+        // time saw no process and started a second copy on the same data folder. The dock docked one and the other
+        // stayed a loose window (2026-12-23, after a hang had queued the clicks). One launch at a time per account:
+        // wait while its launcher runs (a minute at most), and a little longer for one that hands over to an update.
+        sealed class PhoenixLaunch { public Process Launcher; public DateTime At; }
+        static readonly Dictionary<string,PhoenixLaunch> phoenixLaunches=new Dictionary<string,PhoenixLaunch>(StringComparer.Ordinal);
+        static bool LauncherRunning(PhoenixLaunch launch) { try{return launch.Launcher!=null && !launch.Launcher.HasExited;}catch(InvalidOperationException){return false;}catch(System.ComponentModel.Win32Exception){return false;} }
+        public static bool LaunchPending(bool launcherRunning,TimeSpan age) { return age<TimeSpan.FromSeconds(launcherRunning?60:10); }
+        public static bool LaunchPhoenixOnce(DiscordProfile profile,Func<Process> start) {
+            if(PhoenixProcessId(profile)!=0) return false;
+            PhoenixLaunch last;
+            if(phoenixLaunches.TryGetValue(profile.InstanceId,out last)) {
+                if(LaunchPending(LauncherRunning(last),DateTime.UtcNow-last.At)) return false;
+                if(last.Launcher!=null) last.Launcher.Dispose();
+                phoenixLaunches.Remove(profile.InstanceId);
+            }
+            phoenixLaunches[profile.InstanceId]=new PhoenixLaunch {Launcher=start(),At=DateTime.UtcNow};
+            return true;
+        }
+        // After an account is stopped its next launch need not wait, unless a launcher is still about to start it.
+        public static void ForgetPhoenixLaunch(DiscordProfile profile) {
+            PhoenixLaunch last;
+            if(!phoenixLaunches.TryGetValue(profile.InstanceId,out last) || LauncherRunning(last)) return;
+            if(last.Launcher!=null) last.Launcher.Dispose();
+            phoenixLaunches.Remove(profile.InstanceId);
         }
         // T3 Code's colours and a tidier DM list for every Discord tab: phoenix-theme\ next to the dock holds the
         // theme, Sunbird plugins (*.wasm: desktop-themes, which themes need, and no-ads, which hides the Nitro,
@@ -1403,7 +1445,7 @@ namespace MessengerDock {
                             // Never attach an arbitrary regular Discord process to
                             // an isolated account, or launch the same profile twice.
                             // Phoenix starts through Sunbird's launcher, so its process is recorded when its window docks.
-                            if(profile.Phoenix) { if(PhoenixProcessId(profile)==0) using(Process.Start(PhoenixStartInfo(profile))) {} }
+                            if(profile.Phoenix) LaunchPhoenixOnce(profile,()=>Process.Start(PhoenixStartInfo(profile)));
                             else if(!IsIsolatedProcess(profile,profile.InstanceProcessId)) {
                                 InitializeDiscordData(Path.Combine(IsolatedDataRoot(profile),"discord"));
                                 using(var process=Process.Start(IsolatedStartInfo(profile))) {
@@ -1662,7 +1704,11 @@ namespace MessengerDock {
             return -1;
         }
         void SelectTabShortcut(int command) {
-            if(closing || editingLabel || AnyMenuVisible() || !IsDockForeground()) return;
+            if(IsDockForeground()) StepTab(command);
+        }
+        // Also asked for by the Stream Deck (0x8008), whatever has focus.
+        void StepTab(int command) {
+            if(closing || editingLabel || AnyMenuVisible()) return;
             int target=TabForShortcut(selected,tabOrder.Where(i=>!IsClientClosed(i)),command);
             if(target<0) return;
             SelectClient(target); BeginConnect(target,true); SavePreferences();
@@ -1999,6 +2045,7 @@ namespace MessengerDock {
             }
             if(m.Msg==0x8003) { CloseClient(m.WParam.ToInt32()); m.Result=new IntPtr(1); return; }
             if(m.Msg==0x8004) { SelectTabShortcut(m.WParam.ToInt32()); m.Result=new IntPtr(1); return; }
+            if(m.Msg==0x8008) { StepTab(m.WParam.ToInt32()>=0?-1:-2); m.Result=new IntPtr(1); return; }  // on (0) or back (-1) one open tab
             if(m.Msg==0x8005) { inputResetQueued=false; RestoreInputAfterWindowGesture(m.WParam.ToInt32()); m.Result=new IntPtr(1); return; }
             if(m.Msg==0x8007) { RestoreFromTray();m.Result=new IntPtr(1);return; }
             if(m.Msg==0x8002) { exitRequested=true;Close(); m.Result=new IntPtr(1); return; }
