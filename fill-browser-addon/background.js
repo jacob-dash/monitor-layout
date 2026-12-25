@@ -377,8 +377,8 @@ async function popOut(tab,automatic){
     if(answer.error)return {error:answer.error};
     // Whatever the viewer showed before goes back to its page as it was.
     if(before&&!before.detached&&(before.tabId!==tab.id||before.frameId!==frame.frameId))inFrames(before.tabId,before.frameId,'release',{});
-    if(!smooth&&!live)await inFrames(tab.id,frame.frameId,'hold',{later:true});
-    session={id:answer.session,tabId:tab.id,frameId:frame.frameId,version:answer.version};
+    const held=!smooth&&!live&&(await inFrames(tab.id,frame.frameId,'hold',{later:true}))[0]?.result;
+    session={id:answer.session,paused:!!(held&&held.paused),tabId:tab.id,frameId:frame.frameId,version:answer.version};
     save();watch();poll();
     // Paused on the bar before the page's video was looked at.
     if(!smooth&&!live&&wish===true&&mirrored===tab.id)viewer('/pause',{paused:true}).catch(()=>{});
@@ -402,9 +402,9 @@ function aim(time,ahead,info){
 }
 // The longest the viewer may take to a picture. It holds a video for 30 seconds itself.
 const PATIENCE=28000;
-// The viewer cannot play it: the page does, filling the browser window.
+// The viewer cannot play it: the page does, filling the browser window (one that was paused at the press stays so).
 async function failed(current,reason){
-  if(!current.detached)await inFrames(current.tabId,current.frameId,'release',{play:true});
+  if(!current.detached)await inFrames(current.tabId,current.frameId,'release',{play:!current.paused});
   const tab=await browser.tabs.get(current.tabId).catch(()=>null);
   if(tab){await fill(tab,true);await flag(tab,'The viewer could not play this video ('+reason+').');}
 }
