@@ -206,6 +206,11 @@ def _lay_over(window, box):
     if changed or (outline(window) != box and tries < 6):
         _laid[window] = dict(box=box, tries=tries+1)
         _user.SetWindowPos(window, c.c_void_p(-1), *box, NOACTIVATE | SHOW | changed)
+    if not _user.GetWindowLongPtrW(window, -20) & 0x8:
+        # In place but not above the others: it would sit behind the wall. OBS got into a state where Windows
+        # says yes to "topmost" and does nothing until the window has been told "not topmost" first (2026-12-23).
+        for order in (-2, -1):
+            _user.SetWindowPos(window, c.c_void_p(order), 0, 0, 0, 0, NOSIZE | NOMOVE | NOACTIVATE)
     now = outline(window)
     if not now:
         return False

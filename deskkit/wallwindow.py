@@ -7,6 +7,8 @@ import ctypes as c
 import ctypes.wintypes
 import os
 from pathlib import Path
+import threading
+import time
 
 # Start-up arguments for the browser inside, set in WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS before pywebview is
 # imported. Sound and video start without a click; the microphone is given without a prompt at every start.
@@ -21,6 +23,7 @@ MICROPHONE = '--use-fake-ui-for-media-stream'
 # profile, so its sign-in is kept.
 DATA = Path(os.environ.get('LOCALAPPDATA') or Path(__file__).resolve().parent.parent) / 'PepsiWallSite'
 ARGUMENTS = f'{MICROPHONE} {AUTOPLAY}'
+FAILURES = Path(__file__).resolve().parent.parent / 'wall-browser.log'  # what died in the browser, when and why
 
 
 def shared_browser():
@@ -29,6 +32,7 @@ def shared_browser():
     os.environ['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = ARGUMENTS
     DATA.mkdir(parents=True, exist_ok=True)
     untap_requests()
+    revive_pages()
     return dict(private_mode=False, storage_path=str(DATA))
 
 
@@ -60,6 +64,87 @@ def untap_requests():
             pass  # a pywebview that no longer sets these up
     on_webview_ready.untapped = True
     chrome.on_webview_ready = on_webview_ready
+
+
+def note_failure(text):
+    """One line in FAILURES. The file is started afresh once it is large."""
+    try:
+        mode = 'w' if FAILURES.exists() and FAILURES.stat().st_size > 200_000 else 'a'
+        with open(FAILURES, mode, encoding='utf-8') as file:
+            file.write(time.strftime('%Y-%m-%d %H:%M:%S ')+text+'\n')
+    except OSError:
+        pass
+
+
+def cure(kind):
+    """What to do about a browser process that failed (the name of its CoreWebView2ProcessFailedKind): load the
+    page again, close the window (each program starts afresh from there), or nothing: the browser replaces
+    its GPU and service processes itself, and a page that only hangs may recover (the wall watches for that)."""
+    return {'RenderProcessExited': 'reload', 'BrowserProcessExited': 'close'}.get(kind)
+
+
+RETRIES = (1, 2, 5, 15, 30)  # seconds before each new try at a page that keeps dying; the last one repeats
+
+
+def retry(tries, since):
+    """Which try this is and how long to wait before it, after so many tries, the last one so many seconds ago.
+    On a PC short of CPU a page can die two or three times while it starts and then stay up, so the first tries
+    come quickly (a flat half minute left the music window blank, 2026-12-24). A minute of peace starts afresh."""
+    tries = 0 if since > 60 else tries
+    return tries+1, RETRIES[min(tries, len(RETRIES)-1)]
+
+
+def revive_pages():
+    """Bring a page back when the process that draws it dies. The browser does not do that by itself: it raises
+    ProcessFailed and leaves the window blank until somebody loads the page again, and pywebview does not
+    listen (the market wall was black for hours on 2026-12-23). Safe to call more than once."""
+    from webview.platforms import edgechromium
+    chrome = edgechromium.EdgeChrome
+    if getattr(chrome.on_webview_ready, 'revives', False):
+        return
+    ready = chrome.on_webview_ready
+
+    def on_webview_ready(self, sender, args):
+        ready(self, sender, args)
+        if not args.IsSuccess:
+            return
+        window, tries, last = self.pywebview_window, 0, float('-inf')
+
+        def failed(_, what):
+            nonlocal tries, last
+            kind = str(what.ProcessFailedKind)
+            try:
+                why = f'{what.Reason}, exit code {what.ExitCode}'
+            except Exception:
+                why = 'no reason given'
+            todo = cure(kind)
+            note_failure(f'{window.title}: {kind} ({why}){": "+todo if todo else ""}')
+            if not todo:
+                return
+            # Not from inside the event.
+            wait = 1
+            if todo == 'reload':
+                tries, wait = retry(tries, time.monotonic()-last)
+                last = time.monotonic()+wait  # peace is counted from the new try, not from the crash
+            again = threading.Timer(wait, reload if todo == 'reload' else window.destroy, (window,) if todo == 'reload' else ())
+            again.daemon = True
+            again.start()
+        sender.CoreWebView2.ProcessFailed += failed
+    on_webview_ready.revives = on_webview_ready.untapped = True
+    chrome.on_webview_ready = on_webview_ready
+
+
+def reload(window):
+    """Load a window's page again, also when the process that drew it is gone. Does not wait for it."""
+    def apply():
+        core = window.native.browser.webview.CoreWebView2
+        if core is not None:
+            core.Reload()
+    try:
+        from System import Action
+        window.native.BeginInvoke(Action(apply))  # on the window's own thread
+    except Exception:
+        pass  # the window is not up, or is closing
 
 _user = c.windll.user32
 _user.FindWindowExW.restype = c.c_void_p

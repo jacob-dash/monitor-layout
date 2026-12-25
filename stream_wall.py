@@ -49,7 +49,7 @@ stuck_times = []
 # map, and launch webcasts. The list is replaced every couple of minutes; a camera stays while it is still on it.
 offers, offers_at, camera_limit = [], 0.0, 2
 OFFER_SECONDS = 600
-covered = False  # a black-out cover (Home, or Page Down for every monitor) hides the wall: its page unloads every player
+covered = False  # a black-out cover (F15, or F17 for every monitor) hides the wall: its page unloads every player
 players = None  # how many players the wall page last said it has loaded
 player_status = []  # bounded diagnostic snapshots from the wall, never persisted
 panel_open = 0.0  # last time the wall page reported its picker panel open (it covers tiles)
@@ -564,8 +564,8 @@ def note(text):
         pass
 
 def watch_cover():
-    """Follow the black-out keys (MessengerDock/MonitorPrivacy.exe). While its cover is over the wall (Home, or
-    Page Down for every monitor) nobody can see the streams, so the wall page unloads every player: no decoding, no
+    """Follow the black-out keys (MessengerDock/MonitorPrivacy.exe). While its cover is over the wall (F15, or
+    F17 for every monitor) nobody can see the streams, so the wall page unloads every player: no decoding, no
     downloading. It loads them again, at the live edge, when the cover lifts. The helper writes its cover state
     to MonitorPrivacy.status on every key press; a helper that is not running covers nothing."""
     global covered

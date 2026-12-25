@@ -1,4 +1,4 @@
-// The Market Wall's page: tiles, strip, movers, live prices, and the buttons (Exodus, OBS, the site, music, Nova).
+// The Market Wall's page: tiles, strip, movers, live prices, and the buttons (Exodus, OBS, the site, music, status, Nova).
 // Served by market_wall.py with wall.html and wall.css; the data comes from its /api.
 const grid = document.getElementById('grid');
 // /wall?preview is a look at this page that changes nothing: it does not load Nova's page (two of her pages
@@ -126,6 +126,8 @@ function tickTime(seconds, range) {
 const tiles = new Map();   // symbol -> the tile's data, kept so a streamed price can redraw it
 const changeText = (tile) => `${tile.change >= 0 ? '▲' : '▼'} ${Math.abs(tile.change).toFixed(2)}%` +
   (tile.day_start ? `<span class="abs">${tile.price >= tile.day_start ? '+' : '−'}${Math.abs(tile.price - tile.day_start).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: tile.price < 1 ? 4 : 2})}</span>` : '');
+// A stock's last trade outside the regular session, beside its close and measured from it.
+const extText = (tile) => { const move = (tile.ext.price / tile.price - 1) * 100; return `${esc(tile.ext.when)} <b>${plain(tile.ext.price)}</b> <span class="${move >= 0 ? 'up' : 'down'}">${signed(move)}</span>`; };
 function render(data) {
   const count = data.tiles.length;
   ranges = data.ranges;
@@ -141,7 +143,7 @@ function render(data) {
     tiles.set(tile.symbol, tile);
     return `<div class="tile${tile.open ? ' live' : ''}${tile.stale ? ' stale' : ''}${tile.range !== data.range ? ' changing' : ''}" data-symbol="${esc(tile.symbol)}" title="${esc(tile.name)}${tile.open ? '' : ' · market closed'}${tile.stale ? ' · delayed' : ''}"><div class="in">
       <div class="row"><span class="symbol">${esc(short(tile.symbol))}</span><span class="period" title="${esc(SPAN[tile.range] || tile.range)} chart">${esc(tile.range)}</span><span class="price">${money(tile.price, tile.currency)}</span></div>
-      <div class="row"><span class="name">${esc(tile.name)}</span><span class="change ${tile.change >= 0 ? 'up' : 'down'}">${changeText(tile)}</span></div>
+      <div class="row"><span class="name">${esc(tile.name)}</span><span class="ext">${tile.ext ? extText(tile) : ''}</span><span class="change ${tile.change >= 0 ? 'up' : 'down'}">${changeText(tile)}</span></div>
       <div class="chart">${graphics(tile)}<i class="cross"></i><div class="tip"></div><span class="tag">${esc(SPAN[tile.range] || tile.range)}</span></div>
     </div></div>`;
   }).join('');
@@ -154,13 +156,7 @@ async function poll(soon) {
   if (!soon) { clearTimeout(polling); polling = setTimeout(poll, 15000); }
 }
 // A change made on the control page shows at once rather than at the next refresh.
-// The thin strip is as tall as the room Exodus leaves above itself (market_wall.py measures it once Exodus has
-// shown its smallest height), between 10 and 18 pixels, so Exodus never has to be moved up over it.
-function setRoom(room) {
-  const fits = Number.isFinite(room?.exodus) ? Math.max(10, Math.min(18, Math.floor(room.exodus))) : 18;
-  document.body.style.setProperty('--compact', `${fits}px`);
-}
-async function follow() { try { const s = await (await fetch('/api/state')).json(); setSite(s.site); setLive(s.obs); setMusic(s.music); setRoom(s.room); if (s.version !== version) poll(true); if (!PREVIEW && s.version >= seen) show(s.view || 'wall'); } catch (error) {} }
+async function follow() { try { const s = await (await fetch(PREVIEW ? '/api/state' : '/api/state?wall')).json(); setSite(s.site); setLive(s.obs); setMusic(s.music); if (s.board !== version) poll(true); if (!PREVIEW && s.version >= seen) { seen = s.version; setFull(s.full); show(s.view || 'wall', false, true); } } catch (error) {} }
 setInterval(follow, 2000);
 
 // Nova shares this window. Her page is loaded behind the wall as soon as she answers, without being asked
@@ -168,8 +164,9 @@ setInterval(follow, 2000);
 // Which of the two is up is kept by the server ("view" in the state), so it survives a restart and Nova can
 // put herself up when she starts.
 const NOVA = 'http://127.0.0.1:8777';
-const nova = document.getElementById('nova'), swapNote = document.getElementById('swap-note');
+const nova = document.getElementById('nova'), swapButton = document.getElementById('swap'), swapNote = document.getElementById('swap-note');
 let live = '';   // what OBS is doing ("streaming", "recording"), for its button
+let full = false;  // whether a view over the charts takes the whole wall, strip and movers too (the Stream Deck's key)
 let view = 'wall', seen = 0;   // seen: the newest state version whose view has been applied
 // The connection to her. Her page reports what she is doing every two seconds (web/app.js in her folder) and
 // looks after its own link to her server: it reconnects, and reloads itself when she has been restarted. So
@@ -183,8 +180,10 @@ const alive = () => Date.now() - heard < 8000;
 const FRESHEN_AFTER = 3 * 3600e3, QUIET_FOR = 10 * 60e3;
 let lastActive = 0;
 const doingSomething = (p) => p && (p.hearing || p.transcribing || p.speaking || p.busy || p.working || p.asking || p.queued);
-// Tell her page whether she is the one showing: behind the charts it stops drawing her.
-const tellNova = () => { try { nova.contentWindow?.postMessage({wall: 'view', shown: view === 'nova'}, NOVA); } catch (error) {} };
+// Tell her page whether she is the one showing: behind the charts it stops drawing her. docked: she has only
+// the tiles' place, with the heart still in view beside her, so her page needs no button back to the charts.
+// Over the whole wall (full) the heart is covered, and she shows her button.
+const tellNova = () => { try { nova.contentWindow?.postMessage({wall: 'view', shown: view === 'nova', docked: !full}, NOVA); } catch (error) {} };
 function freshen() {
   if (view === 'nova' || !alive() || !loadedAt || Date.now() - loadedAt < FRESHEN_AFTER || Date.now() - lastActive < QUIET_FOR) return false;
   loadedAt = Date.now(); tries = 0;
@@ -203,8 +202,8 @@ function novaStatus() {
     page.mic && page.waiting ? ['needs a click', 'off', 'click her page once so it can use sound'] :
     page.mic ? ['listening', 'on', ''] :
     page.stt ? ['mic off', 'off', 'idle, not listening'] : ['idle', '', 'no speech recognition'];
-  document.getElementById('swap').className = tone;
-  document.getElementById('swap').title = `Show Nova (${more && more !== text ? `${text}: ${more}` : text})`;
+  swapButton.className = tone;
+  swapButton.title = `${view === 'nova' ? 'Back to the charts' : 'Show Nova over the charts'} (${more && more !== text ? `${text}: ${more}` : text})`;
 }
 async function tendNova() {
   if (!alive()) {
@@ -219,14 +218,20 @@ async function tendNova() {
   novaStatus();
 }
 addEventListener('message', (event) => {
-  if (event.origin !== NOVA || event.source !== nova.contentWindow || event.data?.nova !== 'status') return;
+  if (event.origin !== NOVA || event.source !== nova.contentWindow) return;
+  if (event.data?.nova === 'mic') {   // her microphone was switched: passed on, so the Stream Deck and the left strip show it at once
+    if (!PREVIEW) fetch('/api/action', {method: 'POST', body: JSON.stringify({do: 'mic-is', on: !!event.data.on})}).catch(() => {});
+    return;
+  }
+  if (event.data?.nova !== 'status') return;
   page = event.data; heard = Date.now(); up = true; tries = 0;
   if (doingSomething(page)) lastActive = heard;
   tellNova();   // every report gets the answer, so a page that has just loaded learns it at once
   novaStatus();
 });
 if (!PREVIEW) { setInterval(tendNova, 3000); tendNova(); }
-function put(next) {
+// told: the server said so, and is not told back (an echo could undo a newer change, with the dial turning fast).
+function put(next, told) {
   view = next;
   siteButton.classList.toggle('on', next === 'site');
   musicButton.classList.toggle('on', next === 'music');
@@ -236,18 +241,22 @@ function put(next) {
     app.button.title = (name === 'obs' && live ? `OBS is ${live}. ` : '') + (next === name ? 'Back to the charts' : `Show ${app.label} over the charts (starts it if it is not running)`);
   }
   nova.hidden = next !== 'nova';
-  // Exodus will not be made shorter than 700 of its own pixels (1050 on this monitor), and the wall is 1068
-  // tall: while it is up the strip shrinks to one thin band (sectors and buttons), as tall as the room left
-  // (setRoom), so Exodus fits between it and whatever is below the wall instead of hanging over either.
-  // The tiles move up; the server is told (reportTiles).
-  document.body.classList.toggle('compact', next === 'exodus');
+  showStatus(next === 'status');
+  swapButton.setAttribute('aria-pressed', next === 'nova');
+  novaStatus();
   tellNova();
-  if (PREVIEW) return;
+  if (PREVIEW || told) return;
   seen = Infinity;   // until the server has the change, an older state must not undo it
   fetch('/api/action', {method: 'POST', body: JSON.stringify({do: 'view', view: next})})
-    .then((reply) => reply.json()).then((s) => { seen = s.version || 0; }, () => { seen = 0; });
+    .then((reply) => reply.json()).then((s) => { seen = s.version || 0; follow(); }, () => { seen = 0; });
 }
-function show(next, asked) {
+function setFull(on) {
+  if (full === !!on) return;
+  full = !!on;
+  document.body.classList.toggle('full', full);
+  tellNova();
+}
+function show(next, asked, told) {
   if (next === view) return;
   if (next === 'nova' && !(loadedAt && (alive() || up))) {
     // Her page is not there to show. When the saved view asked for her (a restart, or her own start-up),
@@ -260,9 +269,21 @@ function show(next, asked) {
     }
     return;
   }
-  put(next);
+  put(next, told);
 }
-document.getElementById('swap').addEventListener('click', () => show('nova', true));
+swapButton.addEventListener('click', () => show(view === 'nova' ? 'wall' : 'nova', true));
+// The status page (Nova serves it) takes the tiles' place. It is loaded when it is shown and dropped a minute
+// after it was last up, so it costs nothing behind the charts and is still there when the views go round.
+const healthButton = document.getElementById('health'), statusPage = document.getElementById('status');
+let statusUp = false, statusDrop = null;
+function showStatus(on) {
+  if (on) { clearTimeout(statusDrop); if (!statusUp) statusPage.src = NOVA + '/status'; statusUp = true; }
+  else if (!statusPage.hidden) statusDrop = setTimeout(() => { statusPage.src = 'about:blank'; statusUp = false; }, 60e3);
+  statusPage.hidden = !on;
+  healthButton.classList.toggle('on', on);
+  healthButton.title = on ? 'Back to the charts' : 'Show the status page over the charts';
+}
+healthButton.addEventListener('click', () => show(view === 'status' ? 'wall' : 'status', true));
 // The site button is there while a site is set on the control page. The site is a window of its own that
 // market_wall.py lays over the chart tiles, and only them, while the view is "site": this strip stays in
 // view, so the same button brings the charts back. The page tells the server where its tiles are.
@@ -303,7 +324,7 @@ musicButton.addEventListener('contextmenu', (event) => {
 function reportTiles() {
   if (PREVIEW) return;
   const box = grid.getBoundingClientRect();
-  fetch('/api/area', {method: 'POST', body: JSON.stringify({left: box.left, top: box.top, width: box.width, height: box.height, scale: devicePixelRatio})}).catch(() => {});
+  fetch('/api/area', {method: 'POST', body: JSON.stringify({left: box.left, top: box.top, width: box.width, height: box.height, scale: devicePixelRatio, page: [innerWidth, innerHeight]})}).catch(() => {});
 }
 new ResizeObserver(reportTiles).observe(grid);
 setInterval(reportTiles, 10000);   // and again now and then: a restarted server has forgotten
@@ -324,11 +345,14 @@ for (const [name, app] of Object.entries(APPS)) app.button.addEventListener('cli
   if (PREVIEW) return;
   if (view === name) return show('wall', true);
   let problem = '';
+  seen = Infinity;
   try {
     const reply = await fetch('/api/action', {method: 'POST', body: JSON.stringify({do: name})});
-    if (!reply.ok) problem = (await reply.json().catch(() => ({}))).error || `${app.label} could not be opened.`;
-  } catch (error) { problem = 'The wall is restarting. Try the button again in a moment.'; }
-  if (!problem) return show(name, true);
+    const s = await reply.json().catch(() => ({}));
+    if (!reply.ok) problem = s.error || `${app.label} could not be opened.`;
+    seen = s.version || 0;
+  } catch (error) { seen = 0; problem = 'The wall is restarting. Try the button again in a moment.'; }
+  if (!problem) return show(name, true, true);
   swapNote.textContent = problem;
   swapNote.hidden = false;
   clearTimeout(swapNote.hide);
@@ -365,7 +389,17 @@ function paint() {
 function listen() {
   const source = new EventSource('/api/stream');
   source.onmessage = (event) => {
-    const tick = JSON.parse(event.data), tile = tiles.get(tick.symbol), chip = strip.get(tick.symbol);
+    const tick = JSON.parse(event.data);
+    if (tick.look) { if (!PREVIEW && tick.version >= seen) { seen = tick.version; setFull(tick.full); show(tick.look, false, true); } return; }   // the view was changed from outside this page (the Stream Deck)
+    if ('mic' in tick) {   // Nova's microphone, from the Stream Deck: her page has the switch
+      if (!PREVIEW) nova.contentWindow?.postMessage({wall: 'mic', on: tick.mic}, NOVA);
+      return;
+    }
+    const tile = tiles.get(tick.symbol), chip = strip.get(tick.symbol);
+    if (tick.ext) {
+      if (tile) { tile.ext = tick.ext; const el = element(tick.symbol)?.querySelector('.ext'); if (el) el.innerHTML = extText(tile); }
+      return;
+    }
     if (chip) {  // a futures or macro number in the strip
       chip.price = tick.price;
       chip.change = chip.day_start ? (tick.price / chip.day_start - 1) * 100 : 0;
@@ -443,9 +477,10 @@ setInterval(() => {
   if (Date.now() - PAGE_BORN < PAGE_RELOAD_AFTER || view === 'nova' || Date.now() - lastActive < QUIET_FOR) return;
   if (view !== 'wall' || new Date().getHours() === PAGE_RELOAD_HOUR) location.reload();
 }, 60e3);
-// The strip and the movers column. Strip prices also tick live; breadth, sectors and movers refresh every half minute.
+// The strip and the movers column. Strip prices also tick live; breadth and sectors follow the trades every 5 s, the movers every half minute.
 const strip = new Map();
 const signed = (value) => `${value >= 0 ? '+' : '−'}${Math.abs(value).toFixed(2)}%`;
+let shownLists = '';
 function renderExtras(data) {
   // An error answer (the server could not reach Yahoo) has no strip: keep what is shown, and keep the strip's
   // live prices going (clearing first left them dead until the next good answer).
@@ -454,7 +489,7 @@ function renderExtras(data) {
   const lateNote = (name) => old.has(name) ? ' (not refreshed for a while: these numbers are old)' : '';
   strip.clear();
   for (const item of data.strip) strip.set(item.symbol, item);
-  const futures = data.strip.map((item) => `<div class="fut${item.open ? ' live' : ''}" data-symbol="${esc(item.symbol)}"><div class="l">${esc(item.label)}</div><div class="v"><span class="p">${plain(item.price)}</span><span class="c ${item.change >= 0 ? 'up' : 'down'}">${signed(item.change)}</span></div></div>`).join('');
+  const futures = data.strip.map((item) => `<div class="fut${item.open ? ' live' : ''}${item.late ? ' late' : ''}${item.estimate ? ' est' : ''}" title="${item.late ? '10 minutes late: no live price right now' : item.estimate ? 'Live, worked out from OANDA\'s price. The exchange\'s own is 10 minutes late.' : ''}" data-symbol="${esc(item.symbol)}"><div class="l">${item.estimate ? "≈ " : ""}${esc(item.label)}</div><div class="v"><span class="p">${plain(item.price)}</span><span class="c ${item.change >= 0 ? 'up' : 'down'}">${signed(item.change)}</span></div></div>`).join('');
   const b = data.breadth;
   const tint = (change) => `rgba(${change >= 0 ? '127,191,143' : '224,108,108'},${Math.min(0.46, 0.07 + Math.abs(change) / 3 * 0.39).toFixed(2)})`;
   const sectors = (data.sectors || []).map((s) => `<div class="sec" style="--heat:${tint(s.change)}" title="${esc(s.name)} sector"><span class="l">${esc(s.name)}</span><b>${signed(s.change)}</b></div>`).join('');
@@ -471,6 +506,9 @@ function renderExtras(data) {
   // A refresh keeps each list where it was scrolled to.
   const side = document.getElementById('side');
   const kept = Object.fromEntries([...side.querySelectorAll('.rows')].map((rows) => [rows.dataset.list, rows.scrollTop]));
+  const lists = JSON.stringify([data.movers, data.stale]);
+  if (lists === shownLists) return;   // hundreds of rows: rebuilt only when they changed
+  shownLists = lists;
   side.innerHTML = list('gainers', 'Top gainers', data.movers?.gainers) + list('losers', 'Top losers', data.movers?.losers) + list('active', 'Most active', data.movers?.active);
   for (const rows of side.querySelectorAll('.rows')) rows.scrollTop = kept[rows.dataset.list] || 0;
 }
@@ -483,7 +521,7 @@ document.getElementById('side').addEventListener('scroll', (event) => {
 }, true);
 async function extras() {
   try { renderExtras(await (await fetch('/api/extras')).json()); } catch (error) { /* keep what is shown */ }
-  setTimeout(extras, 30000);
+  setTimeout(extras, 5000);
 }
 poll();
 listen();

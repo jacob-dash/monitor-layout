@@ -153,16 +153,29 @@ class Actions(unittest.TestCase):
         tiles = dict(left=0, top=70.4, width=1080.6, height=649.6, scale=1.5)
         self.assertEqual(wall.tiles_box(where, tiles), (2560, 106, 1621, 974))
         self.assertEqual(wall.tiles_box(where, dict(tiles, width=5000))[2], 1920)  # never wider than the window
-        self.assertEqual(wall.under_strip(where, tiles), (2560, 106, 1920, 974))   # Exodus takes the movers' column too
+
+    def test_a_view_takes_the_whole_wall_or_only_the_tiles_place(self):
+        import queue
+        page, where = queue.Queue(), (-2160, 0, 2160, 1068)
+        tiles = dict(left=0, top=70.4, width=1219, height=641, scale=1.5, page=[1440, 712])
+        with patch.object(wall, 'listeners', {page}), patch.dict(wall.area, tiles, clear=True), patch.dict(wall.state, dict(view='status', full=False)):
+            self.assertEqual(wall.tiles_box(where, wall.view_area()), wall.tiles_box(where, tiles))
+            wall.act(dict(do='full'))
+            self.assertEqual(wall.tiles_box(where, wall.view_area()), where)
+            self.assertEqual(page.get_nowait(), dict(look='status', version=wall.state['version'], full=True))
+            wall.act(dict(do='full', on=True))  # said outright, it is not switched back
+            self.assertTrue(wall.state['full'])
+            wall.act(dict(do='full'))
+            self.assertFalse(wall.state['full'])
 
     def test_switching_apps_parks_them_and_restores_only_on_shutdown(self):
         for view in wall.APPS:
             turns = iter([view, 'wall', view, 'wall', None])
-            def wait(seconds):
+            def rest(version):
                 next_view = next(turns)
                 wall.state['view'] = next_view
                 return next_view is None
-            with patch.object(wall.ending, 'wait', side_effect=wait), \
+            with patch.object(wall, 'rest', side_effect=rest), \
                     patch.dict(wall.area, dict(left=0, top=70, width=1000, height=650, scale=1)), \
                     patch.object(wall.appwindow, 'windows_of', return_value=[1]), \
                     patch.object(wall.appwindow, 'placement', return_value='original') as placement, \
@@ -179,6 +192,57 @@ class Actions(unittest.TestCase):
                 self.assertEqual(lay.call_count, 2)
                 self.assertEqual(park.call_count, 2)
                 release.assert_called_once_with(1, 'original')
+
+    def test_the_status_view_and_novas_mic_reach_the_page_at_once(self):
+        import queue
+        page = queue.Queue()
+        with patch.object(wall, 'listeners', {page}):
+            wall.act(dict(do='view', view='status'))
+            self.assertEqual(wall.state['view'], 'status')
+            self.assertEqual(page.get_nowait(), dict(look='status', version=wall.state['version'], full=False))
+            wall.act(dict(do='view', view='status'))
+            self.assertTrue(page.empty())
+            version = wall.state['version']
+            wall.act(dict(do='mic', on=True))
+            self.assertEqual(page.get_nowait(), dict(mic=True))
+            self.assertEqual(wall.state['version'], version)
+        with patch.object(wall, 'listeners', set()), self.assertRaises(ValueError):
+            wall.act(dict(do='mic', on=True))
+
+    def test_a_change_of_view_does_not_have_the_tiles_drawn_again(self):
+        wall.act(dict(do='range', range='1M'))
+        board = wall.state['board']
+        self.assertEqual(board, wall.state['version'])
+        wall.act(dict(do='view', view='status'))
+        self.assertEqual(wall.state['board'], board)
+
+    def test_a_waiting_window_hears_a_change_at_once(self):
+        import threading
+        import time
+        version, took = wall.state['version'], []
+        def wait():
+            began = time.monotonic()
+            wall.rest(version, 5)
+            took.append(time.monotonic()-began)
+        waiting = threading.Thread(target=wait)
+        waiting.start()
+        time.sleep(0.05)
+        wall.act(dict(do='view', view='status'))
+        waiting.join(6)
+        self.assertLess(took[0], 2)
+        began = time.monotonic()
+        wall.rest(version, 5)  # a change that came before the wait is not missed
+        self.assertLess(time.monotonic()-began, 2)
+
+    def test_a_view_only_passed_does_not_put_off_its_closing(self):
+        wall.act(dict(do='view', view='status'))
+        wall.state['shown'] = dict(status=5.0)
+        wall.act(dict(do='view', view='wall'))
+        self.assertEqual(wall.state['shown']['status'], 5.0)
+        wall.act(dict(do='view', view='status'))
+        wall.entered['at'] -= wall.PASSING
+        wall.act(dict(do='view', view='wall'))
+        self.assertGreater(wall.state['shown']['status'], 5.0)
 
     def test_removing_the_site_brings_the_charts_back(self):
         wall.act(dict(do='site', name='Work', url='https://example.com/calls'))
@@ -227,6 +291,49 @@ class Idle(unittest.TestCase):
         self.assertFalse(wall.idle('music'))  # the hour starts when the song stops
         wall.state['shown']['music'] -= wall.IDLE_CLOSE + 1
         self.assertTrue(wall.idle('music'))
+
+    def test_the_deck_gets_the_cover_and_how_far_the_song_is(self):
+        song = dict(playing=True, title='Song', artist='Band', cover='data:image/jpeg;base64,AAAA', time=10, length=200)
+        wall.note_music(song)
+        wall.music['at'] -= 3  # the player spoke three seconds ago
+        change = wall.music['change']
+        told = wall.song_after(-1)
+        self.assertEqual((told['cover'], told['length'], round(told['time'])), (song['cover'], 200, 13))
+        wall.note_music(dict(song, time=14))
+        self.assertEqual(wall.music['change'], change)  # time passing is no news
+        wall.note_music(dict(song, cover='https://example.com/a.jpg', time='x'))
+        self.assertEqual((wall.music['cover'], wall.music['time']), ('', 0))
+
+    def test_the_next_song_is_told_the_moment_the_player_names_it(self):
+        song = dict(playing=True, title='One More Time', artist='Daft Punk')
+        wall.note_music(song)
+        change = wall.music['change']
+        wall.note_music(song)
+        self.assertEqual(wall.music['change'], change)  # the same word again is no news
+        self.assertEqual(wall.song_after(change, 0.01)['title'], 'One More Time')  # nothing new: as it is, after the wait
+        threading.Timer(0.05, wall.note_music, [dict(song, title='Aerodynamic')]).start()
+        began = time.monotonic()
+        self.assertLessEqual(dict(open=True, playing=True, title='Aerodynamic', artist='Daft Punk', change=change+1).items(), wall.song_after(change, 5).items())
+        self.assertLess(time.monotonic()-began, 1)
+
+    def test_novas_microphone_switched_anywhere_is_told_at_once(self):
+        change = wall.mic_after(-1, 0)['change']
+        self.assertEqual(wall.mic_after(change, 0.01)['change'], change)  # nothing was said
+        for on in (True, False):
+            threading.Timer(0.05, wall.act, [dict(do='mic-is', on=on)]).start()
+            began = time.monotonic()
+            told = wall.mic_after(change, 5)
+            self.assertEqual(told, dict(on=on, change=change+1))
+            self.assertLess(time.monotonic()-began, 1)
+            change = told['change']
+
+    def test_an_order_to_the_player_is_not_waited_past(self):
+        wall.note_music(dict(playing=True))
+        heard = wall.music['asked']
+        wall.order_music('next')  # while the music window was busy, so it missed the nudge
+        began = time.monotonic()
+        wall.rest(wall.state['version'], 5, ask=heard)
+        self.assertLess(time.monotonic()-began, 1)
 
     def test_a_music_window_that_has_gone_quiet_is_not_playing(self):
         wall.note_music(dict(playing=True, title='Song', artist='Band'))
@@ -431,6 +538,39 @@ def chart(price):
                                   'low': [99.0], 'close': [100.5], 'volume': [10]}]}}]}}
 
 
+class PageWatching(unittest.TestCase):
+    def run_watch(self, seconds, heard):
+        watch = wall.PageWatch(0)
+        return [(now, todo) for now in range(1, seconds) if (todo := watch.check(now, heard(now)))]
+
+    def test_left_alone_while_it_reports(self):
+        self.assertEqual(self.run_watch(2000, lambda now: now), [])
+        self.assertEqual(self.run_watch(2000, lambda now: now//60*60), [])  # timers slowed to one a minute
+
+    def test_reload_then_restart(self):
+        silent = wall.PAGE_SILENT
+        self.assertEqual(self.run_watch(2*silent+10, lambda now: 0), [(silent, 'reload'), (2*silent, 'restart')])
+
+    def test_a_page_that_came_back_is_reloaded_again_next_time(self):
+        done = self.run_watch(640, lambda now: 200 if now >= 200 else 0)
+        self.assertEqual(done, [(150, 'reload'), (350, 'reload'), (500, 'restart')])
+
+    def test_sleep_is_not_silence(self):
+        watch = wall.PageWatch(0)
+        watch.check(1, 1)
+        self.assertIsNone(watch.check(9000, 1))
+
+    def test_what_a_failure_needs(self):
+        self.assertEqual(wall.wallwindow.cure('RenderProcessExited'), 'reload')
+        self.assertEqual(wall.wallwindow.cure('BrowserProcessExited'), 'close')
+        self.assertIsNone(wall.wallwindow.cure('GpuProcessExited'))
+        tries, waits = 0, []
+        for _ in range(6):
+            tries, wait = wall.wallwindow.retry(tries, 5)
+            waits.append(wait)
+        self.assertEqual(waits, [1, 2, 5, 15, 30, 30])
+        self.assertEqual(wall.wallwindow.retry(tries, 61), (1, 1))
+
 class StaleWhileRefreshing(unittest.TestCase):
     """A stale series is answered at once and refreshed in the background, so a slow Yahoo never holds a request."""
 
@@ -562,6 +702,51 @@ class FeedRetry(unittest.TestCase):
             self.assertEqual(marked, {'yahoo'})   # so the short connection is not counted as a refusal
 
 
+class LiveFutures(unittest.TestCase):
+    """The future now is OANDA's price now plus the measured gap (deskkit/livequotes.py)."""
+    def setUp(self):
+        self.saved = []
+        self.live = wall.livequotes.Live(save=self.saved.append)
+        self.now = time.time()
+
+    def lead(self, price, ago):
+        return self.live.lead('OANDA:SPX500_USD', price, self.now-ago, self.now)
+
+    def test_the_gap_is_learned_from_late_prices_and_added(self):
+        for n in range(5):
+            self.assertIsNone(self.lead(7000+n, 900-n*30))        # nothing is claimed before the gap is known
+        for n in range(3):
+            self.live.learn('ES=F', 7056.5+n, self.now-900+n*30+1)
+        self.assertEqual(self.lead(7010.1, 0), ('ES=F', 7066.5))  # to the future's own quarter-point step
+        self.assertFalse(self.live.late('ES=F'))
+        self.assertEqual(self.saved[-1]['ES=F']['gap'], 56.5)     # and a restart need not learn it again
+
+    def test_a_silent_stream_is_not_called_live(self):
+        self.live.held['ES=F'] = 50.0
+        self.lead(7000, 0)
+        self.live.learn('ES=F', 7049, self.now-600)
+        self.assertEqual(self.live.quote('ES=F', self.now)['price'], 7050)
+        self.assertIsNone(self.live.quote('ES=F', self.now+100))
+        self.assertTrue(self.live.late('ES=F', self.now+100))
+        self.assertFalse(self.live.late('ES=F', self.now+3600))   # shut, not late
+
+    def test_the_estimate_is_checked_by_the_real_price(self):
+        self.live.held['ES=F'] = 50.0
+        self.lead(7000, 600)
+        self.live.learn('ES=F', 7049, self.now-599)
+        self.live.learn('ES=F', 7049, self.now-599)               # the same trade again counts once
+        self.assertEqual(list(self.live.errors['ES=F']), [1.0])
+
+    def test_cnbc_counts_only_when_it_is_real_time(self):
+        row = dict(symbol='.VIX', last='15.68', last_time='2026-12-23T16:15:01.000-0500', previous_day_closing='17.35')
+        ten = dict(symbol='US10Y', last='5.013%', last_time='2026-12-23T23:00:47.000-0500', previous_day_closing='5.028%', realTime='true')
+        stock = dict(symbol='SPY', last='734.44', last_time='2026-12-23', ExtendedMktQuote=dict(last='735.61', last_time='2026-12-23T23:01:02.921-0500'))
+        moved, beyond = self.live.poll(lambda url: dict(FormattedQuoteResult=dict(FormattedQuote=[dict(row, realTime='false'), ten, stock])), ['SPY'])
+        self.assertEqual(moved, [('^TNX', 5.013)])
+        self.assertEqual(self.live.quote('^TNX')['start'], 5.028)
+        self.assertEqual(beyond[0][:2], ('SPY', 735.61))
+
+
 class SidePanels(unittest.TestCase):
     def test_a_panel_yahoo_stopped_refreshing_is_named_stale(self):
         now = 1_000_000.0
@@ -573,7 +758,7 @@ class SidePanels(unittest.TestCase):
 
     def test_a_failed_refresh_keeps_the_numbers_and_their_age(self):
         kept = dict(at=0, breadth=dict(up=1, down=2, of=3), sectors=[dict(name='Tech', change=1.0)],
-                    movers=dict(gainers=[dict(symbol='A', name='', price=1, change=2)]), got=dict(breadth=5.0, sectors=5.0, gainers=5.0))
+                    movers=dict(gainers=[dict(symbol='A', name='', price=1, change=2)]), base={}, got=dict(breadth=5.0, sectors=5.0, gainers=5.0))
         with patch.dict(wall.side, kept, clear=True), patch.object(wall, 'fetch', side_effect=OSError('down')), \
                 patch.object(wall, 'series', return_value=dict(symbol='X', error='down')):
             told = wall.extras()

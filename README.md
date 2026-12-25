@@ -27,7 +27,7 @@ A layout lock keeps every panel where it belongs, hides their taskbar buttons an
 | [Stream Wall](#stream-wall) | Eight self-curated live streams with auto-finding | `Start/Stop stream wall.cmd` |
 | [Messenger Dock](#messenger-dock) | Discord, Telegram, phone, mail, notes and passwords in one window | `Start Messenger Dock.cmd` |
 | [Black-out keys](#black-out-keys) | One key blacks out a panel or every monitor | `Start Monitor Privacy.cmd` |
-| [Screen Translate](#screen-translate) | Page Up, drag a box and translate any text on screen | `Start Screen Translate.cmd` |
+| [Screen Translate](#screen-translate) | Scroll Lock, drag a box and translate any text on screen | `Start Screen Translate.cmd` |
 | [Browser video](#browser-video) | Fills the window or hands video to a native player | Firefox / LibreWolf add-on |
 | [Hotkeys](#hotkeys) | Pause key for browser video, Mouse 5 for Nova's mic | run at sign-in |
 | [Look and feel](#look-and-feel) | Charcoal taskbar and Start menu, T3 Code theme | Windhawk, `t3 theme` |
@@ -76,8 +76,9 @@ A local server on `http://localhost:8792` and a borderless WebView2 window in th
 - **Strip.** Index futures, VIX, 10-year yield, dollar, gold, oil and Bitcoin, then S&P 100 breadth and the eleven sector funds as a heat row.
 - **Tiles.** Up to 24 candle charts with volume, a price axis, and a hover crosshair. One shared range from 6H to MAX; scroll on a tile to peek at another range.
 - **Movers.** Yahoo's top gainers, losers and most active, each scrolling on its own.
-- **Live.** Crypto ticks from Coinbase, everything else from Yahoo's streaming feed, pushed to the page over server-sent events.
-- **Nova.** The heart in the strip shows my voice assistant's state; click it to swap her page in.
+- **Live.** Crypto ticks from Coinbase, stocks from Yahoo's streaming feed, the VIX, 10-year and dollar from CNBC, pushed to the page over server-sent events. Free futures quotes are ten minutes late by the exchanges' rules, so a future's price (its label marked ≈) is OANDA's live price plus the gap measured against the late one (`deskkit/livequotes.py`); with no live price it is dimmed. `/api/feeds` lists each one's source, age and error. While the stock market is shut, a tile names the last overnight, pre-market or after-hours trade beside the close.
+- **Nova.** The heart in the strip shows my voice assistant's state; click it to put her page where the charts are, and again for the charts.
+- **Status.** The pulse button shows my status page in the tiles' place.
 - **Site button.** Swaps one chosen web site in over the charts (my CRM's calling screen, `https://crm.spherein.space/#leads`), kept in its own window and profile so calls survive wall restarts. Its optional layout width (1200 for the CRM, which is laid out for the tile area) sets how far the page is zoomed out; empty means 1440.
 - **Music button.** Shows my self-hosted music player over the charts in a window of its own. It keeps playing behind the charts; the button is green while a song plays and names it, and a right-click plays or pauses.
 
@@ -86,7 +87,7 @@ The control page is the Markets tab in NewsMap (or `http://localhost:8792`). Cho
 <details>
 <summary>Range and candle details</summary>
 
-Every range draws at most 48 candles (`DAY_CANDLES`, `LONG_CANDLES`): a stock's day is 39 ten-minute candles, crypto's 48 half-hour ones, 6H is 36 ten-minute candles and 12H is 48 quarter-hour ones. 6H and 12H reach back over nights and weekends for stocks. The percentage on a tile is always today's change against the previous close, whatever the range. Chart history refreshes every 30 s on intraday ranges; breadth, sectors and movers once a minute. Lists are fixed in `market_wall.py` (`STRIP`, `SECTORS`, `SP100`, `SCANS`).
+Every range draws at most 48 candles (`DAY_CANDLES`, `LONG_CANDLES`): a stock's day is 39 ten-minute candles, crypto's 48 half-hour ones, 6H is 36 ten-minute candles and 12H is 48 quarter-hour ones. 6H and 12H reach back over nights and weekends for stocks. The percentage on a tile is always today's change against the previous close, whatever the range. Chart history refreshes every 30 s on intraday ranges; breadth and sectors follow the streamed trades, the movers refresh every 30 s. Lists are fixed in `market_wall.py` (`STRIP`, `SECTORS`, `SP100`, `SCANS`).
 </details>
 
 ## Stream Wall
@@ -119,30 +120,35 @@ See `MessengerDock/README.txt` for every feature and build steps. Binaries and t
 
 ## Black-out keys
 
-`MonitorPrivacy.exe` toggles a black cover over one area, whatever has focus:
+`MonitorPrivacy.exe` toggles a black cover over one area, whatever has focus. The keys are on the Stream Deck (F14-F17, on no keyboard, also work), so nothing on the keyboard is taken:
 
-| Key | Covers |
+| Stream Deck key | Covers |
 | --- | --- |
-| Scroll Lock | Messenger Dock |
-| Home | Stream Wall (also unloads every player until lifted) |
-| End | Market Wall (the site window steps off screen too) |
-| Page Down | Every monitor |
+| Hide dock (F14) | Messenger Dock |
+| Hide streams (F15) | Stream Wall (also unloads every player until lifted) |
+| Hide wall (F16) | Market Wall (the site window steps off screen too) |
+| Hide all (F17) | Every monitor |
 
 Covers follow their window, stay up when focus moves, and start lifted at sign-in. Each cover shows one dim line naming the key that lifts it, so a covered panel is not mistaken for an app that stopped drawing; `MessengerDock\MonitorPrivacy.status` says which covers are on. It is a privacy cover, not a lock screen. Rebuild with `MessengerDock\build-privacy.ps1`.
 
 ## Screen Translate
 
-Press **Page Up**, drag a rectangle around text on any monitor, and release. A popup shows the crop and copyable translated text. **Settings** switches between **local Ollama** (`qwen3-vl:2b` by default; nothing leaves the PC) and the **signed-in Claude CLI** (only the crop is sent). NewsMap and Nova keep it running unless `keepRunning` is set to `false` in `desktop-tools.json`.
+Press **Scroll Lock**, drag a rectangle around text on any monitor, and release. A popup shows the crop and copyable translated text. **Settings** switches between **local Ollama** (`qwen3-vl:2b` by default; nothing leaves the PC) and the **signed-in Claude CLI** (only the crop is sent). NewsMap and Nova keep it running unless `keepRunning` is set to `false` in `desktop-tools.json`.
 
 ## Browser video
 
-`fill-browser-addon/` is a Firefox / LibreWolf extension (**Alt+Shift+V**) that turns a page's fullscreen button into "fill this window". In Firefox it can instead hand the video to **Video Viewer** (`bin\video_viewer.exe`, an mpv-based frameless player in the left monitor's top slot), then return the page to where the viewer got to. For YouTube and Twitch the viewer runs `yt-dlp` while the video still plays in the page, so a fullscreen press only waits for the stream itself (about 1 s instead of 6–8 s). `window-video-userChrome.css` hides browser chrome; `test-fill-browser.cjs` runs DOM regression checks with `jsdom`. See `fill-browser-addon/INSTALL.txt`.
+`fill-browser-addon/` is a Firefox / LibreWolf extension (**Alt+Shift+V**) that turns a page's fullscreen button into "fill this window". In Firefox it can instead hand the video to **Video Viewer** (`bin\video_viewer.exe`, an mpv-based frameless player in the left monitor's top slot), then return the page to where the viewer got to. For YouTube and Twitch the viewer runs `yt-dlp` while the video still plays in the page, so its player is ready sooner. From the press until then the slot shows a live copy of the video in the Firefox window (a DWM thumbnail, up in about 10–100 ms) while the page plays on with its sound; a control bar like the player's own works the page's video meanwhile (`rust/src/viewer_bar.rs`). `window-video-userChrome.css` hides browser chrome; `test-fill-browser.cjs` runs DOM regression checks with `jsdom`. See `fill-browser-addon/INSTALL.txt`.
 
 ## Hotkeys
 
 - **Pause key** plays or pauses the video being watched, without moving focus: a video up in the Video Viewer first (playing, paused or stopped on its last picture), otherwise video in LibreWolf only (through the add-on when possible, else LibreWolf's media session).
+- **Print Screen** is Flameshot's own key: it runs from sign-in and takes it itself.
 - **Mouse Button 4** mutes and unmutes the Video Viewer only, also while its video is paused; with no video sounding and a song playing on the wall, it mutes the song instead. While the Market Wall shows its calling tool, a press instead clicks the page's call button and leaves the viewer's sound alone: the CRM's **Call** (`#call-btn`, which hands the number to the phone app), or on another tool its **Hang up** during a call or **Call now** otherwise. With no such button to press (the CRM while it is on a call, or another page) it mutes as usual. Modifier keys always pass through.
-- **Mouse Button 5** toggles Nova's listening while she runs, and is a normal Forward button when she doesn't. Modifier keys always pass through.
+- **Mouse Button 5** toggles Nova's listening while her page is up on the Market Wall, like the Stream Deck's Nova key, and is a normal Forward button when it isn't. Modifier keys always pass through.
+
+## Stream Deck
+
+`stream-deck/` is a plugin for the Stream Deck app, with its program in `rust/src/bin/stream_deck.rs` (about 3 MB). The top right key gives the wall's view, and a video in the Video Viewer, the whole wall (**FULL**) or only the chart tiles' place (**WINDOWED**); it reads what a press does. One key goes on to the wall's next view (charts, Nova, status, OBS, the site, music, Exodus) and shows which is up; quick presses and turns are followed as fast as they come, except that a closed app is only started once the turning stops. Another goes through Messenger Dock's open tabs the same way, and News swaps NewsMap between the map and the anime calendar. Two keys show how busy the processor and graphics card are and how full the memory and video memory (a press opens Task Manager). One key covers Messenger Dock, then the Market Wall too, then shows both; the last covers every monitor. All eight fit one page. Its dials are volume, Claude's weekly limits (from the left strip's own check; touch it for when they reset), the video or song that is playing, and Nova's microphone; tapping one on the touch strip is the same as pressing it. It works through the panels' own local links and window messages, never simulated keys. `stream-deck\install.ps1` builds it, installs it and restarts the app; `stream-deck/build.py` makes the pictures and manifest; `stream_deck.exe --probe` prints what it sees. Failures go to `stream-deck.log`.
 
 ## Look and feel
 
