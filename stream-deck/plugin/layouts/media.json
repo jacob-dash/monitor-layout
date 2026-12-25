@@ -1,0 +1,12 @@
+{
+  "$schema": "https://schemas.elgato.com/streamdeck/plugins/layout.json",
+  "id": "space.spherein.pepsi.media",
+  "items": [
+    {"key": "cover", "type": "pixmap", "rect": [10, 10, 64, 64], "zOrder": 0},
+    {"key": "paused", "type": "pixmap", "rect": [10, 10, 64, 64], "zOrder": 1, "enabled": false},
+    {"key": "first", "type": "text", "rect": [82, 9, 112, 22], "font": {"size": 16, "weight": 600}, "color": "#ece8e1", "alignment": "left", "text-overflow": "ellipsis"},
+    {"key": "second", "type": "text", "rect": [82, 31, 112, 22], "font": {"size": 13, "weight": 400}, "color": "#b8b2a8", "alignment": "left", "text-overflow": "ellipsis"},
+    {"key": "third", "type": "text", "rect": [82, 53, 112, 20], "font": {"size": 13, "weight": 400}, "color": "#b8b2a8", "alignment": "left", "text-overflow": "ellipsis"},
+    {"key": "bar", "type": "bar", "rect": [10, 82, 180, 8], "value": 0, "range": {"min": 0, "max": 100}, "subtype": 4, "border_w": 0, "bar_bg_c": "#3a3834", "bar_fill_c": "#d97757"}
+  ]
+}

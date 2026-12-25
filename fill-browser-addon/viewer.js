@@ -35,6 +35,7 @@
     cover.el.remove();
     cover = null;
   };
+  const spotEnd = () => { try { window.__fillBrowserSpot.end(); } catch (e) {} };
   const coverUp = v => {
     uncover();
     const el = document.createElement('div');
@@ -118,7 +119,7 @@
       return {area: area(v), playing: !v.paused && !v.ended, time: v.currentTime || 0,
         duration: Number.isFinite(v.duration) ? v.duration : 0, live,
         src: v.currentSrc || v.src || '', volume: Math.round(v.volume * 100), muted: v.muted,
-        rate: v.playbackRate, subs: (found => found.length ? found : listed())(subtitles(v)), url: location.href, agent: navigator.userAgent};
+        rate: v.playbackRate, loop: v.loop, subs: (found => found.length ? found : listed())(subtitles(v)), url: location.href, agent: navigator.userAgent};
     },
     // Which of the playlists this frame asked for is the one to play. They come
     // newest first. The newest is usually one quality of the video; the list of
@@ -173,17 +174,29 @@
       }
       return {url: newest, kind: first ? 'media' : 'unread'};
     },
-    hold() {
+    // With `later`, the page's copy is covered only when cover() is called: until the viewer has gone on from
+    // it, it is what the viewer shows.
+    hold(options) {
       const v = main();
       if (!v) return false;
+      const paused = v.paused || v.ended;
       const mine = held = {video: v, src: v.currentSrc, changed: false, at: Date.now()};
       asked = null;
       // A new video loaded into the same element is no longer the one handed over.
       v.addEventListener('emptied', () => { mine.changed = true; if (held === mine) uncover(); }, {once: true});
       v.pause();
-      coverUp(v);
+      if (!(options && options.later)) coverUp(v);
+      return {paused};
+    },
+    // The page's copy has been stopped for the viewer: what is clicked now is for the viewer's.
+    holding() { return !!(held && !held.changed); },
+    cover() {
+      if (held && !held.changed) coverUp(held.video);
+      spotEnd();
       return true;
     },
+    // Where the video is on the screen (see spot.js), for a press that did not come from this frame.
+    spot() { try { return window.__fillBrowserSpot.begin(main()); } catch (e) { return null; } },
     // The viewer has the video waiting at `target`: play on until then, and stop there
     // so the viewer carries on from the same moment. With `now`, stop at once.
     sync(options) {
@@ -191,18 +204,25 @@
       if (!v) return null;
       // The page has moved on to another video: that one is not the one to stop.
       if (mine && (v !== mine.video || v.currentSrc !== mine.src)) { asked = null; return {changed: true}; }
-      const stop = () => { const paused = v.paused || v.ended; api.hold(); return {time: v.currentTime, paused}; };
+      const stop = () => { const paused = v.paused || v.ended; api.hold({later: true}); return {time: v.currentTime, paused, muted: v.muted, volume: Math.round(v.volume * 100)}; };
       if (o.now || v.paused || v.ended) return stop();
       const rate = v.playbackRate || 1;
-      if (v.currentTime > o.target - 0.03) return {late: true, time: v.currentTime, rate};
+      // A video that loops (Shorts) may only get to the moment on its next round.
+      let round = o.from > o.target && v.currentTime > o.target + 1 ? v.duration : 0;
+      const togo = () => {
+        if (round && v.currentTime < o.target) round = 0; // the next round has begun
+        return o.target - v.currentTime + round;
+      };
+      // Also when it is far off (moved back by hand meanwhile): sooner to aim again than to wait for it.
+      if (togo() < 0.03 || togo() > 12) return {late: true, time: v.currentTime, rate, duration: v.duration, loop: v.loop};
       return new Promise(resolve => {
-        const end = Date.now() + (o.target - v.currentTime) / rate * 1000 + 1500;
+        const end = Date.now() + togo() / rate * 1000 + 1500;
         // Another video loaded into the element meanwhile is not the one to stop.
         const changed = () => { clearInterval(timer); asked = null; resolve({changed: true}); };
         v.addEventListener('emptied', changed, {once: true});
         const timer = setInterval(() => {
           // Also stops for a pause or a jump made in the page meanwhile; the viewer is moved to match.
-          if (v.currentTime < o.target - 0.03 && !v.paused && !v.ended && v.currentTime > o.target - 30 && Date.now() < end) return;
+          if (togo() >= 0.03 && !v.paused && !v.ended && togo() < 30 && Date.now() < end) return;
           clearInterval(timer);
           v.removeEventListener('emptied', changed);
           resolve(stop());
@@ -210,12 +230,13 @@
       });
     },
     // The hand-over was called off before the page was stopped.
-    settle() { asked = null; return true; },
+    settle() { asked = null; spotEnd(); return true; },
     // Back to the page: continue from where the viewer got to.
     release(options) {
       const mine = held, o = options || {};
       held = null;
       uncover();
+      spotEnd();
       if (!mine || mine.changed || !mine.video.isConnected) return false;
       const v = mine.video;
       if (Number.isFinite(o.time) && o.time > 0 && Number.isFinite(v.duration)) {

@@ -96,7 +96,7 @@
     {
       "id": "privacy-cover",
       "name": "Black-out keys",
-      "about": "Scroll Lock blacks out Messenger Dock, Home the Stream Wall, End the Market Wall, Page Down every monitor.",
+      "about": "The Stream Deck's Hide keys black out Messenger Dock, the Stream Wall, the Market Wall or every monitor.",
       "exe": "MessengerDock/MonitorPrivacy.exe",
       "match": "MonitorPrivacy\\.exe",
       "stop": "kill"
@@ -120,7 +120,7 @@
     {
       "id": "screen-translate",
       "name": "Screen Translate",
-      "about": "Page Up translates a screen region. Kept running by NewsMap/Nova; settings in its popup.",
+      "about": "Scroll Lock translates a screen region. Kept running by NewsMap/Nova; settings in its popup.",
       "script": "screen_translate.py",
       "match": "screen_translate\\.py",
       "stop": "kill",

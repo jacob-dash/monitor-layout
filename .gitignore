@@ -15,6 +15,8 @@
 !/media_pause_key.py
 !/nova_mic_button.py
 !/screen_translate.py
+!/start_flameshot.py
+!/stream-deck/
 !/deskkit/
 !/tests/
 !/tools/
@@ -56,3 +58,5 @@
 **/*.pfx
 /fill-browser-addon/.amo-upload-uuid
 *.xpi
+claude-limits.json
+claude-limits.tmp

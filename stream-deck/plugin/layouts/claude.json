@@ -1,0 +1,12 @@
+{
+  "$schema": "https://schemas.elgato.com/streamdeck/plugins/layout.json",
+  "id": "space.spherein.pepsi.claude",
+  "items": [
+    {"key": "name1", "type": "text", "rect": [12, 8, 66, 24], "font": {"size": 15, "weight": 400}, "color": "#b8b2a8", "alignment": "left", "text-overflow": "ellipsis"},
+    {"key": "left1", "type": "text", "rect": [80, 8, 108, 24], "font": {"size": 18, "weight": 600}, "color": "#ece8e1", "alignment": "right", "text-overflow": "ellipsis"},
+    {"key": "bar1", "type": "bar", "rect": [12, 35, 176, 8], "value": 0, "range": {"min": 0, "max": 100}, "subtype": 4, "border_w": 0, "bar_bg_c": "#3a3834", "bar_fill_c": "#d97757"},
+    {"key": "name2", "type": "text", "rect": [12, 53, 66, 24], "font": {"size": 15, "weight": 400}, "color": "#b8b2a8", "alignment": "left", "text-overflow": "ellipsis"},
+    {"key": "left2", "type": "text", "rect": [80, 53, 108, 24], "font": {"size": 18, "weight": 600}, "color": "#ece8e1", "alignment": "right", "text-overflow": "ellipsis"},
+    {"key": "bar2", "type": "bar", "rect": [12, 80, 176, 8], "value": 0, "range": {"min": 0, "max": 100}, "subtype": 4, "border_w": 0, "bar_bg_c": "#3a3834", "bar_fill_c": "#d97757"}
+  ]
+}

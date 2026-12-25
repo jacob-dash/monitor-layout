@@ -205,7 +205,7 @@ async function request(tab,frame){
     const url=streamAddress(info.url)||info.url;
     // Already worked out while it played (prepareSoon), or started now; /play waits for it.
     // "wait": YouTube serves a worked-out stream only a few seconds after yt-dlp has it.
-    const answer=await viewer('/prepare',{url}).catch(()=>({}));
+    const answer=await viewer('/prepare',{url,finish:true}).catch(()=>({}));
     return {...common,url,prepared:answer.prepared||'',wait:+answer.wait||0};
   }
   const record=seen.get(tab.id)||{lists:[],subs:[]};
@@ -272,16 +272,67 @@ async function signIn(url,page,tab){
     return signIns.get(tab.id)?.get(video)||'';
   }catch(error){return '';}
 }
+// The page's own picture in the viewer's place, from the press until the viewer has the stream (spot.js says
+// where on the screen it is; the viewer draws that part of the browser window, live).
+let mirrored=null;         // the tab whose picture is up
+let wish=null;             // whether the bar over it was last asked for a pause (true) or for playing (false)
+function mirror(tab,spot,frameId){
+  if(!spot)return;
+  mirrored=tab.id;wish=null;
+  const page={...spot.page,title:(tab.title||'').replace(/^\[Window Video\] /,'')};
+  viewer('/mirror',{...spot,page}).then(answer=>{if(answer&&answer.mirrored)heed(tab.id,frameId,answer.asked);}).catch(()=>{});
+}
+// The viewer's bar over the page's picture works the page's video: do what is clicked there, until the viewer
+// has the video itself.
+async function heed(tabId,frameId,seen){
+  while(mirrored===tabId){
+    let told;
+    try{told=await viewer('/asked',{seen});}catch(error){return;}
+    if(!told||!Array.isArray(told.asks))return;
+    seen=told.seen;
+    for(const what of told.asks){
+      if(what.close){
+        // As a second press: the page has its video back.
+        const tab=await browser.tabs.get(tabId).catch(()=>null);
+        if(tab)await viewerToggle(tab);
+        return;
+      }
+      if('paused' in what)wish=what.paused;
+      const done=(await browser.scripting.executeScript({target:{tabId,frameIds:[frameId]},args:[what],
+        func:what=>window.__fillBrowserMedia&&window.__fillBrowserMedia.holding()?'held':
+          !!(window.__fillBrowserSpot&&window.__fillBrowserSpot.control(what))}).catch(()=>[]))[0]?.result;
+      if(done!=='held')continue;
+      // Stopped in the page already, for the viewer: it is the viewer's to do.
+      if('paused' in what||'volume' in what||'muted' in what)await viewer('/pause',{paused:!!wish,...what}).catch(()=>{});
+      else if(what.time>=0)await viewer('/seek',{time:what.time}).catch(()=>{});
+    }
+    if(!told.up)return;
+  }
+}
+function unmirror(tabId){
+  mirrored=null;
+  viewer('/unmirror').catch(()=>{});
+  // The controls over the page's picture come back.
+  if(tabId!==undefined)inFrames(tabId,null,'settle');
+}
+// A press while the last one is still being worked on takes it back.
+let taking=null;
 async function popOut(tab,automatic){
   if(busy)return {error:'Busy.'};
   busy=true;
+  const take=taking={tabId:tab.id,off:false};
+  // Taken back, nothing still being waited for holds up the next press.
+  const off=new Promise(resolve=>{take.cancel=()=>{take.off=true;resolve({off:true});};});
   try{
-    try{await browser.scripting.executeScript({target:{tabId:tab.id,allFrames:true},files:['viewer.js']});}catch(error){}
+    try{await browser.scripting.executeScript({target:{tabId:tab.id,allFrames:true},files:['spot.js','viewer.js']});}catch(error){}
     const frames=(await inFrames(tab.id,null,'info')).filter(frame=>frame.result);
     frames.sort((a,b)=>(b.result.playing-a.result.playing)||(b.result.area-a.result.area));
     const frame=frames[0], read=Date.now();
     if(!frame)return {error:'No video found on this page.'};
-    const ask=await request(tab,frame);
+    // Pressed somewhere that does not know where the video is (the toolbar button, the page around a frame).
+    if(!automatic&&mirrored!==tab.id)mirror(tab,(await inFrames(tab.id,frame.frameId,'spot'))[0]?.result,frame.frameId);
+    const ask=await Promise.race([request(tab,frame),off]);
+    if(take.off)return {off:true};
     if(ask.error)return ask;
     // A video that is playing keeps playing in the page while the viewer gets it
     // ready a little further on; the page stops when it reaches that moment and the
@@ -289,47 +340,71 @@ async function popOut(tab,automatic){
     const info=frame.result, kind=ask.headers?'list':ask.prepared==='ready'?'ready':'site', started=Date.now();
     const wait=Math.min(ask.wait||0,15);
     delete ask.prepared;delete ask.wait;
-    const target=info.time+((started-read)/1000+wait+Math.min(...leads[kind])+0.3)*(info.rate||1);
-    const smooth=info.playing&&!info.live&&info.time>0&&(!info.duration||info.duration-target>5);
+    let from=info.time+(started-read)/1000*(info.rate||1);
+    if(info.loop&&info.duration)from%=info.duration;
+    const target=aim(from,(wait+Math.min(...leads[kind])+0.3)*(info.rate||1),info);
+    const smooth=info.playing&&!info.live&&info.time>0&&target>0;
     if(smooth){ask.time=target;ask.hold=true;}
+    // A live stream plays on in the page until the viewer has it.
+    if(info.loop)ask.loop=true;
+    const live=info.playing&&info.live;
+    if(live){ask.live=true;ask.hold=true;}
     const before=session;
     let answer;
-    try{answer=await viewer('/play',ask);}
+    const playing=viewer('/play',ask);
+    try{answer=await Promise.race([playing,off]);}
     catch(error){return {error:'The Video Viewer is not running (bin\\video_viewer.exe).'};}
+    if(take.off){playing.then(late=>late.session&&viewer('/stop',{session:late.session})).catch(()=>{});return {off:true};}
     if(answer.error)return {error:answer.error};
     // Whatever the viewer showed before goes back to its page as it was.
     if(before&&!before.detached&&(before.tabId!==tab.id||before.frameId!==frame.frameId))inFrames(before.tabId,before.frameId,'release',{});
-    if(!smooth)await inFrames(tab.id,frame.frameId,'hold');
+    if(!smooth&&!live)await inFrames(tab.id,frame.frameId,'hold',{later:true});
     session={id:answer.session,tabId:tab.id,frameId:frame.frameId,version:answer.version};
     save();watch();poll();
+    // Paused on the bar before the page's video was looked at.
+    if(!smooth&&!live&&wish===true&&mirrored===tab.id)viewer('/pause',{paused:true}).catch(()=>{});
     // Not waited for: a new video in the tab meanwhile takes over from it.
     // Its clock starts after YouTube's wait, so that is not learnt as the time a picture takes.
-    if(smooth)handOver(tab.id,frame.frameId,answer,target,kind,started+wait*1000).catch(()=>{});
+    handOver(tab.id,frame.frameId,answer,smooth?target:null,from,kind,started+wait*1000,live).catch(()=>{}).finally(()=>{if(mirrored===tab.id)mirrored=null;});
     if(!automatic)await flag(tab,'');
     return {active:true};
-  }finally{busy=false;}
+  }finally{busy=false;if(taking===take)taking=null;}
+}
+// The moment `ahead` seconds on from `time` to hand over at: past the end of a video that loops (Shorts), in its
+// next round. 0 when the video is nearly over: it is stopped at once instead.
+function aim(time,ahead,info){
+  const target=time+ahead;
+  if(!info.duration||info.duration-target>(info.loop?2:5))return target;
+  return info.loop&&info.duration>4?Math.max(0.5,target-info.duration):0;
 }
 // The viewer is loading a video the page is still playing: wait for its picture,
 // then stop the page at the moment the viewer is waiting at and let the viewer go.
-async function handOver(tabId,frameId,answer,target,kind,started){
+async function handOver(tabId,frameId,answer,target,from,kind,started,live){
   const mine=()=>session&&session.id===answer.session;
   const page=(name,argument)=>inFrames(tabId,frameId,name,argument).then(results=>results[0]?.result);
   let state=answer;
-  while(mine()&&Date.now()-started<11000&&(state.status==='loading'||(state.status==='playing'&&!state.ready))){
+  while(mine()&&Date.now()-started<25000&&(state.status==='loading'||(state.status==='playing'&&!state.ready))){
     try{state=await viewer('/wait',{version:state.version});}catch(error){return;}
   }
   // Closed or failed meanwhile: the page was never stopped, and watch() does the rest.
   if(!mine()||state.session!==answer.session||!['loading','playing'].includes(state.status)){page('settle');return;}
+  if(target===null){
+    // Not playing in the page (stopped there already), or live: the viewer goes on from here.
+    if(live){const was=await page('hold',{later:true});await viewer('/pause',{paused:!!(was&&was.paused)}).catch(()=>{});}
+    if(mine())await page('cover');
+    return;
+  }
   if(state.ready){
     leads[kind]=[leads[kind][1],Math.min(6,Math.max(0.5,(Date.now()-started)/1000))];
     browser.storage?.local.set({leads}).catch(()=>{});
   }
-  let at=await page('sync',{target});
+  let at=await page('sync',{target,from});
   if(at&&at.late){
     // It took longer than last time and the page is already past that moment: aim again.
-    target=at.time+2*(at.rate||1);
+    from=at.time;
+    target=aim(from,2*(at.rate||1),at)||at.time+2*(at.rate||1);
     await viewer('/seek',{time:target}).catch(()=>{});
-    at=await page('sync',{target});
+    at=await page('sync',{target,from});
     if(at&&at.late)at=await page('sync',{now:true});
   }
   if(!mine()){
@@ -340,7 +415,9 @@ async function handOver(tabId,frameId,answer,target,kind,started){
   // The page stopped somewhere else (paused or moved by hand): the viewer goes there.
   // (A page that moved on to another video is left alone; that one follows by itself.)
   if(at&&!at.changed&&Math.abs(at.time-target)>0.25)await viewer('/seek',{time:at.time}).catch(()=>{});
-  await viewer('/pause',{paused:!!(at&&at.paused)}).catch(()=>{});
+  await viewer('/pause',{paused:!!(at&&at.paused),...(at&&'volume' in at?{volume:at.volume,muted:at.muted}:{})}).catch(()=>{});
+  if(mirrored===tabId)mirrored=null;
+  if(!at||!at.changed)await page('cover');
   if(at&&at.changed){
     // The page went on to another video during the hand-over: that one follows now.
     const tab=await browser.tabs.get(tabId).catch(()=>null);
@@ -385,19 +462,23 @@ async function watch(){
 async function viewerToggle(tab){
   await ready;
   // Leave window fill first if the tab is in it (from before the viewer was used).
+  if(taking&&taking.tabId===tab.id){taking.cancel();unmirror(tab.id);return;}
   const filled=await browser.scripting.executeScript({target:{tabId:tab.id},
     func:()=>!!(window.__fillBrowserController&&window.__fillBrowserController.active)}).catch(()=>[]);
-  if(filled[0]?.result)return fill(tab);
+  if(filled[0]?.result){unmirror(tab.id);return fill(tab);}
   if(session&&session.tabId===tab.id){
     // Pressed again: the page takes its video back and carries on from there.
     const current=session;
     session=null;save();
     const state=await viewer('/stop').catch(()=>({}));
     if(!current.detached)await inFrames(current.tabId,current.frameId,'release',{time:state.time,play:true});
+    else inFrames(current.tabId,null,'settle');
     return;
   }
   const result=await popOut(tab,false);
+  if(result.off)return;
   if(result.error){
+    unmirror(tab.id);
     // The viewer cannot take it: fill the browser window instead, as before.
     await fill(tab,true);
     await flag(tab,result.error);
@@ -461,6 +542,14 @@ browser.runtime.onMessage.addListener((message,sender)=>{
   if(!sender.tab)return;
   const tab=sender.tab;
   if(message.type==='fill-browser-mode')return mode();
+  if(message.type==='fill-browser-awake')return;
+  if(message.type==='fill-browser-spot'){
+    // The page's picture has moved; out of sight, there is none to show.
+    if(mirrored!==tab.id)return;
+    if(message.spot)viewer('/mirror',{...message.spot,follow:true}).catch(()=>{});
+    else viewer('/unmirror').catch(()=>{});
+    return;
+  }
   if(message.type==='fill-browser-viewer'){
     if(message.event==='playing'||message.event==='present')prepareSoon(tab,sender.url||tab.url,sender.frameId);
     if(message.event==='present')return;
@@ -490,6 +579,8 @@ browser.runtime.onMessage.addListener((message,sender)=>{
     const now=Date.now();
     if(now-(lastToggle.get(tab.id)||0)<700)return;
     lastToggle.set(tab.id,now);
+    // First of all, before anything is asked of the page: its picture goes up.
+    if(message.spot&&!taking&&!(session&&session.tabId===tab.id))mirror(tab,message.spot,sender.frameId);
     return viewerToggle(tab);
   });
 });

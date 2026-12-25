@@ -9,17 +9,26 @@
   let viewerMode = false;
   try {
     const asked = browser.runtime.sendMessage({type: 'fill-browser-mode'});
-    if (asked) asked.then(chosen => { viewerMode = chosen === 'viewer'; }).catch(() => {});
+    if (asked) asked.then(chosen => { window.__fillBrowserViewerMode = viewerMode = chosen === 'viewer'; }).catch(() => {});
   } catch (e) {}
   try { browser.storage.onChanged.addListener(() => {
-    browser.runtime.sendMessage({type: 'fill-browser-mode'}).then(chosen => { viewerMode = chosen === 'viewer'; }, () => {});
+    browser.runtime.sendMessage({type: 'fill-browser-mode'}).then(chosen => { window.__fillBrowserViewerMode = viewerMode = chosen === 'viewer'; }, () => {});
   }); } catch (e) {}
   const big = v => { const r = v.getBoundingClientRect(); return r.width > 120 && r.height > 80; };
   const holdsVideo = el => el instanceof Element &&
     (el instanceof HTMLVideoElement ? big(el) : [...el.querySelectorAll('video')].some(big));
+  const spot = () => { try { return window.__fillBrowserSpot.begin(); } catch (e) { return null; } };
   const send = () => {
-    try { const sent = browser.runtime.sendMessage({type: 'fill-browser-command', command: 'toggle'}); if (sent) sent.catch(() => {}); } catch (e) {}
+    try { const sent = browser.runtime.sendMessage({type: 'fill-browser-command', command: 'toggle', spot: viewerMode && spot()}); if (sent) sent.catch(() => {}); } catch (e) {}
   };
+  // The background script is unloaded when idle, and waking it takes longer than the hand-over does: it is
+  // kept up while a video plays in a page that is on screen.
+  setInterval(() => {
+    if (!viewerMode || document.visibilityState !== 'visible') return;
+    if ([...document.querySelectorAll('video')].some(v => !v.paused && !v.ended && big(v))) {
+      try { browser.runtime.sendMessage({type: 'fill-browser-awake'}).catch(() => {}); } catch (e) {}
+    }
+  }, 15000);
   // Stopped before it happens: the page's requestFullscreen is answered here, so the
   // screen does not flash to fullscreen and back.
   try {

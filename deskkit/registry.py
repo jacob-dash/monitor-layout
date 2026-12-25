@@ -45,15 +45,17 @@ TITLES = {
 # Keys and buttons taken system-wide, and by whom. A key listed here does not reach other programs while its
 # owner runs. Nothing in this folder may claim a key that is not listed; add it first.
 KEYS = {
+    # F14-F17 are on no keyboard. The Stream Deck plugin (rust/src/bin/stream_deck.rs) hands the helpers the same
+    # message directly, by window or thread, because key presses from the deck did not always arrive (2026-12-23).
     'Pause': 'media_pause_key (bin exe or .py): play or pause the current media',
-    'Scroll Lock': 'MonitorPrivacy.exe: black out Messenger Dock',
-    'Home': 'MonitorPrivacy.exe: black out the Stream Wall (M2 in SteelSeries GG)',
-    'End': 'MonitorPrivacy.exe: black out the Market Wall (M5)',
-    'Page Down': 'MonitorPrivacy.exe: black out every monitor',
-    'Page Up': 'screen_translate.py: select a region to translate',
-    'Alt+Page Up': 'screen_translate.py: translate the last image again',
-    'Alt+Shift+Page Up': 'screen_translate.py: translate the clipboard image, or open the popup to drop one',
-    'F24': "Nova: her mic key, pressed for you by Mouse Button 5",
+    'F14': 'MonitorPrivacy.exe: black out Messenger Dock',
+    'F15': 'MonitorPrivacy.exe: black out the Stream Wall',
+    'F16': 'MonitorPrivacy.exe: black out the Market Wall',
+    'F17': 'MonitorPrivacy.exe: black out every monitor',
+    'Scroll Lock': 'screen_translate.py: select a region to translate',
+    'Alt+Scroll Lock': 'screen_translate.py: translate the last image again',
+    'Alt+Shift+Scroll Lock': 'screen_translate.py: translate the clipboard image, or open the popup to drop one',
+    'F24': "Nova: her mic key, claimed only when she runs on the desktop; Mouse Button 5 presses it then",
     'Mouse Button 5': "nova_mic_button (bin exe or .py): Nova's mic on and off, while she runs",
     'Mouse Button 4': "librewolf_mute (bin exe): press Hang up, else Call now, in the Market Wall's calling tool while it shows; else mute the Video Viewer only, or the music window's player when no video has sound and a song plays",
     'Alt+Shift+V': 'Fill Browser Video add-on: video to the Video Viewer, or fill the window (in the browser only)',

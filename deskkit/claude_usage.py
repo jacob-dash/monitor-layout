@@ -7,6 +7,7 @@ import os
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime
 from pathlib import Path
 
 URL = 'https://api.anthropic.com/api/oauth/usage'
@@ -82,3 +83,26 @@ def fetch(timeout=15):
     if not found:
         raise UsageError('No weekly limits on this plan', retry=1800)
     return found
+
+
+def reset_words(resets, now=None):
+    """When a limit starts afresh, in local time: "Sun 3 PM", or only the time when that is today."""
+    try:
+        at = datetime.fromisoformat(str(resets)).astimezone()
+    except ValueError:
+        return ''
+    clock = (at.strftime('%I:%M %p') if at.minute else at.strftime('%I %p')).lstrip('0')
+    return clock if at.date() == (now or datetime.now().astimezone()).date() else f'{at:%a} {clock}'
+
+
+def share(path, found, error, at):
+    """Leave the figures where the Stream Deck reads them, so one check serves both. at: when they were good."""
+    told = dict(at=at, error=error, limits=[dict(name=limit['label'].capitalize(), left=max(0, min(100, 100-limit['percent'])),
+                                                 resets=reset_words(limit['resets'])) for limit in found or []])
+    path = Path(path)
+    try:
+        temp = path.with_suffix('.tmp')
+        temp.write_text(json.dumps(told), encoding='utf-8')
+        temp.replace(path)
+    except OSError:
+        pass  # next time

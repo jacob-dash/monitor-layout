@@ -9,7 +9,9 @@
     (location.hostname==='beta.0neko.cc' ? ',.player button[aria-label="Enter fullscreen"],.player button[aria-label="Exit fullscreen"]' : '')+
     // anilast's own player: one "Fullscreen" button in its control bar for both entering and leaving.
     (/(^|\.)anilast\.xyz$/.test(location.hostname) ? ',.aspect-video.select-none button[aria-label="Fullscreen"]' : '');
-  const send=command=>browser.runtime.sendMessage({type:'fill-browser-command',command}).catch(()=>{});
+  // A press that goes to the Video Viewer says at once where the video is (spot.js).
+  const where=command=>{try{return command==='toggle'&&window.__fillBrowserViewerMode?window.__fillBrowserSpot.begin():null;}catch(error){return null;}};
+  const send=command=>browser.runtime.sendMessage({type:'fill-browser-command',command,spot:where(command)}).catch(()=>{});
   const intercept=(event,command='toggle')=>{
     event.preventDefault();event.stopImmediatePropagation();send(command);
   };

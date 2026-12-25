@@ -50,5 +50,19 @@ class Token(unittest.TestCase):
             claude_usage.read_token(Path(tempfile.mkdtemp()) / 'none.json')
 
 
+class Shared(unittest.TestCase):
+    def test_the_deck_reads_what_the_strip_found(self):
+        from datetime import datetime
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'limits.json'
+            soon = datetime(2026, 12, 27, 15).astimezone()
+            claude_usage.share(path, [dict(label='FABLE', percent=6, resets=soon.isoformat())], None, 5.0)
+            self.assertEqual(json.loads(path.read_text()), dict(at=5.0, error=None, limits=[dict(name='Fable', left=94, resets='Sun 3 PM')]))
+            claude_usage.share(path, None, 'Usage check offline', 0.0)  # nothing found yet
+            self.assertEqual(json.loads(path.read_text())['limits'], [])
+        self.assertEqual(claude_usage.reset_words(soon.isoformat(), soon), '3 PM')
+        self.assertEqual(claude_usage.reset_words(None), '')
+
+
 if __name__ == '__main__':
     unittest.main()
