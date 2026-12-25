@@ -94,7 +94,12 @@ class Mouse:
 
 
 def cases(window, picture):
-    ask = lambda script: wallwindow.run_script(window, script)
+    def ask(script):
+        begun = time.monotonic()
+        answer = wallwindow.run_script(window, script)
+        if answer is None and time.monotonic()-begun > 1.9:
+            print(f'       (no answer from the page in 2 s: {script[:60]})', flush=True)
+        return answer
     mouse = Mouse(window)
     order = lambda: ask('[...grid.children].map(e => e.dataset.symbol)')
     saved = lambda: [entry['symbol'] for entry in json.loads(wall.STATE.read_text(encoding='utf-8'))['symbols']]
@@ -122,7 +127,7 @@ def cases(window, picture):
     wall.save()
 
     hold('A', 'E')
-    check('in a drag the card in hand and the one it lands on are marked', marks() == ['A', 'E'], marks())
+    check('in a drag the card in hand and the one it lands on are marked', (seen := marks()) == ['A', 'E'], seen)
     a, e = middle('A'), middle('E')
     check('the card follows the mouse', abs(a[0]-e[0]) < 2 and abs(a[1]-e[1]) < 2, (a, e))
     if picture:
@@ -133,7 +138,7 @@ def cases(window, picture):
     check('prices go on during a drag, on the card in hand too', until(lambda: (price('A'), price('C')) == ('123.45', '234.56'), 3), (price('A'), price('C')))
     ask('poll(true)')
     time.sleep(0.5)
-    check('a redraw in the middle leaves the drag as it was', marks() == ['A', 'E'], marks())
+    check('a redraw in the middle leaves the drag as it was', (seen := marks()) == ['A', 'E'], seen)
     mouse.release()
     check('the two swap places', until(lambda: order() == list('EBCDAFGHI')) and until(still), (order(), saved()))
     check('the new order is saved', saved() == list('EBCDAFGHI'), saved())
@@ -145,7 +150,7 @@ def cases(window, picture):
     mouse.move(x, y), mouse.press(), mouse.release()
     nothing('a click changes nothing')
     mouse.press(), mouse.move(x+4, y+4, 4)
-    check('a small movement starts no drag', marks() == [None, None], marks())
+    check('a small movement starts no drag', (seen := marks()) == [None, None], seen)
     mouse.release()
     nothing('nor does letting go after it')
     hold('B', 'F')
@@ -155,7 +160,7 @@ def cases(window, picture):
     nothing('and letting go afterwards changes nothing')
     for where, spot in (('the movers', '[innerWidth-40, innerHeight/2]'), ('the strip', '[300, 12]'), ('outside the window', '[innerWidth/2, innerHeight+200]')):
         hold('B', 'F'), mouse.move(*ask(spot))
-        check(f'over {where} no card is marked as the landing', marks() == ['B', None], marks())
+        check(f'over {where} no card is marked as the landing', (seen := marks()) == ['B', None], seen)
         mouse.release()
         nothing(f'letting go over {where} changes nothing')
     hold('B', 'F'), mouse.move(*middle('C')), mouse.move(x, y), mouse.release()
@@ -175,7 +180,7 @@ def cases(window, picture):
 
     hold('B', 'F')
     wall.act(dict(do='remove', symbol='F'))
-    check('the landing card removed meanwhile: it is no landing any more', until(lambda: 'F' not in order() and marks()[1] != 'F'), (order(), marks()))
+    check('the landing card removed meanwhile: the drag ends', until(lambda: 'F' not in order() and still()), (order(), marks()))
     mouse.key('Escape', 27), mouse.release()
     wall.act(dict(do='add', symbol='F', name='F'))
     until(lambda: 'F' in order())
@@ -195,7 +200,7 @@ def cases(window, picture):
     Handler.slow = 0.6
     hold('E', 'G'), mouse.release()
     time.sleep(0.2)
-    check('with a slow answer the card waits where it was let go', marks() == ['E', 'G'], marks())
+    check('with a slow answer the card waits where it was let go', (seen := marks()) == ['E', 'G'], seen)
     check('and is swapped when it comes', until(lambda: order() == list('GCDAEHIF') and still()), order())
     Handler.slow = 0
     for n in range(12):   # many quick ones: page and server must end up agreeing

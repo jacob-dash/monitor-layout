@@ -562,7 +562,7 @@ grid.addEventListener('contextmenu', (event) => {
 // gone DRAG_FROM pixels with the button down, so a click with an unsteady hand is still a click. Prices go on
 // moving meanwhile, and a redraw of the tiles picks the drag up again (holdDrag).
 const DRAG_FROM = 8;
-let drag = null;   // {symbol, x, y: where it was pressed, dx, dy: how far it is, place: its place in the grid, over: the tile it would swap with, id: the pointer, on: past DRAG_FROM, saving}
+let drag = null;   // {symbol, x, y: where it was pressed, dx, dy: how far it is, place: its place in the grid, count: of how many, over: the tile it would swap with, id: the pointer, on: past DRAG_FROM, saving}
 const place = (symbol) => [...grid.children].findIndex((el) => el.dataset.symbol === symbol);
 function markDrag() {
   for (const el of grid.children) {
@@ -573,8 +573,8 @@ function markDrag() {
   }
 }
 function holdDrag() {
-  // The cards changed under the drag (the control page): the one in hand is gone or stands elsewhere.
-  if (place(drag.symbol) !== drag.place) return endDrag();
+  // The cards changed under the drag (the control page): the one in hand is gone or stands elsewhere, or the grid may have other columns.
+  if (place(drag.symbol) !== drag.place || grid.children.length !== drag.count) return endDrag();
   if (drag.over && place(drag.over) < 0) drag.over = null;
   markDrag();
 }
@@ -595,11 +595,11 @@ async function drop() {
   try {
     const reply = await fetch('/api/action', {method: 'POST', body: JSON.stringify({do: 'swap', symbol, with: over}), signal: AbortSignal.timeout(5000)});
     const answer = await reply.json().catch(() => ({}));
-    if (reply.ok) order = answer.symbols; else problem = answer.error || 'The cards could not be swapped.';
+    if (reply.ok) order = Array.isArray(answer.symbols) ? answer.symbols : []; else problem = answer.error || 'The cards could not be swapped.';
   } catch (error) { problem = 'The wall did not answer. Try again in a moment.'; }
   if (order) {
     drawn = asked;   // a board asked for before this still has the old order
-    for (const entry of order) { const el = element(entry.symbol); if (el) grid.append(el); }
+    for (const entry of order) { const el = element(entry?.symbol); if (el) grid.append(el); }
   }
   if (drag === mine) endDrag();
   if (problem) sayProblem(problem);
@@ -608,7 +608,8 @@ async function drop() {
 grid.addEventListener('pointerdown', (event) => {
   const symbol = event.target.closest?.('.tile[data-symbol]')?.dataset.symbol;
   if (drag?.saving || !symbol || event.button !== 0 || event.pointerType !== 'mouse') return;
-  drag = {symbol, x: event.clientX, y: event.clientY, dx: 0, dy: 0, place: place(symbol), over: null, id: event.pointerId, on: false, saving: false};
+  endDrag();   // one whose end was never heard of
+  drag = {symbol, x: event.clientX, y: event.clientY, dx: 0, dy: 0, place: place(symbol), count: grid.children.length, over: null, id: event.pointerId, on: false, saving: false};
 });
 addEventListener('pointermove', (event) => {
   if (!drag || drag.saving || event.pointerId !== drag.id) return;

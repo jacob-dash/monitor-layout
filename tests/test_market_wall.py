@@ -191,7 +191,16 @@ class Actions(unittest.TestCase):
         wall.STATE.write_text(json.dumps(dict(dense=True, strip=True, symbols=[])), encoding='utf-8')
         self.assertEqual(self.restart(), [])
 
-    def test_the_spare_copy_is_written_when_the_cards_change_only(self):
+    def test_the_spare_copy_keeps_up_with_everything_chosen(self):
+        wall.STATE.write_text(json.dumps(dict(range='1D', symbols=[dict(symbol='AMD', name='')])), encoding='utf-8')
+        cards = self.restart()                                    # an old file, brought up to date
+        wall.act(dict(do='site', name='CRM', url='https://crm.example.com/'))
+        wall.STATE.write_text('nonsense', encoding='utf-8')
+        self.assertEqual((self.restart(), wall.state['site']['name']), (cards, 'CRM'))
+        wall.STATE.unlink()
+        self.assertEqual(self.restart(), cards)
+
+    def test_the_spare_copy_is_not_written_at_a_change_of_view(self):
         self.swapped()
         before = wall.spare().read_bytes()
         wall.act(dict(do='view', view='nova'))
