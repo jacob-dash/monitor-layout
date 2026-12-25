@@ -13,6 +13,7 @@ import queue
 import struct
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -43,6 +44,7 @@ APPS = {
     'exodus': dict(program=EXODUS, taskbar=False, keys=True),
     'obs': dict(program=OBS, taskbar=False, keys=False),
 }
+SHOWN = ('wall', 'nova', 'status', 'site', 'music', *APPS)  # the views
 # The music button: the music site's player in a window of its own over the chart tiles, like the site window
 # (run_site), signed in once and kept. It goes on playing behind the charts; its window says what is playing
 # (/api/playing) as it changes and once a second, and the wall's button passes play/pause on to it (/api/music).
@@ -579,8 +581,81 @@ def search(query):
                  kind=(item.get('quoteType') or '').title(), exchange=item.get('exchDisp') or '')
             for item in found.get('quotes', []) if item.get('symbol')]
 
+kept = dict(cards=None)  # which cards the spare copy of the settings holds
+
+def spare():
+    """A second copy of the settings, for a start that finds the first one damaged."""
+    return STATE.with_name(STATE.stem+'.backup.json')
+
 def save():
     store.save_json(STATE, state)
+    cards = (STATE, state.get('board'))
+    if kept['cards'] != cards:  # after the first save of a run and a change of the cards, not at every change of view
+        try:
+            store.save_json(spare(), state)
+            kept['cards'] = cards
+        except OSError:
+            pass  # the settings themselves are saved
+
+def cards_in(saved):
+    """The cards in a settings file, in their order, and whether every one of them could be read."""
+    listed = saved.get('symbols') if isinstance(saved, dict) else None
+    if not isinstance(listed, list):
+        return [], False
+    cards, whole = {}, True
+    for entry in listed:
+        if isinstance(entry, dict) and isinstance(entry.get('symbol'), str) and entry['symbol'].strip():
+            # (ranges used to be kept per symbol; the wall has one now)
+            cards.setdefault(entry['symbol'], dict(symbol=entry['symbol'], name=entry['name'] if isinstance(entry.get('name'), str) else ''))
+        else:
+            whole = False
+    return list(cards.values()), whole
+
+def load():
+    """Take over the saved settings. What cannot be read is left out, the cards then come from the spare copy,
+    and the damaged file is put aside: it must neither stop the wall nor empty it."""
+    saved, copy = store.load_json(STATE), store.load_json(spare())
+    if saved is None and copy is None and not STATE.exists():
+        return  # the first start
+    (cards, whole), (copied, copy_whole) = cards_in(saved), cards_in(copy)
+    if not whole:
+        if copy_whole or len(copied) > len(cards):
+            cards = copied
+        elif not cards:
+            cards = state['symbols']
+        try:
+            shutil.copyfile(STATE, STATE.with_name(STATE.stem+'.damaged.json'))
+        except OSError:
+            pass
+    # A damaged file's own settings go over those of the spare copy.
+    sources = [found for found in ((saved,) if whole else (copy, saved)) if isinstance(found, dict)]
+    number = lambda value: isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    usable = dict(version=lambda value: type(value) is int, board=lambda value: type(value) is int,
+                  range=lambda value: isinstance(value, str) and value in RANGES,
+                  view=lambda value: isinstance(value, str) and value in SHOWN,
+                  site=lambda value: isinstance(value, dict) and isinstance(value.get('url'), str),
+                  shown=lambda value: isinstance(value, dict) and all(number(at) for at in value.values()))
+    if sources and whole:
+        for key in ('dense', 'strip'):
+            state.pop(key, None)  # an old file is without them: see below
+    for source in sources:
+        state.update({key: value for key, value in source.items() if key not in usable or usable[key](value)})
+    state['symbols'] = cards
+    state.pop('room', None)  # the strip used to shrink to the room Exodus left
+    if not state.get('strip'):
+        # One-time: futures, VIX, yields, gold and oil moved to the strip, and the index funds they
+        # duplicate went with them, leaving room for larger chart tiles.
+        moved = {symbol for symbol, _ in STRIP} - {'BTC-USD'} | {'DIA', 'IWM', 'SOL-USD', 'EURUSD=X'}
+        state['symbols'] = [entry for entry in state['symbols'] if entry['symbol'] not in moved]
+        state['strip'] = True
+        save()
+    if not state.get('dense'):
+        # One-time: the wall grew from 8 large tiles to a dense grid; fill it out.
+        have = {entry['symbol'] for entry in state['symbols']}
+        state['symbols'] += [dict(symbol=symbol, name=name) for symbol, name in DEFAULT if symbol not in have]
+        state['symbols'] = state['symbols'][:MAX_SYMBOLS]
+        state['dense'] = True
+        save()
 
 ending = threading.Event()  # set when the wall is ending, however it ends: follow_app gives the windows back
 
@@ -1252,11 +1327,17 @@ def act(request):
             if not all(isinstance(n, int) and 0 <= n < len(symbols) for n in (start, end)):
                 raise ValueError('Unknown position.')
             symbols.insert(end, symbols.pop(start))
+        elif do == 'swap':  # a tile dragged onto another one: the two change places
+            places = [next((n for n, shown in enumerate(symbols) if shown['symbol'] == request.get(key)), None) for key in ('symbol', 'with')]
+            if None in places or places[0] == places[1]:
+                raise ValueError('One of the two cards is no longer on the wall.')
+            one, other = places
+            symbols[one], symbols[other] = symbols[other], symbols[one]
         elif do == 'range' and request.get('range') in RANGES:
             state['range'] = request['range']  # one range for the whole wall
         elif do in APPS:
             state['view'] = do  # that app's window over the chart tiles
-        elif do == 'view' and request.get('view') in ('wall', 'nova', 'status', 'site', 'music', *APPS):
+        elif do == 'view' and request.get('view') in SHOWN:
             if request['view'] == 'site' and not (state.get('site') or {}).get('url'):
                 raise ValueError('No site is set. Add its address on the control page.')
             state['view'] = request['view']  # what the window shows: the charts, Nova's page over them, the status page in their place, or a window over them
@@ -1283,9 +1364,15 @@ def act(request):
             raise ValueError('Unknown action.')
         left_view(before)
         state['version'] += 1
-        if do in ('add', 'replace', 'remove', 'move', 'range'):
+        if do in ('add', 'replace', 'remove', 'move', 'swap', 'range'):
             state['board'] = state['version']  # the tiles are drawn anew for these, not for a change of view
-        save()
+        try:
+            save()
+        except OSError:
+            if do != 'swap':
+                raise
+            symbols[one], symbols[other] = symbols[other], symbols[one]  # an order that would be gone at the next start is not shown
+            raise ValueError('The new order could not be saved.')
         view, version, full = state.get('view'), state['version'], bool(state.get('full'))
     nudge()
     if view != before or do == 'full':
@@ -1422,27 +1509,7 @@ def main():
     STOP.unlink(missing_ok=True)
     followers = [threading.Thread(target=follow_app, args=(view,), daemon=True) for view in APPS]
     try:
-        if STATE.exists():
-            saved = json.loads(STATE.read_text(encoding='utf-8'))
-            if isinstance(saved.get('symbols'), list) and saved.get('range') in RANGES:
-                state.update(saved)
-                state.pop('room', None)  # the strip used to shrink to the room Exodus left
-                for entry in state['symbols']:
-                    entry.pop('range', None)  # ranges used to be kept per symbol; the wall has one now
-                if not saved.get('strip'):
-                    # One-time: futures, VIX, yields, gold and oil moved to the strip, and the index funds they
-                    # duplicate went with them, leaving room for larger chart tiles.
-                    moved = {symbol for symbol, _ in STRIP} - {'BTC-USD'} | {'DIA', 'IWM', 'SOL-USD', 'EURUSD=X'}
-                    state['symbols'] = [entry for entry in state['symbols'] if entry['symbol'] not in moved]
-                    state['strip'] = True
-                    save()
-                if not saved.get('dense'):
-                    # One-time: the wall grew from 8 large tiles to a dense grid; fill it out.
-                    have = {entry['symbol'] for entry in state['symbols']}
-                    state['symbols'] += [dict(symbol=symbol, name=name) for symbol, name in DEFAULT if symbol not in have]
-                    state['symbols'] = state['symbols'][:MAX_SYMBOLS]
-                    state['dense'] = True
-                    save()
+        load()
         server = ThreadingHTTPServer(('127.0.0.1', PORT), Handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         for follower in followers:

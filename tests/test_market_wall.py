@@ -16,6 +16,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import market_wall as wall  # noqa: E402
 
+FRESH = copy.deepcopy(wall.state)  # as the program starts, before any file is read
+
 
 def bar(n, price=100.0, volume=10):
     """One five-minute bar: open, high, low, close, time, volume."""
@@ -98,6 +100,104 @@ class Actions(unittest.TestCase):
             with self.assertRaises(ValueError):
                 wall.act(dict(wrong, do='replace'))
         self.assertEqual(wall.state['version'], 2)
+
+    def order(self):
+        return [entry['symbol'] for entry in wall.state['symbols']]
+
+    def test_two_cards_swap_places_and_the_others_stay(self):
+        wall.state['symbols'] = [dict(symbol=symbol, name=symbol.lower()) for symbol in 'ABCDE']
+        wall.act({'do': 'swap', 'symbol': 'B', 'with': 'E'})
+        self.assertEqual(self.order(), list('AECDB'))
+        self.assertEqual(wall.state['symbols'][1], dict(symbol='E', name='e'))  # the name goes along
+        self.assertEqual(wall.state['board'], wall.state['version'])            # the page draws its tiles anew
+        wall.act({'do': 'swap', 'symbol': 'B', 'with': 'E'})
+        self.assertEqual(self.order(), list('ABCDE'))
+
+    def test_a_swap_with_a_card_that_is_gone_changes_nothing(self):
+        wall.state['symbols'] = [dict(symbol=symbol, name='') for symbol in 'ABC']
+        for wrong in ({'symbol': 'A', 'with': 'X'}, {'symbol': 'X', 'with': 'A'}, {'symbol': 'A', 'with': 'A'}, {'symbol': 'A'}, {}):
+            with self.assertRaises(ValueError):
+                wall.act(dict(wrong, do='swap'))
+        self.assertEqual((self.order(), wall.state['version']), (list('ABC'), 1))
+        self.assertFalse(wall.STATE.exists())
+
+    def restart(self):
+        """What a new start of the wall makes of the files."""
+        wall.state.clear()
+        wall.state.update(copy.deepcopy(FRESH))
+        wall.load()
+        return self.order()
+
+    def swapped(self):
+        wall.state.update(dense=True, strip=True, symbols=[dict(symbol=symbol, name='') for symbol in 'ABCD'], range='5D',
+                          site=dict(name='Work', url='https://example.com/'))
+        wall.act({'do': 'swap', 'symbol': 'A', 'with': 'D'})
+
+    def test_the_new_order_is_there_after_a_restart(self):
+        self.swapped()
+        self.assertEqual(self.restart(), list('DBCA'))
+        self.assertEqual((wall.state['range'], wall.state['site']['name']), ('5D', 'Work'))
+
+    def test_a_first_start_shows_the_default_cards(self):
+        self.assertEqual(self.restart(), [symbol for symbol, _ in wall.DEFAULT])
+
+    def test_a_damaged_file_neither_stops_the_wall_nor_loses_cards(self):
+        for damage in ('', '{"version": 3, "symb', '[]', 'null', '{"symbols": "A"}', '{"symbols": [{"symbol": "A"}, 7, {"symbol": null}]}'):
+            with self.subTest(damage):
+                self.swapped()
+                order = self.order()
+                wall.STATE.write_text(damage, encoding='utf-8')
+                self.assertEqual(self.restart(), order)
+                self.assertEqual(wall.STATE.with_name('state.damaged.json').read_text(encoding='utf-8'), damage)
+
+    def test_with_the_spare_copy_gone_too_what_can_be_read_is_kept(self):
+        wall.STATE.write_text(json.dumps(dict(dense=True, strip=True, symbols=[dict(symbol='A', name=5), 7, dict(symbol='B', range='1Y'), dict(symbol='A')])), encoding='utf-8')
+        self.assertEqual(self.restart(), ['A', 'B'])
+        self.assertEqual(wall.state['symbols'], [dict(symbol='A', name=''), dict(symbol='B', name='')])
+        wall.STATE.write_text('nonsense', encoding='utf-8')
+        wall.spare().unlink(missing_ok=True)
+        self.assertEqual(self.restart(), [symbol for symbol, _ in wall.DEFAULT])
+
+    def test_a_setting_of_the_wrong_kind_costs_only_itself(self):
+        wall.STATE.write_text(json.dumps(dict(dense=True, strip=True, symbols=[dict(symbol='B', name=''), dict(symbol='A', name='')], version='x', board=None,
+                                              range='7W', view=['wall'], site='https://example.com/', shown=dict(wall='x'), full=True)), encoding='utf-8')
+        self.assertEqual(self.restart(), ['B', 'A'])
+        self.assertEqual((wall.state['version'], wall.state['range'], wall.state['full']), (1, '1D', True))
+        for key in ('view', 'site', 'shown', 'board'):
+            self.assertNotIn(key, wall.state)
+        wall.act({'do': 'swap', 'symbol': 'A', 'with': 'B'})
+        self.assertEqual(self.restart(), ['A', 'B'])
+
+    def test_a_wall_from_before_the_strip_is_still_brought_up_to_date(self):
+        wall.STATE.write_text(json.dumps(dict(range='1D', symbols=[dict(symbol='^VIX', name=''), dict(symbol='AMD', name='')])), encoding='utf-8')
+        self.assertEqual(self.restart(), ['AMD', *(symbol for symbol, _ in wall.DEFAULT)])
+        self.assertEqual(self.restart(), ['AMD', *(symbol for symbol, _ in wall.DEFAULT)])  # once
+
+    def test_an_order_that_cannot_be_saved_is_not_shown(self):
+        self.swapped()
+        with patch.object(wall.store, 'save_json', side_effect=PermissionError('open elsewhere')), self.assertRaises(ValueError):
+            wall.act({'do': 'swap', 'symbol': 'B', 'with': 'C'})
+        self.assertEqual(self.order(), list('DBCA'))
+        self.assertEqual(self.restart(), list('DBCA'))
+
+    def test_a_file_somebody_is_reading_is_saved_a_moment_later(self):
+        self.swapped()
+        reader = open(wall.STATE, encoding='utf-8')
+        threading.Timer(0.06, reader.close).start()
+        wall.act({'do': 'swap', 'symbol': 'B', 'with': 'C'})
+        self.assertEqual(self.restart(), list('DCBA'))
+
+    def test_a_wall_with_no_cards_stays_empty(self):
+        wall.STATE.write_text(json.dumps(dict(dense=True, strip=True, symbols=[])), encoding='utf-8')
+        self.assertEqual(self.restart(), [])
+
+    def test_the_spare_copy_is_written_when_the_cards_change_only(self):
+        self.swapped()
+        before = wall.spare().read_bytes()
+        wall.act(dict(do='view', view='nova'))
+        self.assertEqual(wall.spare().read_bytes(), before)
+        wall.act(dict(do='remove', symbol='A'))
+        self.assertEqual([entry['symbol'] for entry in json.loads(wall.spare().read_bytes())['symbols']], list('DBC'))
 
     def test_range(self):
         wall.act(dict(do='range', range='12H'))

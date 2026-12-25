@@ -133,7 +133,7 @@ function render(data) {
   ranges = data.ranges;
   document.getElementById('empty')?.remove();
   tiles.clear();
-  if (!count) { grid.style.gridTemplateColumns = grid.style.gridTemplateRows = '1fr'; grid.innerHTML = '<div id="empty">No symbols yet. Add some from the Markets tab of NewsMap\'s Desktop panel.</div>'; return; }
+  if (!count) { endDrag(); grid.style.gridTemplateColumns = grid.style.gridTemplateRows = '1fr'; grid.innerHTML = '<div id="empty">No symbols yet. Add some from the Markets tab of NewsMap\'s Desktop panel.</div>'; return; }
   // As square a grid as the count allows on a 16:9 tile: 1, 2, 3, 4, 5, then 6 columns.
   const columns = count <= 1 ? 1 : count <= 4 ? 2 : count <= 9 ? 3 : count <= 16 ? 4 : count <= 20 ? 5 : 6;
   grid.style.gridTemplateColumns = `repeat(${columns}, 1fr)`;
@@ -148,12 +148,14 @@ function render(data) {
     </div></div>`;
   }).join('');
   markPicked();
+  if (drag?.on) return holdDrag();
   if (pointer) readout(document.elementFromPoint(...pointer), pointer[0]);  // keep the read-out under a resting mouse
 }
 const element = (symbol) => [...grid.children].find((el) => el.dataset.symbol === symbol);
-let version = -1, polling = null;
+let version = -1, polling = null, asked = 0, drawn = 0;
 async function poll(soon) {
-  try { const data = await (await fetch('/api/board' + (peeks?.size ? '?peek=' + encodeURIComponent([...peeks].map(([symbol, peek]) => `${symbol}:${peek.range}`).join(',')) : ''))).json(); version = data.version; render(data); } catch (error) { /* server restarting */ }
+  const mine = ++asked;   // an answer that comes in after a newer one is dropped: its cards may stand in the old order
+  try { const data = await (await fetch('/api/board' + (peeks?.size ? '?peek=' + encodeURIComponent([...peeks].map(([symbol, peek]) => `${symbol}:${peek.range}`).join(',')) : ''))).json(); if (mine > drawn) { drawn = mine; version = data.version; render(data); } } catch (error) { /* server restarting */ }
   if (!soon) { clearTimeout(polling); polling = setTimeout(poll, 15000); }
 }
 // A change made on the control page shows at once rather than at the next refresh.
@@ -234,7 +236,7 @@ if (!PREVIEW) { setInterval(tendNova, 3000); tendNova(); }
 // told: the server said so, and is not told back (an echo could undo a newer change, with the dial turning fast).
 function put(next, told) {
   view = next;
-  if (next !== 'wall') closePicker();
+  if (next !== 'wall') { closePicker(); endDrag(); }
   siteButton.classList.toggle('on', next === 'site');
   musicButton.classList.toggle('on', next === 'music');
   musicTitle();
@@ -258,16 +260,19 @@ function setFull(on) {
   document.body.classList.toggle('full', full);
   tellNova();
 }
+function sayProblem(text) {
+  swapNote.textContent = text;
+  swapNote.hidden = false;
+  clearTimeout(swapNote.hide);
+  swapNote.hide = setTimeout(() => { swapNote.hidden = true; }, 5000);
+}
 function show(next, asked, told) {
   if (next === view) return;
   if (next === 'nova' && !(loadedAt && (alive() || up))) {
     // Her page is not there to show. When the saved view asked for her (a restart, or her own start-up),
     // leave it asking: the next check tries again. A click says why.
     if (asked) {
-      swapNote.textContent = 'Nova isn\'t running. Start her with run.bat; the wall connects to her by itself.';
-      swapNote.hidden = false;
-      clearTimeout(swapNote.hide);
-      swapNote.hide = setTimeout(() => { swapNote.hidden = true; }, 5000);
+      sayProblem('Nova isn\'t running. Start her with run.bat; the wall connects to her by itself.');
     }
     return;
   }
@@ -355,10 +360,7 @@ for (const [name, app] of Object.entries(APPS)) app.button.addEventListener('cli
     seen = s.version || 0;
   } catch (error) { seen = 0; problem = 'The wall is restarting. Try the button again in a moment.'; }
   if (!problem) return show(name, true, true);
-  swapNote.textContent = problem;
-  swapNote.hidden = false;
-  clearTimeout(swapNote.hide);
-  swapNote.hide = setTimeout(() => { swapNote.hidden = true; }, 5000);
+  sayProblem(problem);
 });
 // The button on Nova's own page asks for the wall back.
 addEventListener('message', (event) => { if (event.origin === NOVA && event.data === 'show-wall') show('wall'); });
@@ -555,6 +557,80 @@ grid.addEventListener('contextmenu', (event) => {
   event.preventDefault();
   openPicker(symbol, event.clientX, event.clientY);
 });
+// A tile dragged onto another one changes places with it. The tile follows the mouse and the one it would swap
+// with is marked; let go anywhere else, or Escape, and nothing has changed. It starts only once the mouse has
+// gone DRAG_FROM pixels with the button down, so a click with an unsteady hand is still a click. Prices go on
+// moving meanwhile, and a redraw of the tiles picks the drag up again (holdDrag).
+const DRAG_FROM = 8;
+let drag = null;   // {symbol, x, y: where it was pressed, dx, dy: how far it is, place: its place in the grid, over: the tile it would swap with, id: the pointer, on: past DRAG_FROM, saving}
+const place = (symbol) => [...grid.children].findIndex((el) => el.dataset.symbol === symbol);
+function markDrag() {
+  for (const el of grid.children) {
+    const held = !!drag?.on && el.dataset.symbol === drag.symbol;
+    el.classList.toggle('held', held);
+    el.classList.toggle('landing', !!drag?.on && !held && el.dataset.symbol === drag.over);
+    el.style.transform = held ? `translate(${drag.dx}px, ${drag.dy}px)` : '';
+  }
+}
+function holdDrag() {
+  // The cards changed under the drag (the control page): the one in hand is gone or stands elsewhere.
+  if (place(drag.symbol) !== drag.place) return endDrag();
+  if (drag.over && place(drag.over) < 0) drag.over = null;
+  markDrag();
+}
+function endDrag() {
+  if (!drag) return;
+  const {on, id} = drag;
+  drag = null;   // first: letting go of the pointer reports back here
+  if (!on) return;
+  if (grid.hasPointerCapture(id)) grid.releasePointerCapture(id);
+  grid.classList.remove('dragging');
+  markDrag();
+}
+async function drop() {
+  const mine = drag, {symbol, over} = mine;
+  if (!over || PREVIEW) return endDrag();
+  mine.saving = true;   // the tile stays where it was let go until the server has the new order
+  let problem = '', order = null;
+  try {
+    const reply = await fetch('/api/action', {method: 'POST', body: JSON.stringify({do: 'swap', symbol, with: over}), signal: AbortSignal.timeout(5000)});
+    const answer = await reply.json().catch(() => ({}));
+    if (reply.ok) order = answer.symbols; else problem = answer.error || 'The cards could not be swapped.';
+  } catch (error) { problem = 'The wall did not answer. Try again in a moment.'; }
+  if (order) {
+    drawn = asked;   // a board asked for before this still has the old order
+    for (const entry of order) { const el = element(entry.symbol); if (el) grid.append(el); }
+  }
+  if (drag === mine) endDrag();
+  if (problem) sayProblem(problem);
+  poll(true);
+}
+grid.addEventListener('pointerdown', (event) => {
+  const symbol = event.target.closest?.('.tile[data-symbol]')?.dataset.symbol;
+  if (drag?.saving || !symbol || event.button !== 0 || event.pointerType !== 'mouse') return;
+  drag = {symbol, x: event.clientX, y: event.clientY, dx: 0, dy: 0, place: place(symbol), over: null, id: event.pointerId, on: false, saving: false};
+});
+addEventListener('pointermove', (event) => {
+  if (!drag || drag.saving || event.pointerId !== drag.id) return;
+  if (!(event.buttons & 1)) return endDrag();   // the button came up where the page could not see it
+  drag.dx = event.clientX - drag.x; drag.dy = event.clientY - drag.y;
+  if (!drag.on) {
+    if (Math.hypot(drag.dx, drag.dy) < DRAG_FROM) return;
+    if (place(drag.symbol) !== drag.place) return endDrag();
+    drag.on = true;
+    grid.setPointerCapture(drag.id);   // followed outside the window too
+    grid.classList.add('dragging');
+    for (const box of grid.querySelectorAll('.chart.hover')) box.classList.remove('hover');
+    markDrag();   // the tile in hand lets the pointer through to the one below it
+  }
+  drag.over = document.elementFromPoint(event.clientX, event.clientY)?.closest('#grid .tile[data-symbol]')?.dataset.symbol || null;
+  markDrag();
+});
+addEventListener('pointerup', (event) => { if (drag && !drag.saving && event.pointerId === drag.id) { if (drag.on) drop(); else endDrag(); } });
+addEventListener('pointercancel', () => { if (!drag?.saving) endDrag(); });
+grid.addEventListener('lostpointercapture', () => { if (!drag?.saving) endDrag(); });
+addEventListener('keydown', (event) => { if (event.key === 'Escape' && drag?.on && !drag.saving) { event.preventDefault(); endDrag(); } });
+addEventListener('contextmenu', (event) => { if (drag?.on) { event.preventDefault(); event.stopPropagation(); } }, true);   // no search box in the middle of a drag
 pickerQuery.addEventListener('input', () => {
   clearTimeout(pickerWait);
   pickerResults.classList.add('old');
