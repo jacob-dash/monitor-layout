@@ -15,7 +15,8 @@
   // Asked for from the moment a video plays, so it is known at a press.
   const parts = new WeakMap(), framed = window !== window.top;
   const observer = framed && window.IntersectionObserver ? new IntersectionObserver(entries => {
-    for (const {target, intersectionRect: e} of entries) parts.set(target, [e.left, e.top, e.right, e.bottom]);
+    // All of it in sight: nothing to cut, whatever size it has by the next press.
+    for (const {target, intersectionRatio, intersectionRect: e} of entries) parts.set(target, intersectionRatio >= 1 ? [-Infinity, -Infinity, Infinity, Infinity] : [e.left, e.top, e.right, e.bottom]);
     if (shown && entries.some(entry => entry.target === shown)) look();
   }, {threshold: Array.from({length: 101}, (_, i) => i / 100)}) : null;
   const sight = v => { if (observer) { observer.unobserve(v); observer.observe(v); } };
