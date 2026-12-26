@@ -99,9 +99,12 @@ function wanted(requestHeaders){
   }
   return headers;
 }
-// What makes an address another page: not the moment or the playlist YouTube puts in it.
+// What makes an address another page: not the moment or the playlist YouTube puts in it. (The same in viewer.js.)
 function place(address){
-  try{const u=new URL(address);return u.origin+u.pathname+'|'+(u.searchParams.get('v')||'')+(/^#[!/]/.test(u.hash)?u.hash:'');}
+  try{
+    const u=new URL(address),kept=[...u.searchParams].filter(([name])=>!/^(t|time|start|list|index|pp|si|start_radio|ab_channel|feature|utm_\w+)$/i.test(name));
+    return u.origin+u.pathname+'|'+kept.sort().join('&')+(/^#[!/]/.test(u.hash)?u.hash:'');
+  }
   catch(error){return address||'';}
 }
 // The tab goes on to another page (within the page, as YouTube does, when `to` is given). The viewer plays on by
@@ -109,13 +112,13 @@ function place(address){
 function leave(tabId,to){
   const from=page=>to===undefined||place(to)!==place(page);
   let gone=false;
-  if(taking&&taking.tabId===tabId&&!taking.left&&from(taking.page))gone=taking.left=true;
+  if(taking&&taking.tabId===tabId&&!taking.left&&from(taking.page)){gone=taking.left=true;taking.wish=mirrored===tabId&&wish===true;}
   if(session&&session.tabId===tabId&&!session.detached&&from(session.page)){
     gone=session.detached=true;
     if(!session.over){
       // Still held at its first picture, for the page to reach that moment: not any more.
       session.over=true;
-      viewer('/pause',{paused:!!session.paused}).catch(()=>{});
+      viewer('/pause',{paused:mirrored===tabId&&wish===true}).catch(()=>{});
     }
   }
   if(mirrored===tabId&&from(mirroredPage)){
@@ -127,6 +130,7 @@ function leave(tabId,to){
   inFrames(tabId,null,'drop');
   save();
 }
+function sameSite(a,b){try{return new URL(a).hostname===new URL(b).hostname;}catch(error){return false;}}
 function left(tabId){
   seen.delete(tabId);
   leave(tabId);
@@ -137,11 +141,17 @@ const requests={urls:['<all_urls>'],types:['main_frame','sub_frame','xmlhttprequ
 browser.webRequest?.onSendHeaders.addListener(details=>{
   if(details.tabId<0)return;
   ready.then(()=>{
-    if(details.type==='main_frame'){left(details.tabId);return;}
+    if(details.type==='main_frame'){
+      // Not from the page itself (an address typed, a bookmark, Back): not its next episode.
+      if(session&&session.tabId===details.tabId&&!sameSite(details.originUrl,session.page))session.follow=false;
+      left(details.tabId);return;
+    }
     if(details.type==='sub_frame'){
       // A frame loading a new page (an embed moving to the next episode).
       const record=seen.get(details.tabId);
       if(record)for(const kind of ['lists','subs'])record[kind]=record[kind].filter(entry=>entry.frameId!==details.frameId);
+      const from=[taking,session].find(it=>it&&it.tabId===details.tabId&&it.frameId===details.frameId&&!(it.left||it.detached));
+      if(from)leave(details.tabId);
       return;
     }
     const headers=wanted(details.requestHeaders);
@@ -166,7 +176,8 @@ browser.tabs?.onRemoved.addListener(tabId=>{
   ready.then(()=>{
     seen.delete(tabId);lastToggle.delete(tabId);
     if(mirrored===tabId)unmirror(); // nor may the black over it stay for the tab that comes in front
-    if(session&&session.tabId===tabId){session=null;viewer('/stop').catch(()=>{});}
+    // Gone on to another page already, the viewer's video has nothing to do with the tab any more.
+    if(session&&session.tabId===tabId&&!session.detached){session=null;viewer('/stop').catch(()=>{});}
     save();
   });
 });
@@ -378,7 +389,13 @@ async function popOut(tab,automatic){
     if(take.left)return {off:true}; // what was found may be the next page's
     if(!frame)return {error:'No video found on this page.',none:true};
     // Pressed somewhere that does not know where the video is (the toolbar button, the page around a frame).
-    if(!automatic&&!take.left&&mirrored!==tab.id)mirror(tab,(await inFrames(tab.id,frame.frameId,'spot'))[0]?.result,frame.frameId);
+    take.frameId=frame.frameId;
+    for(const other of frames.slice(1))inFrames(tab.id,other.frameId,'unasked');
+    if(!automatic&&mirrored!==tab.id){
+      const spot=(await inFrames(tab.id,frame.frameId,'spot'))[0]?.result;
+      if(!take.left&&!take.off)mirror(tab,spot,frame.frameId);
+      else if(take.left)inFrames(tab.id,null,'drop');
+    }
     const ask=await Promise.race([request(tab,frame),off]);
     if(take.off)return {off:true};
     if(ask.error)return ask;
@@ -417,7 +434,7 @@ async function popOut(tab,automatic){
       detached:take.left,over:take.left};
     save();watch();poll();
     if(take.left){
-      if(ask.hold)viewer('/pause',{paused:false}).catch(()=>{});
+      if(ask.hold||take.wish)viewer('/pause',{paused:!!take.wish}).catch(()=>{});
       if(held)inFrames(tab.id,null,'drop');
       return {active:true};
     }
@@ -480,7 +497,7 @@ async function handOver(tabId,frameId,answer,target,from,kind,started,live){
   if(!mine()||state.session!==answer.session||!['loading','playing'].includes(state.status)){settle();return;}
   if(target===null){
     // Not playing in the page (stopped there already), or live: the viewer goes on from here.
-    if(live){const was=await page('hold',{later:true});await viewer('/pause',{paused:!!(was&&was.paused)}).catch(()=>{});}
+    if(live&&mine()){const was=await page('hold',{later:true});if(!mine())return;await viewer('/pause',{paused:!!(was&&was.paused)}).catch(()=>{});}
     over();
     if(mine())await page('cover');
     return;
@@ -495,10 +512,10 @@ async function handOver(tabId,frameId,answer,target,from,kind,started,live){
     from=at.time;
     target=aim(from,2*(at.rate||1),at)||at.time+2*(at.rate||1);
     await viewer('/seek',{time:target}).catch(()=>{});
-    at=await page('sync',{target,from});
-    if(at&&at.late)at=await page('sync',{now:true});
+    if(mine())at=await page('sync',{target,from});
+    if(mine()&&at&&at.late)at=await page('sync',{now:true});
   }
-  if(session&&session.id===answer.session&&session.detached){page('drop');return;}
+  if(session&&session.id===answer.session&&session.detached){if(!taking)page('drop');return;}
   if(!mine()){
     // Closed in the last moment: the page carries on as it was.
     if(at&&!at.paused&&!at.changed)await page('release',{play:true});
@@ -550,7 +567,7 @@ async function watch(){
 async function viewerToggle(tab){
   await ready;
   // Leave window fill first if the tab is in it (from before the viewer was used).
-  if(taking&&taking.tabId===tab.id){taking.cancel();unmirror(tab.id);return;}
+  if(taking&&taking.tabId===tab.id&&!taking.left){taking.cancel();unmirror(tab.id);return;}
   const filled=await browser.scripting.executeScript({target:{tabId:tab.id},
     func:()=>!!(window.__fillBrowserController&&window.__fillBrowserController.active)}).catch(()=>[]);
   if(filled[0]?.result){unmirror(tab.id);return fill(tab);}
@@ -565,9 +582,10 @@ async function viewerToggle(tab){
     return;
   }
   if(busy&&taking){
-    // The one pressed before, in another tab, is still being worked on: this one takes its place.
+    // The one pressed before, in another tab or on the page before this, is still being worked on: this one takes
+    // its place.
     const before=taking;
-    before.cancel();inFrames(before.tabId,null,'settle');
+    before.cancel();if(before.tabId!==tab.id)inFrames(before.tabId,null,'settle');
     for(let i=0;i<80&&busy;i++)await new Promise(resolve=>setTimeout(resolve,25));
   }
   const result=await popOut(tab,false).catch(error=>({error:error.message}));
@@ -662,7 +680,8 @@ browser.runtime.onMessage.addListener((message,sender)=>{
       for(const pause of [900,2500]){
         await new Promise(resolve=>setTimeout(resolve,pause));
         const now=await browser.tabs.get(tab.id).catch(()=>null);
-        if(!now||session!==last||!last.follow)return;
+        const touched=(await inFrames(tab.id,null,'touched')).some(frame=>frame.result);
+        if(!now||touched||session!==last||!last.follow)return;
         if(!(await popOut(now,true)).error)return;
       }
     });
@@ -679,7 +698,7 @@ browser.runtime.onMessage.addListener((message,sender)=>{
     if(now-(lastToggle.get(tab.id)||0)<700)return;
     lastToggle.set(tab.id,now);
     // First of all, before anything is asked of the page: its picture goes up.
-    if(message.spot&&!taking&&!(session&&session.tabId===tab.id&&!session.detached))mirror(tab,message.spot,sender.frameId);
+    if(message.spot&&(!taking||taking.left||taking.tabId!==tab.id)&&!(session&&session.tabId===tab.id&&!session.detached))mirror(tab,message.spot,sender.frameId);
     return viewerToggle(tab);
   });
 });

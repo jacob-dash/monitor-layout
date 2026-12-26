@@ -24,7 +24,10 @@
   let touched = 0;
   const byHand = () => Date.now() - touched < 10000;
   // The page, as background.js tells one from the next.
-  const place = () => location.pathname + '|' + (new URLSearchParams(location.search).get('v') || '') + (/^#[!/]/.test(location.hash) ? location.hash : '');
+  const place = () => {
+    const kept = [...new URLSearchParams(location.search)].filter(([name]) => !/^(t|time|start|list|index|pp|si|start_radio|ab_channel|feature|utm_\w+)$/i.test(name));
+    return location.pathname + '|' + kept.sort().join('&') + (/^#[!/]/.test(location.hash) ? location.hash : '');
+  };
   let held = null, finishing = null, lastReport = 0, asked = null;
   // While the viewer has the video, the page's copy is covered: it does not show a
   // second (frozen) picture, and a click on it does nothing, so it cannot pull the
@@ -183,7 +186,7 @@
     // it, it is what the viewer shows.
     hold(options) {
       const v = main();
-      if (!v) return false;
+      if (!v || !asked || v !== asked.video || v.currentSrc !== asked.src) return false;
       const paused = v.paused || v.ended;
       const mine = held = {video: v, src: v.currentSrc, place: place(), changed: false, at: Date.now()};
       asked = null;
@@ -213,8 +216,10 @@
     sync(options) {
       const v = main(), o = options || {}, mine = asked;
       if (!v) return null;
+      // Nothing was handed over from here, or it has been let go of: this page's video is not the one to stop.
+      if (!mine) return {changed: true};
       // The page has moved on to another video: that one is not the one to stop.
-      if (mine && (v !== mine.video || v.currentSrc !== mine.src)) { asked = null; return {changed: true}; }
+      if (v !== mine.video || v.currentSrc !== mine.src) { asked = null; return {changed: true}; }
       const stop = () => { const paused = v.paused || v.ended; api.hold({later: true}); return {time: v.currentTime, paused, muted: v.muted, volume: Math.round(v.volume * 100)}; };
       if (o.now || v.paused || v.ended) return stop();
       const rate = v.playbackRate || 1;
@@ -241,6 +246,8 @@
         }, 8);
       });
     },
+    // Another frame's video is the one picked.
+    unasked() { asked = null; return true; },
     // The hand-over was called off before the page was stopped.
     settle() { asked = null; spotEnd(); return true; },
     // The page is being left, or shows something else now: nothing of the hand-over stays on it. The video that was
@@ -250,13 +257,14 @@
       held = asked = null;
       uncover();
       spotEnd();
-      if (was && was.video.currentSrc === was.src && Object.is(was.video.duration, was.duration) && was.video.currentTime >= was.time - 1) was.video.pause();
+      if (was && was.video.currentSrc === was.src && was.video.duration === was.duration && was.video.currentTime >= was.time - 1) was.video.pause();
       return true;
     },
+    touched: byHand,
     // Back to the page: continue from where the viewer got to.
     release(options) {
       const mine = held, o = options || {};
-      held = null;
+      held = asked = null;
       uncover();
       spotEnd();
       if (!mine || mine.changed || !mine.video.isConnected) return false;

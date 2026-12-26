@@ -232,7 +232,7 @@ console.log('PASS: player types incl. 1anime/ArtPlayer; control containers and c
  v.play();assert(paused,'The site starting it again by itself is kept quiet');assert(!sent.length);
  active=true;v.play();assert(paused,'A click or key that plays the page copy does not take the video back');assert(!sent.length);active=false;
  media.release({time:300});assert.strictEqual(time,300,'The page continues from where the viewer got to');assert(paused);assert(!cover(),'The cover goes when the page takes the video back');assert.strictEqual(glow.style.visibility,'','The glow comes back with it');
- media.hold();media.finish();assert(time>1399&&!paused,'At the end the page is sent to its end, playing');assert(!sent.length,'That push is not taken for a new video');
+ media.info();media.hold();media.finish();assert(time>1399&&!paused,'At the end the page is sent to its end, playing');assert(!sent.length,'That push is not taken for a new video');
  time=3;v.dispatchEvent(new w.Event('playing'));assert.strictEqual(sent.at(-1).event,'playing','The next video in the same element is reported');
  dom.window.close();
  console.log('PASS: viewer hand-over (playlist choice, hold, release, finish, next video).');
@@ -342,17 +342,18 @@ console.log('PASS: player types incl. 1anime/ArtPlayer; control containers and c
  // A browser with one tab, and a viewer whose state the test sets.
  const world=(url=WATCH)=>{
   const calls=[],on={},page={url,time:100},tab={id:7,url,title:'A video'};
-  let state={session:0,version:1,status:'idle',ready:false},waiting=[],prepared=null,pressed=0;
+  let state={session:0,version:1,status:'idle',ready:false},waiting=[],prepared=null,pressed=0,seek=null;
   const tell=change=>{state={...state,...change,version:state.version+1};for(const go of waiting.splice(0))go(state);};
   const event=name=>({addListener:f=>{(on[name]=on[name]||[]).push(f);}});
   const frameApi={
    info:()=>({area:1,playing:true,time:page.time,duration:600,live:false,src:/youtube/.test(page.url)?'blob:x':'https://site.example/clip.mp4',volume:80,muted:false,rate:1,subs:[],url:page.url,agent:'UA'}),
-   sync:o=>({time:o.target,paused:false}),hold:()=>({paused:false})};
+   sync:o=>({time:o.target,paused:false}),hold:()=>({paused:false}),spot:()=>spot,touched:()=>false};
   const sandbox={console,URL,clearTimeout,setTimeout:(f,ms)=>setTimeout(f,ms>=20000?250:Math.min(ms||0,20)),
    fetch:(address,init)=>{const route=address.replace(/^http:\/\/127\.0\.0\.1:\d+/,''),body=JSON.parse(init.body);calls.push({route,body});
     let answer={};
     if(route==='/prepare')answer=prepared||{prepared:'ready'};
     if(route==='/play'){state={session:state.session+1,version:state.version+1,status:'loading',ready:false};answer=state;}
+    if(route==='/seek'&&seek)answer=seek;
     if(route==='/mirror')answer={mirrored:true,asked:0,press:4};
     if(route==='/wait')answer=body.version===state.version?new Promise(resolve=>waiting.push(resolve)):state;
     if(route==='/stop'){if(state.status!=='idle')tell({status:'closed',time:50});answer=state;}
@@ -367,19 +368,23 @@ console.log('PASS: player types incl. 1anime/ArtPlayer; control containers and c
      if(!func)return [];
      if(!func.toString().includes('__fillBrowserMedia'))return [{frameId:0,result:func.toString().includes('toggle()')?{active:true}:false}];
      if(typeof args[0]!=='string')return [{frameId:0,result:true}];
-     calls.push({route:'('+args[0]+')',body:args[1]});return [{frameId:0,result:frameApi[args[0]]?.(args[1])??true}];}}}};
+     calls.push({route:'('+args[0]+')',body:args[1]});return [{frameId:0,result:await(frameApi[args[0]]?.(args[1])??(args[0]!=='touched'))}];}}}};
   vm.runInNewContext(fs.readFileSync(path.join(p,'background.js'),'utf8'),sandbox);
   const say=message=>on.message[0](message,{tab:{...tab},url:page.url,frameId:0});
   return {calls,tell,page,settle,
    count:route=>calls.filter(call=>call.route===route).length,
    at:route=>calls.findIndex(call=>call.route===route),
    hang(){prepared=new Promise(()=>{});},later(){let go;prepared=new Promise(resolve=>go=()=>resolve({prepared:'ready'}));return go;},
-   async press(){await settle(Math.max(0,pressed+720-Date.now()));pressed=Date.now();say({type:'fill-browser-command',command:'toggle',spot});await settle();},
+   async press(bare){await settle(Math.max(0,pressed+720-Date.now()));pressed=Date.now();say({type:'fill-browser-command',command:'toggle',spot:bare?undefined:spot});await settle();},
    video:more=>{say({type:'fill-browser-viewer',event:'playing',...more});return settle(100);},
    say,
    // Within the page, as YouTube goes about; and a whole new page.
    go(to){tab.url=page.url=to;page.time=0;for(const f of on.updated||[])f(7,{url:to},{...tab});return settle();},
-   load(to){for(const f of on.request)f({tabId:7,type:'main_frame',url:to,requestHeaders:[]});return this.go(to);},
+   load(to,typed){for(const f of on.request)f({tabId:7,type:'main_frame',url:to,originUrl:typed?undefined:tab.url,requestHeaders:[]});return this.go(to);},
+  frame(frameId){for(const f of on.request)f({tabId:7,type:'sub_frame',frameId,url:'https://embed.example/2',requestHeaders:[]});return settle();},
+  close(){for(const f of on.removed)f(7);return settle();},touch(){frameApi.touched=()=>true;},slow(name){const was=frameApi[name];let go;const until=new Promise(resolve=>go=resolve);frameApi[name]=argument=>until.then(()=>was(argument));return go;},
+  late(){frameApi.sync=o=>o.now?{time:300,paused:false}:{late:true,time:300,rate:1,duration:600};},
+  slowSeek(){let go;seek=new Promise(resolve=>go=()=>resolve({}));return go;},
    async over(){await this.press();tell({status:'playing',ready:true});await settle(100);assert(this.count('(cover)'),'The viewer took over');}};
  };
  let w=world();await w.over();
@@ -431,6 +436,32 @@ console.log('PASS: player types incl. 1anime/ArtPlayer; control containers and c
   w=world();await w.over();await w[how](NEXT);w.tell({status:'ended'});await w.settle();await w.video();
   assert.strictEqual(w.count('/play'),1,how+': nor one on a page gone to before the end');
  }
+ // Picked on the next page while the last pick is still being worked out: that one goes to the viewer, only.
+ w=world();go=w.later();await w.press();await w.go(NEXT);go();w.settle();await w.press();
+ assert.strictEqual(w.calls.filter(c=>c.route==='/play').at(-1)?.body.url,NEXT,'The press on the next page counts');
+ w=world();const never=w.later();await w.press();await w.go(NEXT);await w.press();never();await w.settle(150);
+ assert.deepStrictEqual(w.calls.filter(c=>c.route==='/play').map(c=>c.body.url),[NEXT],'also while the first is being worked out');
+ // The next episode is another page by its number in the address, or by the player's frame loading anew.
+ const SHOW='https://site.example/watch/21?ep=1';
+ for(const how of ['go','frame']){
+  w=world(SHOW);await w.over();await(how==='go'?w.go('https://site.example/watch/21?ep=2'):w.frame(0));
+  assert(w.count('(drop)'),how);await w.press();assert.strictEqual(w.count('/play'),2,how+': one press picks it');
+ }
+ // Left while the page is asked to stop a second time.
+ w=world();w.late();const seeked=w.slowSeek();await w.press();w.tell({status:'playing',ready:true});await w.settle(100);
+ assert.strictEqual(w.count('/seek'),1);await w.go(NEXT);const syncs=w.count('(sync)');seeked();await w.settle(100);
+ assert.strictEqual(w.count('(sync)'),syncs,'The next page is not asked to stop');
+ // Left while it is looked at where the video is (a press on the toolbar): no black over the next page.
+ w=world();const looked=w.slow('spot');await w.press(true);await w.go(NEXT);looked();await w.settle(100);
+ assert.strictEqual(w.count('/mirror'),0);assert(w.count('/play'),'It still goes to the viewer');
+ // The tab closed: with its page still there the viewer closes too, not when it had gone on.
+ w=world();await w.over();await w.close();assert.strictEqual(w.count('/stop'),1);
+ w=world();await w.over();await w.go(NEXT);await w.close();assert.strictEqual(w.count('/stop'),0);
+ // After the end: an address typed, or a page just clicked in, is the owner's choice.
+ w=world();await w.over();w.tell({status:'ended'});await w.settle();await w.load('https://other.example/',true);await w.video();assert.strictEqual(w.count('/play'),1);
+ w=world();await w.over();w.tell({status:'ended'});await w.settle();w.touch();await w.go(NEXT);await w.video();assert.strictEqual(w.count('/play'),1);
+ // Paused at the press and left: what the viewer does then is not up to the page any more.
+ w=world();await w.press();await w.go(NEXT);assert.strictEqual(w.calls.find(c=>c.route==='/pause').body.paused,false);
  console.log('PASS: the page is free while the viewer has its video.');
 })().catch(error=>{console.error(error);process.exit(1);});
 // The page's side of that: what drop() lets go of.
@@ -448,18 +479,19 @@ console.log('PASS: player types incl. 1anime/ArtPlayer; control containers and c
   return {w,v,sent,now,media:w.__fillBrowserMedia,covered:()=>!!w.document.querySelector('[data-fill-browser-cover]'),end:()=>dom.window.close()};
  };
  // YouTube can put the next video into the same element without emptying it.
- let t=make();t.media.hold();assert(t.covered());
+ let t=make();t.media.info();t.media.hold();assert(t.covered());
  t.w.history.pushState({},'','/watch?v=two');t.now.time=0;t.now.duration=300;t.v.play();
  assert(!t.now.paused&&!t.covered(),'Another video on another page plays, uncovered');
  assert(t.sent.some(m=>m.event==='playing'&&m.moved),'and the background script is told');t.end();
- t=make();t.media.hold();t.media.drop();assert(!t.covered());t.v.play();assert(!t.now.paused,'Nothing holds the page after drop()');t.end();
+ t=make();t.media.info();t.media.hold();t.media.drop();assert(!t.covered());t.v.play();assert(!t.now.paused,'Nothing holds the page after drop()');t.end();
  // Left during the wait: the picked video goes quiet in the page; the next one does not.
  t=make();t.media.info();t.media.drop();assert(t.now.paused,'The picked video does not play on beside the viewer');t.end();
  t=make();t.media.info();t.now.time=0;t.now.duration=300;t.media.drop();assert(!t.now.paused,'The next video is not stopped');t.end();
  t=make();t.media.info();const waits=t.media.sync({target:101,from:100});t.media.drop();t.now.paused=false;t.now.time=0;t.now.duration=300;
  assert.deepStrictEqual({...(await waits)},{changed:true},'A stop still waited for is off');assert(!t.now.paused);t.end();
+ t=make();assert.strictEqual(t.media.hold(),false);assert.deepStrictEqual({...t.media.sync({now:true})},{changed:true});assert(!t.now.paused,'A page nothing was picked on is never stopped');t.end();
  // A page kept by the browser for the Back button is not black when it comes back.
- t=make();t.media.hold();t.w.dispatchEvent(new t.w.Event('pagehide'));assert(!t.covered(),'Leaving the page takes the cover off');
+ t=make();t.media.info();t.media.hold();t.w.dispatchEvent(new t.w.Event('pagehide'));assert(!t.covered(),'Leaving the page takes the cover off');
  assert(!t.sent.some(m=>m.event==='leaving'),'gone by itself');t.end();
  t=make();t.w.dispatchEvent(new t.w.Event('pointerdown'));t.w.dispatchEvent(new t.w.Event('pagehide'));assert(t.sent.some(m=>m.event==='leaving'),'left by hand');t.end();
  console.log('PASS: what the page lets go of when it is left.');
