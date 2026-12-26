@@ -1,4 +1,4 @@
-FILL BROWSER VIDEO 1.9.0
+FILL BROWSER VIDEO 1.9.1
 
 VIDEO VIEWER (Firefox)
 In Firefox the player's fullscreen button, the F key, a double-click on the
@@ -11,7 +11,9 @@ press the toolbar button, Alt+Shift+V or F, or close the viewer. In the viewer: 
 moved to where the viewer got to; mpv's keys and on-screen controls work (space,
 arrows, m, v for subtitles, j to change subtitle track, 9/0 volume). When an
 episode ends the page is sent to its end too, and if the site starts the next
-one it follows into the viewer. The Pause key plays and pauses the viewer.
+one by itself it follows into the viewer. Going on to another page, tab or video while the viewer
+plays (or still loads) leaves it playing and the page free: nothing on the next page is stopped,
+covered or taken until a video is picked there. The Pause key plays and pauses the viewer.
 This works on every site, not only the ones listed under WINDOW FILL: any way a
 video would go fullscreen (a player's own button, Firefox's video controls, a
 double-click, a key) sends it to the viewer instead, and Firefox stays as it
@@ -27,8 +29,8 @@ the page just plays on.
 The video takes the whole wall, or only the charts' place, as the Stream Deck's
 FULL / WINDOWED key says, also while it plays ("follow_wall": false in
 video-viewer.json: always the whole of "bounds").
-If the helper is not running, cannot play the video or has no picture after 28 seconds, the browser window is
-filled instead and the toolbar button shows "!" with the reason.
+If the helper cannot play the video or has no picture after 28 seconds, the page plays on where it is and the
+toolbar button shows "!" with the reason. If the helper is not running at all, the browser window is filled instead.
 YouTube and Twitch: while such a video plays in a tab, the viewer works its
 stream out with yt-dlp, so its own player takes over sooner.
 The choice (viewer / fill the window / automatic) is on the add-on's options

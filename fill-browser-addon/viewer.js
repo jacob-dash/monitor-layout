@@ -20,6 +20,11 @@
   // held: the video the viewer is showing in this frame's place.
   // finishing: a held video sent to its last moment so the site moves on by itself.
   // asked: the video the viewer was last told about, while it is still being handed over.
+  // touched: when the page was last clicked or typed in.
+  let touched = 0;
+  const byHand = () => Date.now() - touched < 10000;
+  // The page, as background.js tells one from the next.
+  const place = () => location.pathname + '|' + (new URLSearchParams(location.search).get('v') || '') + (/^#[!/]/.test(location.hash) ? location.hash : '');
   let held = null, finishing = null, lastReport = 0, asked = null;
   // While the viewer has the video, the page's copy is covered: it does not show a
   // second (frozen) picture, and a click on it does nothing, so it cannot pull the
@@ -114,7 +119,7 @@
     info() {
       const v = main();
       if (!v) return null;
-      asked = {video: v, src: v.currentSrc};
+      asked = {video: v, src: v.currentSrc, time: v.currentTime || 0, duration: v.duration};
       const live = v.duration === Infinity;
       return {area: area(v), playing: !v.paused && !v.ended, time: v.currentTime || 0,
         duration: Number.isFinite(v.duration) ? v.duration : 0, live,
@@ -180,7 +185,7 @@
       const v = main();
       if (!v) return false;
       const paused = v.paused || v.ended;
-      const mine = held = {video: v, src: v.currentSrc, changed: false, at: Date.now()};
+      const mine = held = {video: v, src: v.currentSrc, place: place(), changed: false, at: Date.now()};
       asked = null;
       // A new video loaded into the same element is no longer the one handed over.
       v.addEventListener('emptied', () => { mine.changed = true; if (held === mine) uncover(); }, {once: true});
@@ -227,6 +232,7 @@
         const changed = () => { clearInterval(timer); asked = null; resolve({changed: true}); };
         v.addEventListener('emptied', changed, {once: true});
         const timer = setInterval(() => {
+          if (asked !== mine) { v.removeEventListener('emptied', changed); clearInterval(timer); resolve({changed: true}); return; }
           // Also stops for a pause or a jump made in the page meanwhile; the viewer is moved to match.
           if (togo() >= 0.03 && !v.paused && !v.ended && togo() < 30 && Date.now() < end) return;
           clearInterval(timer);
@@ -237,6 +243,16 @@
     },
     // The hand-over was called off before the page was stopped.
     settle() { asked = null; spotEnd(); return true; },
+    // The page is being left, or shows something else now: nothing of the hand-over stays on it. The video that was
+    // picked goes quiet if it was still playing for the viewer to catch up; any other is not touched.
+    drop() {
+      const was = held ? null : asked;
+      held = asked = null;
+      uncover();
+      spotEnd();
+      if (was && was.video.currentSrc === was.src && Object.is(was.video.duration, was.duration) && was.video.currentTime >= was.time - 1) was.video.pause();
+      return true;
+    },
     // Back to the page: continue from where the viewer got to.
     release(options) {
       const mine = held, o = options || {};
@@ -276,20 +292,28 @@
       if (!(v.duration - v.currentTime > 5)) return; // our own push to the end
       finishing = null;
     }
-    if (held && v === held.video && !held.changed && v.currentSrc === held.src) {
+    // YouTube can put the next video into the same element, under the same address.
+    if (held && v === held.video && !held.changed && v.currentSrc === held.src && held.place === place()) {
       // The handed-over video started again in the page (the site itself, or a key
       // press): kept quiet. It only comes back on purpose (see the cover above).
       v.pause();
       return;
     }
-    if (held && v === held.video) { held = null; uncover(); }
+    const moved = !!held && v === held.video;
+    if (moved) { held = null; uncover(); }
     // Still being handed over, and only starting again after a wait for its stream.
     if (asked && v === asked.video && v.currentSrc === asked.src) return;
-    if (Date.now() - lastReport < 1500) return;
+    if (!moved && Date.now() - lastReport < 1500) return;
     lastReport = Date.now();
-    // A new video (the next episode): the background script sends it on to the
-    // viewer when this tab is the one the viewer is showing.
-    send({type: 'fill-browser-viewer', event: 'playing'});
+    // A new video: the background script sends it on to the viewer when it is the next
+    // episode, started by the site after the viewer had played the last one to its end.
+    send({type: 'fill-browser-viewer', event: 'playing', moved, byHand: byHand()});
+  }, true);
+  for (const type of ['pointerdown', 'keydown']) window.addEventListener(type, () => { touched = Date.now(); }, {capture: true, passive: true});
+  // The browser may keep this page for its Back button: it must not come back covered.
+  window.addEventListener('pagehide', () => {
+    if (byHand()) send({type: 'fill-browser-viewer', event: 'leaving'});
+    api.drop();
   }, true);
   // Already playing when this script arrived (a page opened straight on a video starts
   // it before then): the background script can have the viewer work it out ahead.

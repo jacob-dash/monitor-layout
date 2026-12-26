@@ -287,7 +287,7 @@ struct Resolved {
     headers: Vec<String>,
     /// YouTube refuses its addresses (403) until a few seconds after yt-dlp has them (its "available_at").
     available: Option<SystemTime>,
-    /// Meanwhile: its HLS streams, which it serves at once (the same picture height or less).
+    /// Its HLS streams, which it serves at once (the same picture height or less).
     quick: Option<String>,
 }
 
@@ -296,16 +296,18 @@ impl Resolved {
     fn wait(&self) -> Duration {
         self.available.and_then(|at| at.duration_since(SystemTime::now()).ok()).unwrap_or_default()
     }
-    /// What to open now, and how long to wait first.
-    /// With the page's own picture up there is no hurry, and the streams it serves later are better and do not fail.
+    /// What to open now, and how long to wait first. HLS whenever there is some: YouTube sends its long files
+    /// slowly, and picture and sound out of two of those took 7 to 28 seconds to start where HLS took 1 to 3.
     fn now(&self) -> (&str, Duration) {
-        if MIRRORED.lock().unwrap().is_some() {
-            return (&self.url, self.wait());
+        match &self.quick {
+            Some(quick) => (quick, Duration::ZERO),
+            None => (&self.url, self.wait()),
         }
-        match (self.wait(), &self.quick) {
-            (wait, Some(quick)) if !wait.is_zero() => (quick, Duration::ZERO),
-            (wait, _) => (&self.url, wait),
-        }
+    }
+    /// What to try, in turn, when that will not open: the long files, then the page itself (mpv asks yt-dlp again).
+    fn instead(&self, page: &str) -> Vec<String> {
+        let files = self.quick.as_ref().filter(|_| self.wait().is_zero()).map(|_| self.url.clone());
+        files.into_iter().chain([page.to_string()]).collect()
     }
 }
 
@@ -598,8 +600,8 @@ struct Shared {
     /// Pages whose stream yt-dlp has worked out (or is working out) ahead of the press, by address.
     prepared: Mutex<HashMap<String, Prep>>,
     prepared_changed: Condvar,
-    /// The page to hand mpv's own hook if the worked-out stream now loading will not open.
-    fallback: Mutex<Option<String>>,
+    /// What to try if the worked-out stream now loading will not open, the page for mpv's own hook last.
+    fallback: Mutex<Vec<String>>,
     window: AtomicIsize,
     /// The window over the player's that shows the browser's picture until the player has its own.
     mirror_window: AtomicIsize,
@@ -798,7 +800,7 @@ fn events(shared: Arc<Shared>, mpv: &'static Mpv, player: Player) {
                 log(&format!("mpv {}: {}", text(message.prefix), text(message.text)));
             },
             EVENT_FILE_LOADED => {
-                *shared.fallback.lock().unwrap() = None;
+                shared.fallback.lock().unwrap().clear();
                 let subtitles = std::mem::take(&mut *shared.subtitles.lock().unwrap());
                 for subtitle in subtitles {
                     let flag = if subtitle.selected { "select" } else { "auto" };
@@ -835,8 +837,17 @@ fn events(shared: Arc<Shared>, mpv: &'static Mpv, player: Player) {
             }
             EVENT_END_FILE if !event.data.is_null() => {
                 let end = unsafe { &*(event.data as *const EndFile) };
-                let fallback = if end.reason == END_ERROR { shared.fallback.lock().unwrap().take() } else { None };
-                if let Some(page) = fallback {
+                let next = {
+                    let mut fallback = shared.fallback.lock().unwrap();
+                    (end.reason == END_ERROR && !fallback.is_empty()).then(|| (fallback.remove(0), fallback.last().cloned()))
+                };
+                if let Some((files, Some(page))) = next {
+                    log(&format!("YouTube's HLS would not open ({}); trying the files", mpv.error(end.error)));
+                    if let Some(Prep::Done(resolved, ..)) = shared.prepared.lock().unwrap().get_mut(&page) {
+                        resolved.quick = None; // nor will it at the next press
+                    }
+                    mpv.run(handle, &["loadfile", &files, "replace"]);
+                } else if let Some((page, None)) = next {
                     // The worked-out stream would not open (expired, refused): mpv asks yt-dlp itself.
                     log(&format!("the worked-out stream would not open ({}); asking yt-dlp again", mpv.error(end.error)));
                     shared.prepared.lock().unwrap().remove(&page);
@@ -1040,7 +1051,7 @@ fn play(shared: &Arc<Shared>, body: &Value) -> Result<Value, String> {
             mpv.run(handle, &["change-list", "http-header-fields", "append", line]);
         }
         let open = ready.as_ref().map_or(url.as_str(), |ready| ready.now().0);
-        *shared.fallback.lock().unwrap() = ready.as_ref().map(|_| url.clone());
+        *shared.fallback.lock().unwrap() = ready.as_ref().map(|ready| ready.instead(&url)).unwrap_or_default();
         quick = ready.as_ref().is_some_and(|ready| ready.quick.as_deref() == Some(open));
         if mpv.run(handle, &["loadfile", open, "replace"]) >= 0 {
             started = true;
@@ -1057,7 +1068,7 @@ fn play(shared: &Arc<Shared>, body: &Value) -> Result<Value, String> {
         return Err("The player would not take the video.".into());
     }
     let how = match &ready {
-        Some(_) if quick => " (worked out ahead; HLS, as YouTube is not serving the rest yet)",
+        Some(_) if quick => " (worked out ahead; HLS)",
         Some(_) => " (worked out ahead)",
         None => "",
     };
@@ -2522,7 +2533,7 @@ fn main() {
         hold_until: Mutex::new(None),
         prepared: Mutex::new(HashMap::new()),
         prepared_changed: Condvar::new(),
-        fallback: Mutex::new(None),
+        fallback: Mutex::new(Vec::new()),
         window: AtomicIsize::new(0),
         mirror_window: AtomicIsize::new(0),
         cover_window: AtomicIsize::new(0),
@@ -2686,6 +2697,19 @@ mod tests {
         assert_eq!(Spot::from(&body).unwrap().cover, Some([0.0, 20.0, 660.0, 300.0]));
         body.as_object_mut().unwrap().remove("cover");
         assert_eq!(Spot::from(&body).unwrap().cover, None);
+    }
+
+    #[test]
+    fn hls_is_opened_first_and_the_files_after_it() {
+        let mut stream = Resolved { url: "files".into(), user_agent: String::new(), headers: Vec::new(), available: Some(SystemTime::now() - Duration::from_secs(60)), quick: Some("hls".into()) };
+        assert_eq!(stream.now(), ("hls", Duration::ZERO));
+        assert_eq!(stream.instead("page"), ["files", "page"]);
+        stream.available = Some(SystemTime::now() + Duration::from_secs(5)); // refused until then
+        assert_eq!(stream.instead("page"), ["page"]);
+        stream.quick = None;
+        assert_eq!(stream.now().0, "files");
+        assert!(!stream.now().1.is_zero());
+        assert_eq!(stream.instead("page"), ["page"]);
     }
 
     #[test]

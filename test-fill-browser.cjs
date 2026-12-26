@@ -332,3 +332,135 @@ console.log('PASS: player types incl. 1anime/ArtPlayer; control containers and c
  assert.strictEqual(calls.find(c=>c.route==='/uncover').body.press,4,'and only the one of this press');
  console.log('PASS: YouTube worked out ahead; the press waits only for the stream.');
 })().catch(error=>{console.error(error);process.exit(1);});
+// The owner goes on to another page, tab or video while the viewer has one: the page is free at once, and nothing
+// on the next one is stopped, covered, made to fill the window or sent to the viewer unless it is picked there.
+(async()=>{
+ const vm=require('vm');
+ const WATCH='https://www.youtube.com/watch?v=one',NEXT='https://www.youtube.com/watch?v=two';
+ const spot={picture:[0,0,640,360],seen:[0,0,640,360],cover:[0,0,640,360],page:{time:100}};
+ const settle=ms=>new Promise(resolve=>setTimeout(resolve,ms||60));
+ // A browser with one tab, and a viewer whose state the test sets.
+ const world=(url=WATCH)=>{
+  const calls=[],on={},page={url,time:100},tab={id:7,url,title:'A video'};
+  let state={session:0,version:1,status:'idle',ready:false},waiting=[],prepared=null,pressed=0;
+  const tell=change=>{state={...state,...change,version:state.version+1};for(const go of waiting.splice(0))go(state);};
+  const event=name=>({addListener:f=>{(on[name]=on[name]||[]).push(f);}});
+  const frameApi={
+   info:()=>({area:1,playing:true,time:page.time,duration:600,live:false,src:/youtube/.test(page.url)?'blob:x':'https://site.example/clip.mp4',volume:80,muted:false,rate:1,subs:[],url:page.url,agent:'UA'}),
+   sync:o=>({time:o.target,paused:false}),hold:()=>({paused:false})};
+  const sandbox={console,URL,clearTimeout,setTimeout:(f,ms)=>setTimeout(f,ms>=20000?250:Math.min(ms||0,20)),
+   fetch:(address,init)=>{const route=address.replace(/^http:\/\/127\.0\.0\.1:\d+/,''),body=JSON.parse(init.body);calls.push({route,body});
+    let answer={};
+    if(route==='/prepare')answer=prepared||{prepared:'ready'};
+    if(route==='/play'){state={session:state.session+1,version:state.version+1,status:'loading',ready:false};answer=state;}
+    if(route==='/mirror')answer={mirrored:true,asked:0,press:4};
+    if(route==='/wait')answer=body.version===state.version?new Promise(resolve=>waiting.push(resolve)):state;
+    if(route==='/stop'){if(state.status!=='idle')tell({status:'closed',time:50});answer=state;}
+    if(route==='/asked'||route==='/next')answer=new Promise(()=>{});
+    return Promise.resolve(answer).then(value=>({json:async()=>value}));},
+   browser:{action:{onClicked:event('click'),setBadgeText:async()=>{},setTitle:async()=>{}},
+    runtime:{onMessage:event('message'),onConnect:event('connect'),getBrowserInfo:async()=>({name:'Firefox'}),getManifest:()=>({host_permissions:[]})},
+    storage:{local:{get:async()=>({}),set:async()=>{}},session:{get:async()=>({}),set:async()=>{}},onChanged:event('changed')},
+    webRequest:{onSendHeaders:event('request'),onHeadersReceived:event('answer')},
+    tabs:{get:async()=>({...tab}),onRemoved:event('removed'),onUpdated:event('updated'),onActivated:event('activated'),sendMessage:async()=>{}},
+    scripting:{insertCSS:async()=>{calls.push({route:'(window filled)'});},executeScript:async({func,args})=>{
+     if(!func)return [];
+     if(!func.toString().includes('__fillBrowserMedia'))return [{frameId:0,result:func.toString().includes('toggle()')?{active:true}:false}];
+     if(typeof args[0]!=='string')return [{frameId:0,result:true}];
+     calls.push({route:'('+args[0]+')',body:args[1]});return [{frameId:0,result:frameApi[args[0]]?.(args[1])??true}];}}}};
+  vm.runInNewContext(fs.readFileSync(path.join(p,'background.js'),'utf8'),sandbox);
+  const say=message=>on.message[0](message,{tab:{...tab},url:page.url,frameId:0});
+  return {calls,tell,page,settle,
+   count:route=>calls.filter(call=>call.route===route).length,
+   at:route=>calls.findIndex(call=>call.route===route),
+   hang(){prepared=new Promise(()=>{});},later(){let go;prepared=new Promise(resolve=>go=()=>resolve({prepared:'ready'}));return go;},
+   async press(){await settle(Math.max(0,pressed+720-Date.now()));pressed=Date.now();say({type:'fill-browser-command',command:'toggle',spot});await settle();},
+   video:more=>{say({type:'fill-browser-viewer',event:'playing',...more});return settle(100);},
+   say,
+   // Within the page, as YouTube goes about; and a whole new page.
+   go(to){tab.url=page.url=to;page.time=0;for(const f of on.updated||[])f(7,{url:to},{...tab});return settle();},
+   load(to){for(const f of on.request)f({tabId:7,type:'main_frame',url:to,requestHeaders:[]});return this.go(to);},
+   async over(){await this.press();tell({status:'playing',ready:true});await settle(100);assert(this.count('(cover)'),'The viewer took over');}};
+ };
+ let w=world();await w.over();
+ for(const how of ['go','load']){
+  w=world();await w.over();await w[how](NEXT);
+  assert(w.count('(drop)'),how+': the page left is let go of');
+  assert.strictEqual(w.count('/stop'),0,how+': the viewer plays on');
+  await w.video();
+  assert.strictEqual(w.count('/play'),1,how+': the next video is not taken from the page');
+  await w.press();
+  assert.strictEqual(w.count('/play'),2,how+': picked, it is, at the first press');
+ }
+ // Left while the viewer is still loading: the page is free, and the viewer goes on alone.
+ for(const how of ['go','load']){
+  w=world();await w.press();assert.strictEqual(w.count('/play'),1);
+  await w[how](NEXT);
+  assert(w.count('/unmirror')&&w.count('/uncover')&&w.count('(drop)'),how+': the black and the picture go at once');
+  assert(w.calls.some(c=>c.route==='/pause'&&c.body.paused===false),how+': the viewer does not wait for the page any more');
+  const before=w.count('(sync)')+w.count('(hold)')+w.count('(cover)');
+  w.tell({status:'playing',ready:true});await w.settle(400);
+  assert.strictEqual(w.count('(sync)')+w.count('(hold)')+w.count('(cover)'),before,how+': the new page is not stopped or covered');
+  await w.video();assert.strictEqual(w.count('/play'),1);assert.strictEqual(w.count('(window filled)'),0);
+ }
+ // Left before the stream was even worked out.
+ w=world();let go=w.later();await w.press();assert.strictEqual(w.count('/play'),0);
+ await w.go(NEXT);go();await w.settle();
+ const play=w.calls.find(c=>c.route==='/play');
+ assert(play&&play.body.url===WATCH&&!play.body.hold,'What was picked plays in the viewer, held for no page');
+ w.tell({status:'playing',ready:true});await w.settle();
+ assert.strictEqual(w.count('(hold)')+w.count('(cover)')+w.count('(sync)'),0);
+ // The address changes, the video does not (the moment or playlist in it).
+ w=world();await w.over();await w.go(WATCH+'&t=30s');assert.strictEqual(w.count('(drop)'),0,'Still the same video');
+ // No picture, or an error: the page has its video back and is not taken over by it.
+ w=world();await w.press();await w.settle(400);
+ assert(w.count('/stop')&&w.count('(release)'),'No picture in time: given back');assert.strictEqual(w.count('(window filled)'),0,'The window is not filled');
+ w=world();await w.press();w.tell({status:'error',error:'x'});await w.settle();
+ assert(w.count('(release)'));assert.strictEqual(w.count('(window filled)'),0,'nor after an error');
+ // Another video on the page itself (a preview under the mouse) is not a pick either.
+ w=world();await w.over();await w.video();assert.strictEqual(w.count('/play'),1,'A video that starts by itself is left alone');
+ w=world();await w.over();await w.video({moved:true});await w.press();assert.strictEqual(w.count('/play'),2,'Another in the place of the one handed over: a press picks it');
+ // The next episode is still followed, when the last one ended and the site goes on by itself.
+ for(const how of ['go','load']){
+  w=world();await w.over();w.tell({status:'ended'});await w.settle();await w[how](NEXT);await w.video();
+  assert.strictEqual(w.count('/play'),2,how+': the next episode follows');
+  w=world();await w.over();w.tell({status:'ended'});await w.settle();
+  if(how==='load')w.say({type:'fill-browser-viewer',event:'leaving'});
+  await w[how](NEXT);await w.video({byHand:how==='go'});
+  assert.strictEqual(w.count('/play'),1,how+': not one chosen by hand');
+  w=world();await w.over();await w[how](NEXT);w.tell({status:'ended'});await w.settle();await w.video();
+  assert.strictEqual(w.count('/play'),1,how+': nor one on a page gone to before the end');
+ }
+ console.log('PASS: the page is free while the viewer has its video.');
+})().catch(error=>{console.error(error);process.exit(1);});
+// The page's side of that: what drop() lets go of.
+(async()=>{
+ const make=()=>{
+  const dom=new JSDOM('<html><body><video></video></body></html>',{url:'https://www.youtube.com/watch?v=one',runScripts:'outside-only',pretendToBeVisual:true});
+  const w=dom.window,v=w.document.querySelector('video'),sent=[],now={paused:false,time:100,duration:600};
+  v.getBoundingClientRect=()=>({width:1000,height:600,left:0,top:0});
+  Object.defineProperty(v,'paused',{get:()=>now.paused});Object.defineProperty(v,'duration',{get:()=>now.duration});
+  Object.defineProperty(v,'currentTime',{get:()=>now.time,set:value=>{now.time=value;}});
+  Object.defineProperty(v,'currentSrc',{get:()=>'blob:the-same'});
+  v.pause=()=>{now.paused=true;};v.play=()=>{now.paused=false;v.dispatchEvent(new w.Event('playing'));return Promise.resolve();};
+  w.browser={runtime:{sendMessage:m=>{sent.push(m);return Promise.resolve();}}};
+  w.eval(fs.readFileSync(path.join(p,'viewer.js'),'utf8'));sent.length=0;
+  return {w,v,sent,now,media:w.__fillBrowserMedia,covered:()=>!!w.document.querySelector('[data-fill-browser-cover]'),end:()=>dom.window.close()};
+ };
+ // YouTube can put the next video into the same element without emptying it.
+ let t=make();t.media.hold();assert(t.covered());
+ t.w.history.pushState({},'','/watch?v=two');t.now.time=0;t.now.duration=300;t.v.play();
+ assert(!t.now.paused&&!t.covered(),'Another video on another page plays, uncovered');
+ assert(t.sent.some(m=>m.event==='playing'&&m.moved),'and the background script is told');t.end();
+ t=make();t.media.hold();t.media.drop();assert(!t.covered());t.v.play();assert(!t.now.paused,'Nothing holds the page after drop()');t.end();
+ // Left during the wait: the picked video goes quiet in the page; the next one does not.
+ t=make();t.media.info();t.media.drop();assert(t.now.paused,'The picked video does not play on beside the viewer');t.end();
+ t=make();t.media.info();t.now.time=0;t.now.duration=300;t.media.drop();assert(!t.now.paused,'The next video is not stopped');t.end();
+ t=make();t.media.info();const waits=t.media.sync({target:101,from:100});t.media.drop();t.now.paused=false;t.now.time=0;t.now.duration=300;
+ assert.deepStrictEqual({...(await waits)},{changed:true},'A stop still waited for is off');assert(!t.now.paused);t.end();
+ // A page kept by the browser for the Back button is not black when it comes back.
+ t=make();t.media.hold();t.w.dispatchEvent(new t.w.Event('pagehide'));assert(!t.covered(),'Leaving the page takes the cover off');
+ assert(!t.sent.some(m=>m.event==='leaving'),'gone by itself');t.end();
+ t=make();t.w.dispatchEvent(new t.w.Event('pointerdown'));t.w.dispatchEvent(new t.w.Event('pagehide'));assert(t.sent.some(m=>m.event==='leaving'),'left by hand');t.end();
+ console.log('PASS: what the page lets go of when it is left.');
+})().catch(error=>{console.error(error);process.exit(1);});

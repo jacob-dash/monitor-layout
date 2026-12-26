@@ -27,8 +27,9 @@ import threading
 import time
 
 ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
-import dxcam  # noqa: E402
-import numpy  # noqa: E402
+if '--unseen' not in sys.argv:
+    import dxcam  # noqa: E402
+    import numpy  # noqa: E402
 
 VIEWER, HELPER, PAGE, MARIONETTE = 18798, 18797, 18080, 12828
 FIREFOX = r'C:\Program Files\Mozilla Firefox\firefox.exe'
@@ -40,6 +41,7 @@ video{width:100%;height:100%;display:block;object-fit:contain}#full{position:abs
 body.big #box{left:0;top:0;width:100vw;height:100vh}body.big video{object-fit:fill}</style>
 <div id=box><video src=/clip.mp4 muted autoplay loop></video><button id=full>full</button></div>
 <script>document.querySelector('video').loop=false;
+function next(){history.pushState({},'','/watch?v='+Math.random());const v=document.querySelector('video');v.src='/clip.mp4?'+Math.random();v.play()}
 full.onclick=()=>{window.pressed=performance.timeOrigin+performance.now();box.requestFullscreen()}</script>'''
 
 
@@ -59,11 +61,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        if self.path == '/clip.mp4':
+        if self.path.split('?')[0] == '/clip.mp4':
             return self.video()
-        if self.path not in ('/', '/other'):
+        if self.path.split('?')[0] not in ('/', '/other', '/watch'):
             return self.answer(404, b'', 'text/plain')
-        body = PLAYER if self.path == '/' else '<!doctype html><title>Other</title><body style="background:#fff">'
+        body = PLAYER if self.path != '/other' else '<!doctype html><title>Other</title><body style="background:#fff">'
         return self.answer(200, body.encode(), 'text/html')
 
     def answer(self, code, body, kind, extra=()):
@@ -96,7 +98,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 class Browser:
     """Firefox through its own Marionette port."""
 
-    def __init__(self, profile, bounds):
+    def __init__(self, profile, bounds, unseen=False):
         prefs = {'marionette.port': MARIONETTE, 'browser.shell.checkDefaultBrowser': False, 'browser.aboutwelcome.enabled': False,
                  'datareporting.policy.dataSubmissionEnabled': False, 'datareporting.healthreport.uploadEnabled': False,
                  'termsofuse.bypassNotification': True, 'browser.preonboarding.enabled': False, 'app.update.auto': False, 'app.normandy.enabled': False,
@@ -106,7 +108,7 @@ class Browser:
                  'remote.prefs.recommended': False}
         (profile / 'user.js').write_text(''.join(f'user_pref({json.dumps(k)}, {json.dumps(v)});\n' for k, v in prefs.items()))
         self.profile = profile
-        self.process = subprocess.Popen([FIREFOX, '-no-remote', '-profile', str(profile), '-marionette', 'about:blank'],
+        self.process = subprocess.Popen([FIREFOX, '-no-remote', '-profile', str(profile), '-marionette', *(['-headless'] if unseen else []), 'about:blank'],
                                         env={**os.environ, 'MOZ_REMOTE_ALLOW_SYSTEM_ACCESS': '1'},  # to press its toolbar button
                                         startupinfo=subprocess.STARTUPINFO(dwFlags=1, wShowWindow=4))  # SW_SHOWNOACTIVATE
         end = time.time() + 60
@@ -280,7 +282,7 @@ class Bench:
         threading.Thread(target=self.site.serve_forever, daemon=True).start()
 
     def start(self):
-        left, top = self.args.at
+        left, top = (-30000, -30000) if self.args.unseen else self.args.at
         addon = self.folder / 'addon'
         shutil.copytree(self.args.addon, addon, ignore=shutil.ignore_patterns('.amo*', 'INSTALL.txt'))
         text = (addon / 'background.js').read_text('utf8')
@@ -289,15 +291,17 @@ class Bench:
         home = self.folder / 'viewer'
         home.mkdir()
         shutil.copy(self.args.viewer, home / 'video_viewer_test.exe')
-        (home / 'video-viewer.json').write_text(json.dumps({'topmost': True, 'stay_open': True, 'hide_idle': True, 'follow_wall': False}))
+        (home / 'video-viewer.json').write_text(json.dumps({'topmost': not self.args.unseen, 'stay_open': True, 'hide_idle': True, 'follow_wall': False}))
         self.slot = [left + 1100, top, left + 1100 + self.args.slot[0], top + self.args.slot[1]]
         self.log = self.folder / 'viewer.log'
         self.viewer = subprocess.Popen([str(home / 'video_viewer_test.exe'), '--test', '--port', str(VIEWER), '--bounds', ','.join(map(str, self.slot))],
                                        env={**os.environ, 'PEPSI_DIR': str(home)}, stdout=self.log.open('w'), stderr=subprocess.STDOUT)
         profile = self.folder / 'profile'
         profile.mkdir()
-        self.browser = Browser(profile, (0, 0, 800, 600))
+        self.browser = Browser(profile, (0, 0, 1000, 800), self.args.unseen)
         self.browser.call('Addon:Install', {'path': str(addon), 'temporary': True})
+        if self.args.unseen:
+            return time.sleep(3)
         self.place()
         self.camera = dxcam.create(output_idx=self.args.output, output_color='BGR')
         self.origin = self.args.origin
@@ -339,6 +343,8 @@ class Bench:
             assert time.time() < end, 'the page does not play'
             time.sleep(0.1)
         self.browser.run('document.activeElement.blur()')
+        if self.args.unseen:
+            return None
         self.rect = self.browser.window()
         self.watch = Watch(self.camera, self.origin, self.rect, self.slot)
         if not self.watch.until(lit, 5):
@@ -354,7 +360,7 @@ class Bench:
     def end(self):
         """The viewer closed and the page as at the start."""
         self.site.mode, self.site.delay = 'ok', 0
-        if self.watch.on:
+        if not self.args.unseen and self.watch.on:
             self.watch.stop()
         import urllib.request
         request = urllib.request.Request(f'http://127.0.0.1:{VIEWER}/stop', b'{}', {'Origin': 'moz-extension://test'})
@@ -623,6 +629,85 @@ def viewer_killed(bench):
     return {'press to black page': ms(dark_page, pressed), 'picture back after': ms(back, at)}, wrong
 
 
+# ---- without a screen (--unseen): a browser that draws nothing and a viewer beyond the edge. The page's own state. ----
+
+def free(bench, what, wrong, playing=True):
+    """The page is the owner's: nothing covers it, stops it or makes it fill the window."""
+    page = bench.browser.run('''const v=document.querySelector("video"),c=document.querySelector("[data-fill-browser-cover]");
+        return {covered:!!c, filled:document.documentElement.className.includes("pepsi-window-player"), playing:!!v&&!v.paused, time:v&&v.currentTime}''')
+    if page['covered'] or page['filled'] or (playing and not page['playing']):
+        wrong.append(f'{what}: the page is not free: {page}')
+
+
+def viewer_plays(bench, what, wrong, session):
+    first = bench.viewer_state()
+    time.sleep(1)
+    state = bench.viewer_state()
+    if state['session'] != session or state['status'] != 'playing' or state['held'] or state['time'] <= first['time']:
+        wrong.append(f'{what}: the viewer does not play on: {state}')
+
+
+def leaves(how, after):
+    """Another page while the viewer loads (or plays) the picked video, then a video picked on that one."""
+    def case(bench):
+        wrong = []
+        bench.begin(delay=0.5 if after else 3)
+        session = bench.viewer_state()['session'] + 1
+        bench.browser.press()
+        end = time.time() + 20
+        while after and not bench.covered():
+            assert time.time() < end, 'the viewer never took over'
+            time.sleep(0.05)
+        time.sleep(1)
+        if how == 'within':
+            bench.browser.run('next()')
+        else:
+            bench.browser.call('WebDriver:Navigate', {'url': f'http://127.0.0.1:{PAGE}/watch?v=two'})
+        for wait in (0.7, 3, 9):
+            time.sleep(wait)
+            free(bench, f'{wait} s on', wrong)
+        viewer_plays(bench, 'the page left', wrong, session)
+        bench.browser.press()
+        end = time.time() + 20
+        while not bench.covered() and time.time() < end:
+            time.sleep(0.05)
+        if bench.viewer_state()['session'] != session + 1 or not bench.covered():
+            wrong.append('the video picked on the next page did not go to the viewer')
+        return {}, wrong
+    return case
+
+
+def back(bench):
+    """Left while covered, and back with the browser's button: the page it kept is not black."""
+    wrong = []
+    bench.begin(delay=0.5)
+    bench.browser.press()
+    end = time.time() + 20
+    while not bench.covered() and time.time() < end:
+        time.sleep(0.05)
+    bench.browser.run('window.kept=true')
+    bench.browser.call('WebDriver:Navigate', {'url': f'http://127.0.0.1:{PAGE}/other'})
+    time.sleep(1)
+    bench.browser.call('WebDriver:Back')
+    time.sleep(1)
+    free(bench, 'back', wrong, playing=False)
+    print('   (kept by the browser)' if bench.browser.run('return !!window.kept') else '   (loaded again, not kept)')
+    return {}, wrong
+
+
+def never_fills(bench):
+    """No picture at all: the page plays on where it is."""
+    wrong = []
+    bench.begin(mode='never')
+    bench.browser.press()
+    time.sleep(32)
+    free(bench, 'given back', wrong)
+    return {}, wrong
+
+
+UNSEEN = {'left_within_loading': leaves('within', False), 'left_within_playing': leaves('within', True), 'left_loading': leaves('load', False),
+          'left_playing': leaves('load', True), 'back': back, 'never_fills': never_fills}
+
 CASES = {'windowed': takeover, 'fullscreen': lambda bench: takeover(bench, True), 'called_off': called_off, 'fails': fails,
          'minimized': minimized, 'pressed_minimized': pressed_minimized, 'moved': moved, 'other_tab': other_tab,
          'browser_gone': browser_gone, 'never': never, 'viewer_killed': viewer_killed}
@@ -653,17 +738,20 @@ def main():
     parser.add_argument('--slot', type=lambda text: [int(n) for n in text.split(',')], default=[960, 540], help="the viewer's size")
     parser.add_argument('--keep-log')
     parser.add_argument('--on-top', action='store_true', help='keep the page over other windows, on a PC in use')
+    parser.add_argument('--unseen', action='store_true', help='nothing on the screen: only the cases about leaving the page')
     parser.add_argument('cases', nargs='*', default=[])
     args = parser.parse_args()
     bad = 0
+    args.idle = 0 if args.unseen else args.idle
     idle_for(args.idle)
     bench = Bench(args)
     try:
         bench.start()
-        for name in args.cases or CASES:
+        cases = UNSEEN if args.unseen else CASES
+        for name in args.cases or cases:
             for _ in range(args.times):
                 idle_for(args.idle)
-                figures, wrong = CASES[name](bench)
+                figures, wrong = cases[name](bench)
                 bench.end()
                 bad += bool(wrong)
                 print(f"{'FAILED' if wrong else 'ok    '} {name}: " + ', '.join(f'{key} {value} ms' for key, value in figures.items())
