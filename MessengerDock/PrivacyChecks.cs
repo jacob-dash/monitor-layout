@@ -16,6 +16,7 @@ internal static class PrivacyChecks {
     [DllImport("comctl32.dll")] static extern IntPtr DefSubclassProc(IntPtr h, uint message, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] static extern IntPtr GetActiveWindow();
+    [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h, uint message, IntPtr w, IntPtr l);
     [DllImport("user32.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern IntPtr CreateDesktop(string name, IntPtr device, IntPtr mode, uint flags, uint access, IntPtr security);
     [DllImport("user32.dll")] static extern bool CloseDesktop(IntPtr desktop);
     [DllImport("user32.dll",SetLastError=true)] static extern bool SetThreadDesktop(IntPtr desktop);
@@ -132,11 +133,21 @@ internal static class PrivacyChecks {
             Check(!wrong.Contains("the app showed"),"switching the others on and off quickly never shows the app");
             Check(GetActiveWindow()==IntPtr.Zero,"no cover takes the focus");
             dock.On=all.On=true;ticks(1);
-            var where=dock.Targets; dock.Targets=()=>{throw new InvalidOperationException();}; all.On=false;
-            try{stack.Arrange();}catch(InvalidOperationException){}
+            var where=dock.Targets; dock.Targets=()=>{throw new InvalidOperationException();}; all.On=false;stack.Arrange();
             Look();Check(all.Covers[0].Up&&PrivacyKeys.State(all)=="covered"&&!wrong.Contains("the app showed"),"an error lifts nothing, and the state says so");
             dock.Targets=where;ticks(1);
             Check(!all.Covers[0].Up&&PrivacyKeys.State(dock)=="covered"&&PrivacyKeys.State(all)!="covered","after it the big cover is lifted");
+            all.On=false;wall.On=false;dock.On=false;ticks(1);wrong.Clear();  // all lifted: the app does show
+            dock.Targets=()=>{throw new InvalidOperationException();}; dock.On=true;all.On=true;ticks(1);Look();
+            Check(all.Covers[0].Up&&!wrong.Contains("the app showed"),"a zone in trouble does not keep Hide all from covering");
+            dock.Registered=true;
+            Check(PrivacyKeys.State(dock)=="on, but could not be covered","and its state says it could not be covered");
+            dock.Targets=where;ticks(1);wrong.Clear();
+            SendMessage(handle(all),0x0010,IntPtr.Zero,IntPtr.Zero);Application.DoEvents();Look();
+            Check(all.Covers[0].Up&&wrong.Count==0,"a cover asked to close by another program stays");
+            var watching=look;look=()=>null;
+            all.Covers[0].Dispose();wall.Covers[0].Dispose();ticks(1);look=watching;Look();
+            Check(all.Covers[0].Up&&stack.Refused==null&&wrong.Count==0,"a destroyed cover is replaced, and one of a zone that is off harms nothing");
             dock.On=wall.On=all.On=false;ticks(1);
             Check(zones.All(z=>!z.Covers[0].Up),"all lifted");
         }
@@ -155,7 +166,7 @@ internal static class PrivacyChecks {
                     if(desktop==IntPtr.Zero||!SetThreadDesktop(desktop))throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
                     Windows();
                 } catch(Exception ex) {failed=ex;}
-                finally {foreach(var cover in zones.SelectMany(z=>z.Covers))cover.Dispose();}
+                finally {look=()=>null;foreach(var cover in zones.SelectMany(z=>z.Covers))cover.Dispose();}
             });
             thread.SetApartmentState(ApartmentState.STA);thread.Start();thread.Join();
             if(desktop!=IntPtr.Zero)CloseDesktop(desktop);

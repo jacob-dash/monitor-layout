@@ -32,9 +32,13 @@ internal sealed class PrivacyCover : Form {
     // a docked app that had stopped painting (Scroll Lock pressed by accident, 2026-12-09).
     protected override void OnPaint(PaintEventArgs e) {
         e.Graphics.Clear(Color.Black);
-        TextRenderer.DrawText(e.Graphics,hint,HintFont,ClientRectangle,HintColor,Color.Black,
-            TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix);
+        try {
+            TextRenderer.DrawText(e.Graphics,hint,HintFont,ClientRectangle,HintColor,Color.Black,
+                TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix);
+        } catch(Exception) {}  // black without its line still covers
     }
+    // Only its key lifts a cover: another program asking it to close (WM_CLOSE) is not heard.
+    protected override void WndProc(ref Message m) {if(m.Msg!=0x0010)base.WndProc(ref m);}
     // WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
     protected override CreateParams CreateParams {get{var p=base.CreateParams;p.ExStyle|=0x08000088;return p;}}
     // Shown, placed and hidden with one native call each. Form.Show would bring the cover up in front of every
@@ -50,7 +54,7 @@ internal sealed class PrivacyCover : Form {
 }
 internal sealed class Zone {
     public string Name,Key; public uint VirtualKey; public Func<Rectangle[]> Targets;
-    public bool On, Registered; public readonly List<PrivacyCover> Covers=new List<PrivacyCover>();
+    public bool On, Registered, Failed; public readonly List<PrivacyCover> Covers=new List<PrivacyCover>();
 }
 // A window on the desktop: which one, and where.
 internal struct Seen {public IntPtr Handle; public Rectangle Area;}
@@ -104,24 +108,39 @@ internal sealed class CoverStack {
     // Covers what is to be covered, then lifts the rest: never the other way round, so nothing shows in between.
     internal void Arrange() {
         Refused=null;
+        // A cover that was destroyed all the same is replaced: it would answer every later question with an error.
+        foreach(var zone in zones) for(int i=0;i<zone.Covers.Count;i++) if(zone.Covers[i].IsDisposed) zone.Covers[i]=new PrivacyCover(zone.Key);
         var wanted=new List<PrivacyCover>(); var places=new List<Seen>();
         foreach(var zone in zones.Reverse()) {
             if(!zone.On) continue;
-            var targets=zone.Targets();
-            while(zone.Covers.Count<targets.Length) zone.Covers.Add(new PrivacyCover(zone.Key));
-            for(int i=0;i<targets.Length;i++) if(targets[i].Width>0&&targets[i].Height>0) {
-                wanted.Add(zone.Covers[i]); places.Add(new Seen {Handle=zone.Covers[i].Handle,Area=targets[i]});
+            var covers=new List<PrivacyCover>(); var areas=new List<Seen>();
+            try {
+                var targets=zone.Targets();
+                while(zone.Covers.Count<targets.Length) zone.Covers.Add(new PrivacyCover(zone.Key));
+                for(int i=0;i<targets.Length;i++) if(targets[i].Width>0&&targets[i].Height>0) {
+                    areas.Add(new Seen {Handle=zone.Covers[i].Handle,Area=targets[i]}); covers.Add(zone.Covers[i]);
+                }
+                zone.Failed=false;
+            } catch(Exception ex) {
+                // One zone's trouble is its own: what it has up stays where it is, and the others are covered as ever.
+                zone.Failed=true; Refused=zone.Key+": "+ex.Message;
+                covers=zone.Covers.Where(c=>c.Up).ToList();
+                areas=covers.Select(c=>new Seen {Handle=c.Handle,Area=c.Bounds}).ToList();
             }
+            wanted.AddRange(covers); places.AddRange(areas);
         }
         var all=zones.SelectMany(z=>z.Covers).ToList();
-        if(wanted.Count>0&&!Settled(places,new HashSet<IntPtr>(all.Select(c=>c.Handle)),Desktop())) {
+        if(wanted.Count>0&&!Settled(places,new HashSet<IntPtr>(all.Where(c=>c.IsHandleCreated).Select(c=>c.Handle)),Desktop())) {
             Placings++;
             // The front one first, each next one right under it: no cover ever passes in front of one before it.
             var after=Topmost;
             for(int i=0;i<wanted.Count;i++) {
                 if(wanted[i].Place(places[i].Area,after)) after=wanted[i].Handle;
                 // Not a reason to stop: that would lift every cover. The next look, 50 ms on, tries again.
-                else Refused=new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()).Message;
+                else {
+                    Refused=new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()).Message;
+                    zones.First(z=>z.Covers.Contains(wanted[i])).Failed=true;
+                }
             }
         }
         if(Refused!=null) return;  // what is about to be lifted may be all that hides that area
@@ -199,7 +218,7 @@ internal sealed class PrivacyKeys : NativeWindow, IDisposable {
     }
     // What the Stream Deck's keys and the walls go by: "covered" just when a cover is really up.
     internal static string State(Zone z) {
-        return z.Covers.Any(c=>c.Up)?"covered":!z.Registered?"NOT registered (another program holds the key)":z.On?"on, but nothing to cover was found":"visible";
+        return z.Covers.Any(c=>c.Up)?"covered":!z.Registered?"NOT registered (another program holds the key)":z.On?z.Failed?"on, but could not be covered":"on, but nothing to cover was found":"visible";
     }
     string written;
     void WriteStatus() {
@@ -240,7 +259,8 @@ internal static class PrivacyProgram {
             if(!first)return;
             try{
                 SetProcessDpiAwarenessContext(new IntPtr(-4));Application.EnableVisualStyles();
-                Application.ThreadException+=(s,e)=>{File.WriteAllText(Path.ChangeExtension(PrivacyKeys.StatusPath,"log"),e.Exception.ToString());Application.Exit();};
+                // Written down, but no reason to end: every cover would go.
+                Application.ThreadException+=(s,e)=>{try{File.WriteAllText(Path.ChangeExtension(PrivacyKeys.StatusPath,"log"),e.Exception.ToString());}catch(Exception){}};
                 using(var keys=new PrivacyKeys()){
                     if(args.Contains("--self-test")){keys.SelfTest();return;}
                     Application.Run();
